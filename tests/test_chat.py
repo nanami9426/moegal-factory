@@ -27,6 +27,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.slow_turn_started = asyncio.Event()
         self.resume_turn = asyncio.Event()
         model = FunctionModel(self.reply_with_history)
+        self.enterContext(patch("moegal_factory.app.create_provider"))
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(model)))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(

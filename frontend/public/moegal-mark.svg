@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">Moegal</title>
+  <desc>Instrument Serif Italic M on two overlapping plum tiles.</desc>
+  <!-- Glyph outline from Instrument Serif Italic, Copyright 2022 The Instrument Serif Project Authors (SIL OFL 1.1). -->
+  <defs>
+    <linearGradient id="plum" x1="0" y1="0" x2="0.87" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#ad98ba"/>
+      <stop offset="0.56" stop-color="#8c729f"/>
+      <stop offset="1" stop-color="#715580"/>
+    </linearGradient>
+  </defs>
+  <rect x="23" y="18" width="94" height="98" rx="24" transform="rotate(8 70 67)" fill="#e5dce9" stroke="#cfc1d6" stroke-width="1.5"/>
+  <g transform="rotate(-6 58 62)">
+    <rect x="10" y="12" width="96" height="100" rx="24" fill="url(#plum)" stroke="#90769e" stroke-width="1.5"/>
+    <rect x="11.4" y="13.4" width="93.2" height="97.2" rx="22.8" fill="none" stroke="#fff" stroke-opacity=".22"/>
+    <path fill="#fffbff" transform="translate(27.5 93.7) scale(.088 -.088)"
+      d="M259 10Q254 10 250 13Q246 16 246 26L236 636Q236 643 231.5 643Q227 643 225 637L78 86Q71 58 77.5 43.5Q84 29 108 25L120 23Q132 22 132 12Q132 0 113 0H-28Q-43 0 -43 10Q-43 21 -27 23L-13 25Q14 29 27 43.5Q40 58 47 86L198 654Q203 675 198 682Q193 689 171 693L154 696Q138 699 138 709Q138 720 156 720H276Q305 720 305 690L311 193Q311 186 315.5 185.5Q320 185 323 191L565 695Q577 720 603 720H724Q736 720 736 710Q736 700 719 697L695 693Q673 689 665 682Q657 675 652 654L536 66Q532 45 536.5 38Q541 31 561 27L578 24Q588 23 591 19.5Q594 16 594 12Q594 0 576 0H398Q384 0 384 10Q384 20 400 23L424 27Q446 31 454.5 38Q463 45 467 66L580 633Q582 640 577 641.5Q572 643 569 637L277 26Q273 16 268.5 13Q264 10 259 10Z"/>
+  </g>
+</svg>
