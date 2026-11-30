@@ -1,0 +1,14 @@
+[project]
+name = "moegal-factory"
+version = "0.1.0"
+description = "基于 Pydantic AI 和 DeepSeek 的多轮对话服务"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.165,<1",
+    "pydantic>=2.12,<3",
+    "pydantic-ai-slim[openai]>=2.77,<3",
+    "uvicorn>=0.55,<1",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.28,<1"]
