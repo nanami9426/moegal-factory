@@ -24,6 +24,14 @@ class ModelCatalog:
         self._updated_at = 0.0
         self._lock = asyncio.Lock()
 
+    @property
+    def default_option(self) -> ModelOption:
+        if self._snapshot:
+            for option in self._snapshot.models:
+                if option.id == DEFAULT_MODEL:
+                    return option
+        return ModelOption(id=DEFAULT_MODEL, name=DEFAULT_MODEL)
+
     async def load(self, *, refresh: bool) -> ModelList:
         async with self._lock:
             # Opening the picker requests a fresh list. Chat turns can reuse it briefly.

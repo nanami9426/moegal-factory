@@ -456,6 +456,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },
+    { name = "pydantic-ai-harness" },
     { name = "pydantic-ai-slim", extra = ["openai"] },
     { name = "uvicorn" },
 ]
@@ -469,6 +470,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165,<1" },
     { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "pydantic-ai-harness", specifier = "==0.77.0" },
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.77,<3" },
     { name = "uvicorn", specifier = ">=0.55,<1" },
 ]
@@ -518,6 +520,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8e/25/3ec212432a6031b65f043eaca9c820ddf87c0d0aa330023e64f79fcb5db6/pydantic-2.14.4.tar.gz", hash = "sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba", size = 927354, upload-time = "2026-11-19T12:57:39.767Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl", hash = "sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc", size = 494865, upload-time = "2026-11-19T12:57:37.688Z" },
+]
+
+[[package]]
+name = "pydantic-ai-harness"
+version = "0.77.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "genai-prices" },
+    { name = "httpx2" },
+    { name = "pydantic-ai-slim" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/46/e2/915a2db15e8538e67ffc2ce1e35581fbf2c72208844d287fe36bc69694b5/pydantic_ai_harness-0.77.0.tar.gz", hash = "sha256:da7d0b85d3eee5f301e1e8fd1f6d5e10b7358ef98f11dccc75e9eb4c6ba350a3", size = 1974555, upload-time = "2026-11-28T00:01:39.577Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3c/d8/06f1b8990924aa0d6bfb96168a90db15804602cd04a258bafcca459ee79d/pydantic_ai_harness-0.77.0-py3-none-any.whl", hash = "sha256:3242b72e08ff454c4426ef0830e225246ab2c1141c36096516dc17f792239bc0", size = 2382378, upload-time = "2026-11-28T00:01:26.233Z" },
 ]
 
 [[package]]

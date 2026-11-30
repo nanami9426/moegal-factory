@@ -38,28 +38,48 @@
 }
 
 body { margin: 0; }
-button, textarea { font: inherit; }
+button, textarea, input { font: inherit; }
 button:not(:disabled) { cursor: pointer; }
 button:focus-visible { outline: 2px solid #89679e; outline-offset: 4px; }
 ::selection { background: #e6d9ed; color: #382440; }
 
-.chat-page { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.chat-shell { display: flex; height: 100vh; height: 100dvh; overflow: hidden; }
+.chat-page { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.desktop-sidebar, .history-drawer { background: #f3f1ef; color: #443f48; }
+.desktop-sidebar { flex: none; width: 16rem; border-right: 1px solid #e3dedd; }
+.desktop-sidebar.collapsed { width: 3.9rem; }
+.sidebar-content { display: flex; flex-direction: column; height: 100%; padding: 0 .8rem .8rem; }
+.sidebar-top { display: flex; flex: none; align-items: center; justify-content: space-between; height: 4rem; padding: 0 .15rem; }
+.brand { display: inline-flex; align-items: center; gap: .5rem; font-size: 1.24rem; font-weight: 650; letter-spacing: -.05em; }
+.monogram { display: block; flex: none; aspect-ratio: 1; height: auto; }
+.monogram--brand { width: 2.1rem; }
+.rail-icon, .sidebar-new { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: .65rem; }
+.rail-icon { height: 2.3rem; width: 2.3rem; color: #716b74; }
+.rail-icon:hover, .history-row:hover { background: #eae6e6; }
+.rail-icon svg, .sidebar-new svg { flex: none; width: 1.08rem; height: 1.08rem; stroke-width: 1.7; }
+.sidebar-new { justify-content: flex-start; gap: .7rem; min-height: 2.55rem; margin-top: .55rem; padding: 0 .75rem; background: #eae3ee; color: #5e476f; font-size: .9rem; font-weight: 550; }
+.sidebar-new:hover { background: #e1d6e7; }
+.history-heading { margin: 1.65rem .7rem .45rem; font-size: .74rem; font-weight: 600; color: #777079; }
+.history-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.history-row { display: flex; align-items: baseline; gap: .55rem; width: 100%; padding: .63rem .7rem; text-align: left; border-radius: .6rem; line-height: 1.4; }
+.history-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; }
+.history-row time { flex: none; font-size: .68rem; font-variant-numeric: tabular-nums; color: #79717d; }
+.history-row[aria-current=page] { background: #e7dfea; color: #4e3a60; font-weight: 550; }
+.history-row:focus-visible { outline-offset: -2px; }
+.history-status { padding: .6rem .7rem; color: #756f76; font-size: .81rem; }
+.history-status button { margin-left: .6rem; color: var(--plum); text-decoration: underline; }
+.collapsed .sidebar-content, .collapsed .sidebar-top { align-items: center; }
+.collapsed .sidebar-new { justify-content: center; width: 2.3rem; padding: 0; }
 .masthead {
-  flex: none; display: flex; justify-content: space-between; align-items: center;
-  height: 4rem; padding: 0 clamp(1rem, 3.2vw, 3.25rem); border-bottom: 1px solid #e8e4e2;
+  flex: none; display: flex; align-items: center; gap: .75rem;
+  height: 4rem; padding: 0 clamp(1rem, 2.5vw, 2.6rem); border-bottom: 1px solid #e8e4e2;
   background: #fbfaf8;
 }
-.brand { display: inline-flex; align-items: center; gap: .5rem; font-size: 1.3rem; font-weight: 650; letter-spacing: -.05em; }
-.monogram { display: block; flex: none; aspect-ratio: 1; height: auto; }
-.monogram--brand { width: 2.3rem; }
-button.new-chat {
-  display: inline-flex; align-items: center; gap: .4rem; height: 2.25rem; padding: 0 .92rem;
-  background: #fffefd; border: 1px solid #dedade; border-radius: .7rem;
-  color: #504a53; font-size: .875rem; font-weight: 500; box-shadow: 0 1px 2px #30243505;
-  transition-property: background-color, border-color, box-shadow;
-}
-button.new-chat:hover { background: #f3eef5; border-color: #cfc4d5; }
-.new-chat svg { width: 1rem; height: 1rem; stroke-width: 1.7; }
+.thread-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .98rem; font-weight: 550; }
+.mobile-only { display: none; }
+.history-backdrop { position: fixed; inset: 0; z-index: 40; background: #27212d52; }
+.history-drawer { position: fixed; inset: 0 auto 0 0; z-index: 41; width: min(85vw, 19rem); box-shadow: 8px 0 32px #261b2d18; }
+.thread-placeholder { display: grid; flex: 1; place-items: center; color: #7b737d; font-size: .9rem; }
 
 .chat-main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .chat-main.is-empty { overflow-y: auto; overscroll-behavior: contain; }
@@ -157,8 +177,15 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .chat-notice svg { flex: none; width: 1rem; height: 1rem; }
 .chat-notice button { display: inline-flex; align-items: center; gap: .25rem; margin-left: auto; padding: .3rem; color: #654b70; font-weight: 600; white-space: nowrap; }
 
+@media (max-width: 767px) {
+  .desktop-sidebar { display: none; }
+  .mobile-only { display: inline-flex; }
+  .masthead { height: 3.65rem; justify-content: space-between; padding: 0 .65rem; }
+  .rail-icon { width: 2.75rem; height: 2.75rem; }
+  .history-row, .sidebar-new { min-height: 2.75rem; }
+  .history-drawer .sidebar-content { padding-bottom: max(.8rem, env(safe-area-inset-bottom)); }
+}
 @media (max-width: 640px) {
-  .masthead { height: 3.8rem; }
   .welcome { display: grid; flex: 1; place-items: center; margin: 0; padding: 1rem; }
   .monogram--hero { width: 5.15rem; margin-bottom: .8rem; }
   .starter-list { gap: .4rem; margin-bottom: .7rem; }
@@ -167,9 +194,6 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
   .composer-dock, .is-empty .composer-dock { margin-bottom: 0; padding-top: .5rem; }
   .thread-content { padding-top: 1.4rem; }
   .keyboard-hint { display: none; }
-  .monogram--brand { width: 2.1rem; }
-  .brand { font-size: 1.3rem; }
-  button.new-chat { min-height: 2.75rem; }
   button.send-button { width: 2.75rem; height: 2.75rem; }
   button.model-picker, .model-menu [role=menuitemradio] { min-height: 2.75rem; }
   .user-bubble { max-width: 90%; }

@@ -18,3 +18,10 @@ def create_agent(provider: DeepSeekProvider | None = None) -> Agent[None, str]:
         OpenAIChatModel(DEFAULT_MODEL, provider=provider or create_provider()),
         instructions="你是 Moegal Factory 的助手。结合当前对话的上下文回答问题，默认使用中文。",
     )
+
+
+def create_title_agent(provider: DeepSeekProvider) -> Agent[None, str]:
+    return Agent(
+        OpenAIChatModel(DEFAULT_MODEL, provider=provider),
+        instructions="根据首轮问答概括这段会话的主题。只输出一个简短具体的中文标题，最多二十个字。",
+    )

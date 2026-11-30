@@ -1,10 +1,16 @@
 import asyncio
 import json
+import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
 from openai import AsyncOpenAI
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
 from moegal_factory.agent import DEFAULT_MODEL
@@ -13,6 +19,10 @@ from moegal_factory.app import app
 
 class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "history.sqlite3"
+        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(db)}))
+        title_agent = Agent(FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("角色")])))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=title_agent))
         self.options = {"deepseek-v4-pro": "DeepSeek Pro", DEFAULT_MODEL: "DeepSeek Flash"}
         self.catalog_down = False
         self.removed_model = None
@@ -113,6 +123,11 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.resume.set()
         self.assertEqual(slow.result().json(), {"session_id": sid, "reply": "小夏 / 慢一轮"})
+        self.options["deepseek-v4-pro"] = "renamed provider model"
+        await self.client.get("/models")
+        turns = (await self.client.get(f"/sessions/{sid}")).json()["turns"]
+        self.assertEqual([turn["model"]["name"] for turn in turns], ["DeepSeek Flash", "DeepSeek Pro"])
+        self.assertEqual([turn["user"] for turn in turns], ["小夏", "慢一轮"])
         self.assertEqual(self.chat_calls, [
             (DEFAULT_MODEL, ["小夏"]), ("deepseek-v4-pro", ["小夏", "慢一轮"]), (DEFAULT_MODEL, ["小冬"]),
         ])

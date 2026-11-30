@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react"
 
-import type { Turn } from "@/use-chat"
+import type { Turn } from "@/use-sessions"
 import { Monogram } from "./monogram"
 import { Bubble, BubbleContent } from "./ui/bubble"
 import { Message, MessageContent } from "./ui/message"
@@ -33,7 +33,7 @@ export function ChatThread({ turns, pending }: ThreadProps) {
                 <Message className="assistant-message" aria-label="Moegal 的回复">
                   <div className="assistant-byline">
                     <Monogram size="avatar" />Moegal
-                    {turn.model && <span className="reply-model">{turn.model.name}</span>}
+                    <span className="reply-model">{turn.model.name}</span>
                   </div>
                   <MessageContent>
                     {turn.assistant !== undefined ? (

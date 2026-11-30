@@ -6,3 +6,4 @@ frontend/dist/
 frontend/.vite/
 frontend/test-results/
 frontend/playwright-report/
+data/*.sqlite3*

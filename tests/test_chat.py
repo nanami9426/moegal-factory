@@ -1,13 +1,16 @@
 import asyncio
 import os
+import sqlite3
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ThinkingPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from moegal_factory.agent import create_agent
@@ -21,18 +24,72 @@ class AgentConfigTests(unittest.TestCase):
                 create_agent()
 
 
+class RestartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reopen_database_with_a_fresh_lifespan(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "nested" / "history.sqlite3"
+        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(db)}))
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+
+        def respond(messages, _info):
+            prompts = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
+            return ModelResponse(parts=[ThinkingPart("private reasoning"), TextPart(" / ".join(prompts))])
+
+        async def unfinished_title(_messages, _info):
+            await asyncio.Event().wait()
+
+        self.enterContext(patch("moegal_factory.app.create_agent", side_effect=lambda _: Agent(FunctionModel(respond))))
+        self.enterContext(patch("moegal_factory.app.create_title_agent",
+                                side_effect=lambda _: Agent(FunctionModel(unfinished_title))))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async with app.router.lifespan_context(app):
+                sid = (await client.post("/chat", json={"message": "小夏"})).json()["session_id"]
+            self.assertTrue(db.is_file())
+            async with app.router.lifespan_context(app):
+                summary, = (await client.get("/sessions")).json()["sessions"]
+                self.assertEqual((summary["title"], summary["title_pending"]), ("小夏", False))
+                reply = await client.post("/chat", json={"session_id": sid, "message": "叫什么"})
+                self.assertEqual(reply.json(), {"session_id": sid, "reply": "小夏 / 叫什么"})
+                detail = await client.get(f"/sessions/{sid}")
+                self.assertEqual([turn["user"] for turn in detail.json()["turns"]], ["小夏", "叫什么"])
+                self.assertNotIn("private reasoning", detail.text)
+
+
 class ChatTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "history.sqlite3"
+        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(db)}))
         self.model_unavailable = False
         self.slow_turn_started = asyncio.Event()
         self.resume_turn = asyncio.Event()
+        self.title_started = asyncio.Event()
+        self.finish_title = asyncio.Event()
+        self.finish_title.set()
+        self.title_fails = False
+        self.title_calls = 0
         model = FunctionModel(self.reply_with_history)
         self.enterContext(patch("moegal_factory.app.create_provider"))
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(model)))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(self.title))))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         )
+
+    async def title(self, _messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        self.title_calls += 1
+        self.title_started.set()
+        await self.finish_title.wait()
+        if self.title_fails:
+            raise ModelHTTPError(status_code=503, model_name="offline", body="offline")
+        return ModelResponse(parts=[TextPart("角色名字")])
+
+    async def settled_history(self):
+        async with asyncio.timeout(5):
+            while True:
+                records = (await self.client.get("/sessions")).json()["sessions"]
+                if all(not item["title_pending"] for item in records):
+                    return records
+                await asyncio.sleep(.01)
 
     async def reply_with_history(
         self, messages: list[ModelMessage], _info: AgentInfo
@@ -75,6 +132,63 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(message=blank):
                 self.assertEqual((await self.send(blank)).status_code, 422)
         self.assertEqual((await self.send("你好", str(uuid4()))).status_code, 404)
+        self.assertEqual((await self.client.get(f"/sessions/{uuid4()}")).status_code, 404)
+        self.assertEqual((await self.client.get("/sessions")).json(), {"sessions": []})
+
+    async def test_first_turn_and_fallback_title_are_saved_before_titling_finishes(self):
+        self.finish_title.clear()
+        first = await self.send("我的角色叫小夏")
+        sid = first.json()["session_id"]
+        await asyncio.wait_for(self.title_started.wait(), 5)
+        summary, = (await self.client.get("/sessions")).json()["sessions"]
+        self.assertEqual((summary["title"], summary["title_pending"]), ("我的角色叫小夏", True))
+        await self.send("继续", sid)
+        self.finish_title.set()
+        updated, = await self.settled_history()
+        self.assertEqual(updated["title"], "角色名字")
+        self.assertEqual(self.title_calls, 1)
+        detail = (await self.client.get(f"/sessions/{sid}")).json()
+        self.assertEqual([x["assistant"] for x in detail["turns"]], ["我的角色叫小夏", "我的角色叫小夏 / 继续"])
+        self.assertEqual(len({x["id"] for x in detail["turns"]}), 2)
+
+    async def test_title_failure_keeps_first_question_and_failed_chat_writes_nothing(self):
+        self.model_unavailable = True
+        self.assertEqual((await self.send("失败")).status_code, 502)
+        self.assertEqual(await self.settled_history(), [])
+        self.model_unavailable = False
+        self.title_fails = True
+        await self.send("一段  很长的\n提问")
+        record, = await self.settled_history()
+        self.assertEqual(record["title"], "一段 很长的 提问")
+
+    async def test_history_order_tracks_successful_turns_only(self):
+        self.finish_title.clear()
+        first = (await self.send("第一段")).json()["session_id"]
+        second = (await self.send("第二段")).json()["session_id"]
+        before = (await self.client.get("/sessions")).json()["sessions"]
+        self.assertEqual([s["session_id"] for s in before], [second, first])
+        self.finish_title.set()
+        self.model_unavailable = True
+        self.assertEqual((await self.send("失败的后续", first)).status_code, 502)
+        after = await self.settled_history()
+        self.assertEqual([(s["session_id"], s["updated_at"]) for s in after],
+                         [(s["session_id"], s["updated_at"]) for s in before])
+        self.model_unavailable = False
+        await self.send("继续第一段", first)
+        self.assertEqual([s["session_id"] for s in await self.settled_history()], [first, second])
+
+    async def test_failed_database_write_can_be_retried_without_a_partial_turn(self):
+        with patch.object(app.state.sessions.store, "write_record", side_effect=sqlite3.OperationalError("disk full")):
+            response = await self.send("第一条")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(await self.settled_history(), [])
+            self.assertEqual(self.title_calls, 0)
+        sid = (await self.send("第一条")).json()["session_id"]
+        with patch.object(app.state.sessions.store, "write_record", side_effect=sqlite3.OperationalError("disk full")):
+            self.assertEqual((await self.send("第二条", sid)).status_code, 503)
+        turns = (await self.client.get(f"/sessions/{sid}")).json()["turns"]
+        self.assertEqual([t["user"] for t in turns], ["第一条"])
+        self.assertEqual((await self.send("第二条", sid)).json()["reply"], "第一条 / 第二条")
 
     async def test_failed_turn_can_be_retried(self):
         session_id = (await self.send("第一条")).json()["session_id"]
