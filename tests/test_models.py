@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 from openai import AsyncOpenAI
@@ -131,3 +132,20 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.chat_calls, [
             (DEFAULT_MODEL, ["小夏"]), ("deepseek-v4-pro", ["小夏", "慢一轮"]), (DEFAULT_MODEL, ["小冬"]),
         ])
+
+    async def test_withdrawn_stream_model_can_be_followed_by_a_legacy_reply(self):
+        self.removed_model = "deepseek-v4-pro"
+        sid = str(uuid4())
+        url = f"/sessions/{sid}/turns/{uuid4()}"
+        body = {"message": "设计一个角色", "model": self.removed_model, "create_session": True}
+        self.assertEqual((await self.client.put(url, json=body)).status_code, 202)
+        await self.client.get(f"/sessions/{sid}/events")
+        failed, = (await self.client.put(url, json=body)).json()["turns"]
+        self.assertEqual((failed["status"], failed["error"]), ("failed", "model_unavailable"))
+        self.assertEqual(len(self.chat_calls), 1)
+        reply = await self.client.post("/chat", json={"session_id": sid, "message": "换个思路"})
+        self.assertEqual(reply.json(), {"session_id": sid, "reply": "换个思路"})
+        await self.client.get(f"/sessions/{sid}/events")
+        detail = (await self.client.get(f"/sessions/{sid}")).json()
+        self.assertEqual(detail["title"], "角色")
+        self.assertEqual([turn["status"] for turn in detail["turns"]], ["failed", "completed"])

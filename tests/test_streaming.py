@@ -1,0 +1,176 @@
+import asyncio
+import json
+import os
+import socket
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+import uvicorn
+from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
+
+from moegal_factory.app import app
+
+
+class StreamingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "chat.sqlite3"
+        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(database)}))
+        self.first_chunk = asyncio.Event()
+        self.last_chunk = asyncio.Event()
+        self.release_title = asyncio.Event()
+        self.calls = []
+        self.fail_reply = False
+
+        async def stream(messages, _info):
+            self.calls.append([p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)])
+            await self.first_chunk.wait()
+            yield {0: DeltaThinkingPart(content="private reasoning")}
+            yield "第一段"
+            await self.last_chunk.wait()
+            if self.fail_reply:
+                raise ModelHTTPError(status_code=503, model_name="test", body="private upstream error")
+            yield "，第二段。"
+
+        async def title(_messages, _info):
+            await self.release_title.wait()
+            return ModelResponse(parts=[TextPart("生成的标题")])
+
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(stream_function=stream))))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(title))))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+
+        # ASGITransport buffers streaming responses. A real socket exercises SSE flushing and disconnects.
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error", ws="none"))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+
+        async def stop_server():
+            server.should_exit = True
+            await asyncio.wait_for(task, 5)
+
+        self.addAsyncCleanup(stop_server)
+        async with asyncio.timeout(5):
+            while not server.started:
+                await asyncio.sleep(.01)
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{sock.getsockname()[1]}", timeout=5, trust_env=False))
+        self.session = f"/sessions/{uuid4()}"
+        self.submit = f"{self.session}/turns/{uuid4()}"
+        self.question = "一个很长的首条提问 " + "夏" * 24
+        self.body = {"message": self.question, "create_session": True}
+
+    @asynccontextmanager
+    async def events(self):
+        async with self.client.stream("GET", self.session + "/events") as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("text/event-stream", response.headers["content-type"])
+            lines = response.aiter_lines()
+
+            async def next_event():
+                async with asyncio.timeout(5):
+                    async for line in lines:
+                        if line.startswith("data: "):
+                            self.assertNotIn("private", line)
+                            return json.loads(line[6:])
+                self.fail("event stream ended unexpectedly")
+
+            yield next_event
+
+    async def test_reconnect_before_and_after_first_chunk_and_receive_title(self):
+        receipts = await asyncio.gather(*(self.client.put(self.submit, json=self.body) for _ in range(2)))
+        self.assertEqual([r.status_code for r in receipts], [202, 202])
+        summary, = (await self.client.get("/sessions")).json()["sessions"]
+        self.assertEqual(summary["title"], self.question[:24] + "…")
+        async with self.events() as event:
+            initial = (await event())["session"]
+            self.assertTrue(initial["title_pending"])
+            self.assertEqual([(t["user"], t["assistant"], t["status"]) for t in initial["turns"]],
+                             [(self.question, "", "streaming")])
+        async with self.events() as event:
+            await event()
+            self.first_chunk.set()
+            delta = await event()
+            self.assertEqual((delta["type"], delta["text"]), ("delta", "第一段"))
+        # Both clients have disconnected while the producer is waiting on the last chunk.
+        saved = (await self.client.get(self.session)).json()
+        self.assertEqual(saved["turns"][0]["assistant"], "第一段")
+        async with self.events() as event:
+            self.assertEqual((await event())["session"]["turns"][0]["assistant"], "第一段")
+            self.last_chunk.set()
+            while True:
+                update = await event()
+                if update["type"] == "snapshot" and update["session"]["turns"][0]["status"] == "completed":
+                    break
+            self.assertEqual(update["session"]["turns"][0]["assistant"], "第一段，第二段。")
+            self.release_title.set()
+            while (update := await event())["session"]["title_pending"]:
+                pass
+            self.assertEqual(update["session"]["title"], "生成的标题")
+        replay = (await self.client.put(self.submit, json=self.body)).json()
+        self.assertEqual(len(replay["turns"]), 1)
+        self.assertEqual(self.calls, [[self.question]])
+        conflict = await self.client.put(self.submit, json={**self.body, "message": "不同内容"})
+        self.assertEqual(conflict.status_code, 409)
+
+    async def test_partial_failure_and_explicit_idempotent_retry(self):
+        self.first_chunk.set()
+        self.fail_reply = True
+        await self.client.put(self.submit, json=self.body)
+        self.last_chunk.set()
+        await self.client.get(self.session + "/events")
+        failed, = (await self.client.get(self.session)).json()["turns"]
+        self.assertEqual((failed["status"], failed["assistant"]), ("failed", "第一段"))
+        await self.client.put(self.submit, json=self.body)
+        self.assertEqual(len(self.calls), 1)
+
+        self.fail_reply = False
+        self.release_title.set()
+        retry = {"message": self.question, "attempt": 2}
+        await asyncio.gather(*(self.client.put(self.submit, json=retry) for _ in range(2)))
+        await self.client.get(self.session + "/events")
+        done, = (await self.client.get(self.session)).json()["turns"]
+        self.assertEqual((done["id"], done["status"], done["attempt"]), (failed["id"], "completed", 2))
+        self.assertEqual(self.calls, [[self.question], [self.question]])
+
+    async def test_queued_turns_use_committed_context_once(self):
+        await self.client.put(self.submit, json=self.body)
+        queued = await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": "再讲一点"})
+        self.assertEqual([t["status"] for t in queued.json()["turns"]], ["streaming", "streaming"])
+        self.first_chunk.set()
+        self.last_chunk.set()
+        self.release_title.set()
+        await self.client.get(self.session + "/events")
+        self.assertEqual(self.calls, [[self.question], [self.question, "再讲一点"]])
+        turns = (await self.client.get(self.session)).json()["turns"]
+        self.assertEqual([t["status"] for t in turns], ["completed", "completed"])
+
+    async def test_restart_preserves_an_interrupted_turn_for_retry(self):
+        await self.client.put(self.submit, json=self.body)
+        async with self.events() as event:
+            await event()
+            self.first_chunk.set()
+            self.assertEqual((await event())["text"], "第一段")
+        await app.state.sessions.close()
+        async with app.router.lifespan_context(app):
+            detail = (await self.client.put(self.submit, json=self.body)).json()
+            interrupted, = detail["turns"]
+            self.assertFalse(detail["title_pending"])
+            self.assertEqual((interrupted["status"], interrupted["assistant"], interrupted["error"]),
+                             ("failed", "第一段", "interrupted"))
+            self.assertEqual(len(self.calls), 1)
+            self.last_chunk.set()
+            self.release_title.set()
+            await self.client.put(self.submit, json={"message": self.question, "attempt": 2})
+            await self.client.get(self.session + "/events")
+            finished, = (await self.client.get(self.session)).json()["turns"]
+            self.assertEqual((finished["id"], finished["attempt"], finished["status"]), (interrupted["id"], 2, "completed"))

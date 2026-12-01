@@ -6,6 +6,9 @@ export interface Turn {
   user: string
   assistant: string
   model: ModelOption
+  status?: "streaming" | "completed" | "failed"
+  attempt?: number
+  error?: string | null
 }
 
 export interface SessionSummary {
@@ -13,6 +16,10 @@ export interface SessionSummary {
   title: string
   updated_at: string
   title_pending: boolean
+}
+
+export interface SessionDetail extends SessionSummary {
+  turns: Turn[]
 }
 
 function isSummary(value: unknown): value is SessionSummary {
@@ -30,6 +37,17 @@ export function isTurn(value: unknown): value is Turn {
     && "user" in value && typeof value.user === "string"
     && "assistant" in value && typeof value.assistant === "string"
     && "model" in value && isModelOption(value.model)
+    && (!("status" in value) || ["streaming", "completed", "failed"].includes(String(value.status)))
+    && (!("attempt" in value) || (Number.isInteger(value.attempt) && Number(value.attempt) >= 1))
+}
+
+export function isDetail(value: unknown, id: string): value is SessionDetail {
+  return isSummary(value) && value.session_id === id
+    && "turns" in value && Array.isArray(value.turns) && value.turns.every(isTurn)
+}
+
+export function byActivity(rows: SessionSummary[]) {
+  return rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
 }
 
 export function useSessions() {
@@ -37,24 +55,41 @@ export function useSessions() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const active = useRef<AbortController | null>(null)
+  const revision = useRef(0)
+  const lastUpdate = useRef(new Map<string, number>())
+
+  const upsert = useCallback(({ session_id, title, updated_at, title_pending }: SessionSummary) => {
+    lastUpdate.current.set(session_id, ++revision.current)
+    setSessions(rows => byActivity([
+      { session_id, title, updated_at, title_pending }, ...rows.filter(row => row.session_id !== session_id),
+    ]))
+  }, [])
 
   const refresh = useCallback(async () => {
     active.current?.abort()
     const request = new AbortController()
     active.current = request
+    const started = revision.current
     try {
       const response = await fetch("/sessions", { signal: request.signal, cache: "no-store" })
       if (!response.ok) throw new Error("History unavailable")
       const data = await response.json()
       if (!Array.isArray(data?.sessions) || !data.sessions.every(isSummary)) throw new Error("Invalid history")
       if (!request.signal.aborted) {
-        setSessions(data.sessions)
+        setSessions(rows => {
+          const newer = rows.filter(row => (lastUpdate.current.get(row.session_id) ?? 0) > started)
+          const ids = new Set(newer.map(row => row.session_id))
+          return byActivity([...newer, ...data.sessions.filter((row: SessionSummary) => !ids.has(row.session_id))])
+        })
         setError(false)
       }
     } catch {
       if (!request.signal.aborted) setError(true)
     } finally {
-      if (!request.signal.aborted) setLoading(false)
+      if (active.current === request) {
+        active.current = null
+        if (!request.signal.aborted) setLoading(false)
+      }
     }
   }, [])
 
@@ -67,11 +102,12 @@ export function useSessions() {
     }
   }, [refresh])
 
+  const pendingTitle = sessions.some(session => session.title_pending)
   useEffect(() => {
-    if (error || !sessions.some(session => session.title_pending)) return
-    const timer = window.setTimeout(refresh, 1500)
-    return () => window.clearTimeout(timer)
-  }, [sessions, error, refresh])
+    if (!pendingTitle) return
+    const timer = window.setInterval(() => { if (!active.current) void refresh() }, 1500)
+    return () => window.clearInterval(timer)
+  }, [pendingTitle, refresh])
 
-  return { sessions, loading, error, refresh }
+  return { sessions, loading, error, refresh, upsert }
 }

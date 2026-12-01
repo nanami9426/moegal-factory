@@ -2,19 +2,25 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated, Literal
 from uuid import UUID
 from weakref import WeakValueDictionary
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
 from pydantic_ai import Agent
-from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, UserPromptPart
+from pydantic_ai.conversation_store import ConversationConflict, ConversationEntry, ConversationRecord
+from pydantic_ai.exceptions import ModelNotFoundError
+from pydantic_ai.messages import (
+    ModelMessage, ModelRequest, ModelResponse, PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, UserPromptPart,
+)
+from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai_harness.conversation_store import SqliteConversationStore
 
+from .agent import DEFAULT_MODEL
 from .models import ModelOption
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "moegal.sqlite3"
@@ -37,12 +43,36 @@ class Turn(BaseModel):
     user: str
     assistant: str
     model: ModelOption
+    status: Literal["streaming", "completed", "failed"] = "completed"
+    attempt: int = 1
+    created_at: datetime
+    error: Literal["generation_failed", "model_unavailable", "interrupted"] | None = None
 
 
-class SessionDetail(BaseModel):
-    session_id: UUID
-    title: str
+class SessionDetail(SessionSummary):
     turns: list[Turn]
+
+
+class MessageInput(BaseModel):
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+
+
+class TurnInput(MessageInput):
+    create_session: bool = False
+    attempt: int = Field(default=1, ge=1)
+
+
+class SessionChanges:
+    def __init__(self):
+        self.revision = 0
+        self.changed = asyncio.Event()
+
+    def notify(self, *, snapshot: bool) -> None:
+        if snapshot:
+            self.revision += 1
+        self.changed.set()
+        self.changed = asyncio.Event()
 
 
 def user_text(message: ModelMessage) -> str | None:
@@ -77,28 +107,44 @@ class Sessions:
         self.store = ChatStore(database=os.environ.get("MOEGAL_DB_PATH") or DEFAULT_DB_PATH)
         self._title_agent = title_agent
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._channels: WeakValueDictionary[str, SessionChanges] = WeakValueDictionary()
+        self._live: dict[tuple[str, str], Turn] = {}
+        self._workers: set[asyncio.Task[None]] = set()
         self._titles: dict[str, asyncio.Task[None]] = {}
 
     def lock_for(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())
 
-    async def list(self) -> SessionList:
-        pending = set(self._titles)
-        records = await self.store.list_conversations()
-        pending.update(self._titles)
-        return SessionList(sessions=[
-            SessionSummary(session_id=UUID(record.conversation_id), title=record.title or "新对话",
-                           updated_at=record.updated_at, title_pending=record.conversation_id in pending)
-            for record in records
-        ])
+    def notify(self, key: str, *, snapshot: bool = True) -> None:
+        if channel := self._channels.get(key):
+            channel.notify(snapshot=snapshot)
 
-    async def detail(self, session_id: UUID) -> SessionDetail | None:
-        record = await self.store.read_record(str(session_id))
-        if record is None:
-            return None
+    def _summary(self, record: ConversationRecord) -> SessionSummary:
+        key = record.conversation_id
+        metadata = record.metadata or {}
+        sent_at = metadata.get("moegal_sent_at")
+        waiting = record.head_id is None and any((key, tid) in self._live for tid in metadata.get("moegal_turns", {}))
+        updated_at = max(record.updated_at, datetime.fromisoformat(sent_at)) if sent_at else record.updated_at
+        return SessionSummary(session_id=UUID(key), title=record.title or "新对话", updated_at=updated_at,
+                              title_pending=waiting or key in self._titles)
+
+    async def list(self) -> SessionList:
+        titling = set(self._titles)
+        live_sessions = {key for key, _ in self._live}
+        records = await self.store.list_conversations()
+        summaries = []
+        for record in records:
+            item = self._summary(record)
+            if record.conversation_id in titling or (record.head_id is None and record.conversation_id in live_sessions):
+                item.title_pending = True
+            summaries.append(item)
+        return SessionList(sessions=sorted(summaries, key=lambda item: item.updated_at, reverse=True))
+
+    async def _detail(self, record: ConversationRecord) -> SessionDetail:
         entries = await self.store.read_history(record.head_id)
         prompts: dict[str, str] = {}
-        turns: list[Turn] = []
+        turns: dict[str, Turn] = {}
         for entry in entries:
             message = entry.message
             if not message.run_id:
@@ -106,37 +152,195 @@ class Sessions:
             if prompt := user_text(message):
                 prompts[message.run_id] = prompt
             elif isinstance(message, ModelResponse) and message.run_id in prompts:
-                model = (message.metadata or {}).get("moegal_model")
+                metadata = message.metadata or {}
+                model = metadata.get("moegal_model")
                 if model is not None:
-                    turns.append(Turn(id=message.run_id, user=prompts.pop(message.run_id),
-                                      assistant=message.text or "", model=model))
-        return SessionDetail(session_id=session_id, title=record.title or "新对话", turns=turns)
+                    turns[message.run_id] = Turn(
+                        id=message.run_id, user=prompts.pop(message.run_id),
+                        assistant=message.text or "", model=model, attempt=metadata.get("moegal_attempt", 1),
+                        created_at=metadata.get("moegal_sent_at", message.timestamp),
+                    )
+        for tid, value in (record.metadata or {}).get("moegal_turns", {}).items():
+            if tid in turns:
+                continue  # The result was committed before its pending entry was cleaned up.
+            live = self._live.get((record.conversation_id, tid))
+            turn = live.model_copy() if live else Turn.model_validate(value)
+            if live is None and turn.status == "streaming":
+                turn.status, turn.error = "failed", "interrupted"
+            turns[tid] = turn
+        return SessionDetail(**self._summary(record).model_dump(),
+                             turns=sorted(turns.values(), key=lambda turn: turn.created_at))
 
-    def start_title(self, session_id: str, question: str, answer: str) -> None:
-        self._titles[session_id] = asyncio.create_task(self._generate_title(session_id, question, answer))
+    async def detail(self, session_id: UUID) -> SessionDetail | None:
+        key = str(session_id)
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            record = await self.store.read_record(key)
+            return await self._detail(record) if record is not None else None
 
-    async def _generate_title(self, session_id: str, question: str, answer: str) -> None:
+    async def submit(self, key: str, tid: str, body: TurnInput, agent: Agent[None, str],
+                     resolve_model: Callable[[], Awaitable[tuple[ModelOption, OpenAIChatModel | None]]]) -> SessionDetail | None:
+        # Admission and pending metadata writes are short. Model runs use a different per-session lock.
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            record = await self.store.read_record(key)
+            if record is None and not body.create_session:
+                return None
+            detail = await self._detail(record) if record else None
+            existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
+            if existing and body.attempt == existing.attempt:
+                if existing.user == body.message and existing.model.id == (body.model or DEFAULT_MODEL):
+                    return detail
+                raise ConversationConflict(key)
+            if existing:
+                if existing.status != "failed" or body.attempt != existing.attempt + 1:
+                    raise ConversationConflict(key)
+            elif body.attempt != 1 or (record and body.create_session):
+                raise ConversationConflict(key)
+
+            choice, model = await resolve_model()
+            now = datetime.now(UTC)
+            turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
+                        attempt=body.attempt, created_at=existing.created_at if existing else now)
+            metadata = dict(record.metadata or {}) if record else {}
+            metadata.setdefault("moegal_turns", {})[tid] = turn.model_dump(mode="json")
+            metadata["moegal_sent_at"] = now.isoformat()
+            if record is None:
+                record = ConversationRecord(conversation_id=key, head_id=None,
+                                            title=first_title(body.message), metadata=metadata)
+                await self.store.write_record(record, expected_revision=None)
+            else:
+                record = await self.store.update(key, metadata=metadata)
+            self._live[key, tid] = turn
+            task = asyncio.create_task(self._generate(key, turn, agent, model, record.title))
+            self._workers.add(task)
+            task.add_done_callback(self._workers.discard)
+            self.notify(key)
+            turns = [t for t in detail.turns if t.id != tid] if detail else []
+            return SessionDetail(**self._summary(record).model_dump(),
+                                 turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
+
+    async def _generate(self, key: str, turn: Turn, agent: Agent[None, str],
+                        model: OpenAIChatModel | None, expected_title: str | None) -> None:
+        try:
+            async with self.lock_for(key):
+                conversation = await self.store.load(key)
+                assert conversation is not None
+                first = not conversation.messages
+                async with agent.run_stream_events(turn.user, conversation=conversation, model=model, run_id=turn.id) as events:
+                    async for event in events:
+                        if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+                            turn.assistant += event.part.content
+                        elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+                            turn.assistant += event.delta.content_delta
+                        else:
+                            continue
+                        self.notify(key, snapshot=False)
+                    result = events.result
+                if result is None or result.response.state != "complete" or not result.output.strip():
+                    raise ValueError("Incomplete model response")
+                result.response.metadata = {
+                    **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
+                    "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
+                }
+                await self.store.save(result)
+                turn.assistant, turn.status = result.output, "completed"
+                if first:
+                    self.start_title(key, turn.user, result.output, expected_title=expected_title)
+        except asyncio.CancelledError:
+            turn.error = "interrupted"
+            raise
+        except Exception as exc:
+            turn.error = "model_unavailable" if isinstance(exc, ModelNotFoundError) else "generation_failed"
+            logger.warning("Reply generation for %s failed (%s)", key, type(exc).__name__)
+        finally:
+            if turn.status != "completed":
+                turn.status = "failed"
+                turn.error = turn.error or "interrupted"
+            try:
+                await self._finish_turn(key, turn)
+            except Exception as exc:
+                logger.warning("Saving turn state for %s failed (%s)", key, type(exc).__name__)
+            finally:
+                if self._live.get((key, turn.id)) is turn:
+                    del self._live[key, turn.id]
+                self.notify(key)
+
+    async def _finish_turn(self, key: str, turn: Turn) -> None:
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            record = await self.store.read_record(key)
+            if record is None:
+                return
+            metadata = dict(record.metadata or {})
+            pending = metadata.get("moegal_turns", {})
+            if pending.get(turn.id, {}).get("attempt") != turn.attempt:
+                return
+            if turn.status == "completed":
+                pending.pop(turn.id)
+            else:
+                pending[turn.id] = turn.model_dump(mode="json")
+            await self.store.update(key, metadata=metadata)
+
+    async def events(self, session_id: UUID) -> AsyncIterator[str]:
+        key = str(session_id)
+        channel = self._channels.setdefault(key, SessionChanges())
+        revision = -1
+        offsets: dict[str, int] = {}
+        while True:
+            changed = channel.changed
+            if revision != channel.revision:
+                revision = channel.revision
+                detail = await self.detail(session_id)
+                if detail is None:
+                    return
+                if revision != channel.revision:
+                    revision = -1
+                    continue
+                offsets = {t.id: len(t.assistant) for t in detail.turns if t.status == "streaming"}
+                yield 'data: {"type":"snapshot","session":' + detail.model_dump_json() + '}\n\n'
+                if not offsets and not detail.title_pending:
+                    return
+            else:
+                for tid, offset in offsets.items():
+                    turn = self._live.get((key, tid))
+                    if turn and len(turn.assistant) > offset:
+                        fragment = turn.assistant[offset:]
+                        offsets[tid] += len(fragment)
+                        yield "data: " + json.dumps({"type": "delta", "turn_id": tid, "text": fragment},
+                                                    ensure_ascii=False) + "\n\n"
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=15)
+            except TimeoutError:
+                yield ": keep-alive\n\n"
+
+    def start_title(self, session_id: str, question: str, answer: str, *, expected_title: str | None = None) -> None:
+        self._titles[session_id] = asyncio.create_task(
+            self._generate_title(session_id, question, answer, expected_title or first_title(question)))
+        self.notify(session_id)
+
+    async def _generate_title(self, session_id: str, question: str, answer: str, expected_title: str) -> None:
         try:
             prompt = json.dumps({"提问": question[:1600], "回复": answer[:2000]}, ensure_ascii=False)
             async with asyncio.timeout(30):
                 result = await self._title_agent.run(prompt)
             title = " ".join(result.output.split()).strip('“”"').strip()[:40]
             if title:
-                async with self.lock_for(session_id):
-                    write = asyncio.create_task(self.store.update(session_id, title=title,
-                                                                  expected_title=first_title(question)))
+                async with self._edits.setdefault(session_id, asyncio.Lock()):
+                    write = asyncio.create_task(self.store.update(session_id, title=title, expected_title=expected_title))
                     try:
                         await asyncio.shield(write)
                     except asyncio.CancelledError:
-                        # A SQLite worker thread already writing must close its handle before shutdown.
                         await write
                         raise
         except Exception as exc:
             logger.warning("Title generation for %s failed (%s)", session_id, type(exc).__name__)
         finally:
             self._titles.pop(session_id, None)
+            self.notify(session_id)
 
     async def close(self) -> None:
+        workers = list(self._workers)
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         tasks = list(self._titles.values())
         for task in tasks:
             task.cancel()

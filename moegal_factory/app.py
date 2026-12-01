@@ -1,13 +1,12 @@
 import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai import OpenAIError
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel
 from pydantic_ai import Agent, Conversation
 from pydantic_ai.conversation_store import ConversationConflict
 from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
@@ -15,14 +14,12 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from starlette.middleware.base import RequestResponseEndpoint
 
 from .agent import create_agent, create_provider, create_title_agent
-from .models import ModelCatalog, ModelList
-from .sessions import SessionDetail, SessionList, Sessions
+from .models import ModelCatalog, ModelList, ModelOption
+from .sessions import MessageInput, SessionDetail, SessionList, Sessions, TurnInput
 
 
-class ChatRequest(BaseModel):
-    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+class ChatRequest(MessageInput):
     session_id: UUID | None = None
-    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
 
 
 class ChatResponse(BaseModel):
@@ -85,6 +82,16 @@ def unavailable_model() -> HTTPException:
     )
 
 
+async def select_model(catalog: ModelCatalog, model_id: str | None) -> tuple[ModelOption, OpenAIChatModel | None]:
+    if model_id is None:
+        return catalog.default_option, None
+    choices = await available_models(catalog, refresh=False)
+    for option in choices.models:
+        if option.id == model_id:
+            return option, OpenAIChatModel(model_id, provider=catalog.provider)
+    raise unavailable_model()
+
+
 @app.get("/sessions", summary="按最近活动列出聊天历史")
 async def list_sessions(request: Request) -> SessionList:
     sessions: Sessions = request.app.state.sessions
@@ -98,6 +105,25 @@ async def session_detail(session_id: UUID, request: Request) -> SessionDetail:
     if detail is None:
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail
+
+
+@app.put("/sessions/{session_id}/turns/{turn_id}", status_code=202, summary="保存提问并开始生成回复")
+async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request: Request) -> SessionDetail:
+    sessions: Sessions = request.app.state.sessions
+    detail = await sessions.submit(str(session_id), str(turn_id), body, request.app.state.agent,
+                                   lambda: select_model(request.app.state.catalog, body.model))
+    if detail is None:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    return detail
+
+
+@app.get("/sessions/{session_id}/events", summary="订阅会话快照和回复增量", response_class=StreamingResponse)
+async def session_events(session_id: UUID, request: Request) -> StreamingResponse:
+    sessions: Sessions = request.app.state.sessions
+    if await sessions.store.read_record(str(session_id)) is None:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    return StreamingResponse(sessions.events(session_id), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
 @app.post("/chat", summary="发送消息或继续对话")
@@ -114,15 +140,13 @@ async def chat(body: ChatRequest, request: Request) -> ChatResponse:
             if conversation is None:
                 raise HTTPException(status_code=404, detail="会话不存在，请重新开始对话。")
 
-        catalog: ModelCatalog = request.app.state.catalog
-        choice = catalog.default_option
-        model = None
-        if body.model is not None:
-            choices = await available_models(catalog, refresh=False)
-            choice = next((item for item in choices.models if item.id == body.model), None)
-            if choice is None:
-                raise unavailable_model()
-            model = OpenAIChatModel(body.model, provider=catalog.provider)
+        first_answer = not conversation.messages
+        existing_title = None
+        if first_answer and body.session_id is not None:
+            # A durable WebUI session can already contain a question awaiting its first successful reply.
+            record = await sessions.store.read_record(key)
+            existing_title = record.title if record else None
+        choice, model = await select_model(request.app.state.catalog, body.model)
 
         try:
             result = await agent.run(body.message, conversation=conversation, model=model)
@@ -133,6 +157,8 @@ async def chat(body: ChatRequest, request: Request) -> ChatResponse:
 
         result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump()}
         await sessions.store.save(result)
-        if body.session_id is None:
-            sessions.start_title(key, body.message, result.output)
+        if first_answer:
+            sessions.start_title(key, body.message, result.output, expected_title=existing_title)
+        else:
+            sessions.notify(key)
         return ChatResponse(session_id=session_id, reply=result.output)

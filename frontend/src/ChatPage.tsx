@@ -11,7 +11,7 @@ import { useChat } from "@/use-chat"
 export function ChatPage() {
   const chat = useChat()
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const hasMessages = chat.turns.length > 0 || chat.pending !== null
+  const hasMessages = chat.turns.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
   const missing = chat.detailStatus === "missing"
   const readError = chat.detailStatus === "error"
@@ -34,7 +34,8 @@ export function ChatPage() {
     <ChatShell history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver} onSelect={chat.openSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread turns={chat.turns} pending={chat.pending} />
+          <ChatThread turns={chat.turns} onRetry={chat.retryTurn}
+            canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
           <section className="welcome" aria-labelledby="welcome-title">
             <div className="welcome-inner">
@@ -65,11 +66,11 @@ export function ChatPage() {
           )}
           {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法记住草稿和当前会话。</p>}
           <ChatComposer
-            draft={chat.draft} busy={!!chat.pending} expired={missing}
+            draft={chat.draft} busy={chat.busy} expired={missing}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready"} inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
           >
             <ModelSelector
-              selected={chat.selectedModel} options={options} loading={loading} disabled={!!chat.pending || chat.detailStatus !== "ready"}
+              selected={chat.selectedModel} options={options} loading={loading} disabled={chat.busy || chat.detailStatus !== "ready"}
               onRefresh={refresh} onSelect={chat.selectModel}
             />
           </ChatComposer>

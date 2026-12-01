@@ -5,29 +5,36 @@ const sessionId = "362b3f62-52cd-4716-a76d-b1c8185f17ea"
 const flash = { id: "deepseek-flash", name: "DeepSeek Flash" }
 const pro = { id: "deepseek-v4-pro", name: "DeepSeek Pro" }
 const catalog = { default_model: flash.id, models: [flash, pro] }
+const turnRoute = "**/sessions/*/turns/*"
+
+function sessionFrom(route: Route) {
+  return new URL(route.request().url()).pathname.split("/")[2]
+}
 
 class History {
   sessions = new Map<string, SessionSummary & { turns: Turn[] }>()
-  save(user: string, assistant: string, model = flash, id: string = this.sessions.size ? crypto.randomUUID() : sessionId) {
+  save(user: string, assistant: string, model = flash, id: string = this.sessions.size ? crypto.randomUUID() : sessionId,
+       turnId: string = crypto.randomUUID()) {
     const session = this.sessions.get(id) ?? {
       session_id: id, title: user, title_pending: false, updated_at: "", turns: [],
     }
-    session.turns.push({ id: crypto.randomUUID(), user, assistant, model })
+    if (!session.turns.some(turn => turn.id === turnId)) session.turns.push({ id: turnId, user, assistant, model })
     session.updated_at = new Date().toISOString()
     this.sessions.set(id, session)
     return session
   }
   reply(route: Route, answer: string) {
     const body = route.request().postDataJSON()
-    const session = this.save(body.message, answer, body.model === pro.id ? pro : flash, body.session_id)
-    return route.fulfill({ json: { session_id: session.session_id, reply: answer } })
+    const tid = new URL(route.request().url()).pathname.split("/").pop()!
+    const session = this.save(body.message, answer, body.model === pro.id ? pro : flash, sessionFrom(route), tid)
+    return route.fulfill({ status: 202, json: session })
   }
 }
 
 const test = base.extend<{ history: History }>({
   history: [async ({ context }, use) => {
     const history = new History()
-    await context.route("**/chat", route => route.abort())
+    await context.route(turnRoute, route => route.abort())
     await context.route("**/models", route => route.fulfill({ json: catalog }))
     await context.route("**/sessions", route => {
       const sessions = [...history.sessions.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
@@ -35,8 +42,13 @@ const test = base.extend<{ history: History }>({
     })
     await context.route("**/sessions/*", route => {
       const session = history.sessions.get(new URL(route.request().url()).pathname.split("/").pop()!)
-      return session ? route.fulfill({ json: { session_id: session.session_id, title: session.title, turns: session.turns } })
+      return session ? route.fulfill({ json: session })
         : route.fulfill({ status: 404, json: { detail: "会话不存在" } })
+    })
+    await context.route("**/sessions/*/events", route => {
+      const session = history.sessions.get(sessionFrom(route))
+      return route.fulfill({ contentType: "text/event-stream",
+        body: "data: " + JSON.stringify({ type: "snapshot", session }) + "\n\n" })
     })
     await use(history)
   }, { auto: true }],
@@ -50,7 +62,7 @@ async function chooseModel(page: Page, name: string) {
 
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
   const requests: unknown[] = []
-  await page.route("**/chat", async route => {
+  await page.route(turnRoute, async route => {
     requests.push(route.request().postDataJSON())
     await history.reply(route, "**小夏**")
   })
@@ -91,18 +103,18 @@ test("switches models in a restored conversation and remembers the choice for ne
   await input.press("Enter")
   await expect(boldNames).toHaveCount(1)
   expect(requests).toEqual([
-    { message: "我的角色叫小夏", model: flash.id },
-    { message: "名字是？", session_id: sessionId, model: pro.id },
-    { message: "新的开始", model: pro.id },
+    { message: "我的角色叫小夏", model: flash.id, create_session: true, attempt: 1 },
+    { message: "名字是？", model: pro.id, create_session: false, attempt: 1 },
+    { message: "新的开始", model: pro.id, create_session: true, attempt: 1 },
   ])
 })
 
 test("keeps failed text for retry and handles a session missing from the database", async ({ page, history }) => {
   const responses = [200, 502, 200, 404]
-  await page.route("**/chat", async route => {
+  await page.route(turnRoute, async route => {
     const status = responses.shift()!
     if (status === 200) return history.reply(route, "已收到")
-    if (status === 404) history.sessions.delete(sessionId)
+    if (status === 404) history.sessions.delete(sessionFrom(route))
     await route.fulfill({ status, json: { detail: "test" } })
   })
   await page.goto("/")
@@ -132,7 +144,7 @@ test("keeps failed text for retry and handles a session missing from the databas
 test("a late reply is saved to history without disturbing a new chat or its draft", async ({ page, history }) => {
   let finish!: () => void
   const hold = new Promise<void>(resolve => { finish = resolve })
-  await page.route("**/chat", async route => {
+  await page.route(turnRoute, async route => {
     await hold
     await history.reply(route, "迟到的旧回复")
   })
@@ -140,7 +152,7 @@ test("a late reply is saved to history without disturbing a new chat or its draf
   const input = page.getByRole("textbox", { name: "消息" })
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${flash.name}` })).toBeVisible()
   await input.fill("慢请求")
-  const sent = page.waitForRequest(request => request.url().endsWith("/chat"))
+  const sent = page.waitForRequest(request => request.method() === "PUT" && request.url().includes("/turns/"))
   await input.press("Enter")
   await sent
   await expect(page.getByRole("button", { name: "发送消息" })).toBeDisabled()
@@ -158,11 +170,34 @@ test("a late reply is saved to history without disturbing a new chat or its draf
   await expect(page.locator(".markdown")).toHaveText("迟到的旧回复")
 })
 
+test("regenerates an interrupted reply in the original message and preserves the next draft", async ({ page, history }) => {
+  const session = history.save("从海边写起", "开头的一段")
+  const turn = session.turns[0]
+  Object.assign(turn, { status: "failed", attempt: 1, error: "interrupted" })
+  await page.route(turnRoute, route => {
+    expect(new URL(route.request().url()).pathname).toBe("/sessions/" + session.session_id + "/turns/" + turn.id)
+    expect(route.request().postDataJSON()).toEqual({ message: turn.user, model: pro.id, create_session: false, attempt: 2 })
+    Object.assign(turn, { assistant: "完整的新回复。", model: pro, status: "completed", attempt: 2, error: null })
+    return route.fulfill({ status: 202, json: session })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title }).click()
+  await expect(page.locator(".markdown")).toHaveText("开头的一段")
+  await page.reload()
+  await chooseModel(page, pro.name)
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("下一段写车站")
+  await page.getByRole("button", { name: "重新生成" }).click()
+  await expect(page.locator(".turn")).toHaveCount(1)
+  await expect(page.locator(".markdown")).toHaveText("完整的新回复。")
+  await expect(input).toHaveValue("下一段写车站")
+})
+
 test("accepts IME composition and multiline input on a narrow screen", async ({ page, history }) => {
   await page.setViewportSize({ width: 390, height: 700 })
   const requests: string[] = []
   const longCode = "```js\n" + "const longValue = '" + "x".repeat(600) + "'\n```"
-  await page.route("**/chat", async route => {
+  await page.route(turnRoute, async route => {
     requests.push(route.request().postDataJSON().message)
     await history.reply(route, longCode)
   })
@@ -220,7 +255,7 @@ test("preserves a withdrawn model's messages and draft until the user picks anot
   let available = [flash, pro]
   const requests: unknown[] = []
   await page.route("**/models", route => route.fulfill({ json: { default_model: flash.id, models: available } }))
-  await page.route("**/chat", route => {
+  await page.route(turnRoute, route => {
     const body = route.request().postDataJSON()
     requests.push(body)
     if (body.model === pro.id && body.message === "叫什么") {
@@ -246,7 +281,7 @@ test("preserves a withdrawn model's messages and draft until the user picks anot
   await chooseModel(page, flash.name)
   await input.press("Enter")
   await expect(page.locator(".reply-model")).toHaveText([pro.name, flash.name])
-  expect(requests.at(-1)).toEqual({ message: "叫什么", session_id: sessionId, model: flash.id })
+  expect(requests.at(-1)).toEqual({ message: "叫什么", create_session: false, attempt: 1, model: flash.id })
 })
 
 test("starts empty when only obsolete browser history exists", async ({ page }) => {
@@ -343,7 +378,7 @@ test("reconciles a pending turn when the user switches away and comes back", asy
   history.save("其他对话", "独立回复")
   let finish!: () => void
   const hold = new Promise<void>(resolve => { finish = resolve })
-  await page.route("**/chat", async route => { await hold; await history.reply(route, "后续回复") })
+  await page.route(turnRoute, async route => { await hold; await history.reply(route, "后续回复") })
   await page.goto("/")
   const original = page.getByRole("button", { name: "原来的对话" })
   await original.click()
@@ -364,7 +399,7 @@ test("reconciles a pending turn when the user switches away and comes back", asy
 
 test("includes a turn saved from another tab before the current reply", async ({ page, history }) => {
   const original = history.save("角色的名字", "小夏。")
-  await page.route("**/chat", route => {
+  await page.route(turnRoute, route => {
     history.save("她的职业？", "船长。", pro, original.session_id)
     return history.reply(route, "她住在海边。")
   })

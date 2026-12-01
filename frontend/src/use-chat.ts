@@ -1,20 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useModelCatalog } from "./use-model-catalog"
-import { isTurn, useSessions, type Turn } from "./use-sessions"
+import { isModelOption, useModelCatalog, type ModelOption } from "./use-model-catalog"
+import { byActivity, isDetail, useSessions, type SessionDetail, type Turn } from "./use-sessions"
+
+interface Submission {
+  id: string
+  user: string
+  model: ModelOption
+  create: boolean
+  attempt: number
+  sentAt: string
+}
 
 interface TabState {
   sessionId: string | null
   drafts: Record<string, string>
+  outbox: Record<string, Submission>
   modelId?: string | null
 }
 
-type PendingTurn = Omit<Turn, "assistant">
 type DetailStatus = "ready" | "loading" | "error" | "missing"
 const storageKey = "moegal.chat.v2"
 
+function isSubmission(value: unknown): value is Submission {
+  return !!value && typeof value === "object"
+    && "id" in value && typeof value.id === "string" && "user" in value && typeof value.user === "string"
+    && "model" in value && isModelOption(value.model) && "create" in value && typeof value.create === "boolean"
+    && "attempt" in value && Number.isInteger(value.attempt) && "sentAt" in value && typeof value.sentAt === "string"
+}
+
 function restoreTab(): TabState {
   try {
-    // Browsers can copy sessionStorage to a newly opened tab, but only reload/back should resume it.
     const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]
     const raw = navigation?.type === "navigate" ? null : sessionStorage.getItem(storageKey)
     if (raw) {
@@ -22,194 +37,281 @@ function restoreTab(): TabState {
       if (data && (data.sessionId === null || typeof data.sessionId === "string")
         && data.drafts && typeof data.drafts === "object" && !Array.isArray(data.drafts)
         && Object.values(data.drafts).every(value => typeof value === "string")
-        && (data.modelId == null || typeof data.modelId === "string")) return data
+        && (data.modelId == null || typeof data.modelId === "string")
+        && (data.outbox === undefined || (data.outbox && typeof data.outbox === "object"
+          && !Array.isArray(data.outbox) && Object.values(data.outbox).every(isSubmission)))) {
+        return { ...data, outbox: data.outbox ?? {} }
+      }
     }
-  } catch { /* Start with an empty tab when storage is unavailable. */ }
-  return { sessionId: null, drafts: {} }
+  } catch { /* Storage can be unavailable in a private tab. */ }
+  return { sessionId: null, drafts: {}, outbox: {} }
+}
+
+function firstTitle(user: string) {
+  const chars = Array.from(user.trim().replace(/\s+/gu, " "))
+  return chars.slice(0, 24).join("") + (chars.length > 24 ? "…" : "")
+}
+
+function sessionPath(id: string) {
+  return "/sessions/" + encodeURIComponent(id)
+}
+
+function includesSubmission(detail: SessionDetail, pending: Submission) {
+  return detail.turns.some(turn => turn.id === pending.id && ((turn.attempt ?? 1) > pending.attempt
+    || ((turn.attempt ?? 1) === pending.attempt && turn.user === pending.user && turn.model.id === pending.model.id)))
 }
 
 export function useChat() {
   const [tab, setTab] = useState(restoreTab)
-  const [turns, setTurns] = useState<Turn[]>([])
+  const current = useRef(tab)
+  const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [detailStatus, setDetailStatus] = useState<DetailStatus>(tab.sessionId ? "loading" : "ready")
-  const [pending, setPending] = useState<PendingTurn | null>(null)
-  const [error, setError] = useState("")
+  const [connection, setConnection] = useState(0)
+  const [errors, setErrors] = useState<Record<string, string>>({})
   const [storageUnavailable, setStorageUnavailable] = useState(false)
-  const initialId = useRef(tab.sessionId)
-  const blankView = useRef("blank")
-  const view = useRef(tab.sessionId ?? blankView.current)
-  const navigation = useRef(0)
   const detailRequest = useRef<AbortController | null>(null)
-  const sends = useRef(new Map<string, { controller: AbortController; turn: PendingTurn }>())
+  const sends = useRef(new Map<string, AbortController>())
   const history = useSessions()
+  const { upsert, refresh: refreshHistory } = history
   const models = useModelCatalog()
-  const defaultId = models.catalog?.default_model
-  const modelId = tab.modelId === undefined ? defaultId : tab.modelId
-  const selectedModel = models.catalog?.models.find(item => item.id === modelId)
-  const draft = tab.drafts[tab.sessionId ?? ""] ?? ""
+  const refreshModels = models.refresh
+
+  // The selection and unacknowledged PUT must survive a reload in the very same event loop turn.
+  const save = useCallback((next: TabState) => {
+    current.current = next
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(next))
+      setStorageUnavailable(false)
+    } catch {
+      setStorageUnavailable(true)
+    }
+    setTab(next)
+  }, [])
+
+  const applyDetail = useCallback((data: SessionDetail) => {
+    upsert(data)
+    let state = current.current
+    const id = data.session_id
+    const pending = state.outbox[id]
+    // A snapshot can confirm delivery before the original PUT response reaches the browser.
+    if (pending && includesSubmission(data, pending)) {
+      const outbox = { ...state.outbox }
+      const drafts = { ...state.drafts }
+      delete outbox[id]
+      if (drafts[id]?.trim() === pending.user) delete drafts[id]
+      state = { ...state, outbox, drafts }
+      save(state)
+      setErrors(previous => ({ ...previous, [id]: "" }))
+      sends.current.get(id)?.abort()
+      sends.current.delete(id)
+    }
+    if (state.sessionId !== data.session_id) return
+    setDetail(data)
+    setDetailStatus("ready")
+    const last = data.turns.at(-1)
+    if (last?.error === "model_unavailable" && (state.modelId === undefined || state.modelId === last.model.id)) {
+      save({ ...state, modelId: null })
+      void refreshModels()
+    } else if (state.modelId === undefined && last) {
+      save({ ...state, modelId: last.model.id })
+    }
+  }, [upsert, save, refreshModels])
 
   const loadDetail = useCallback(async (id: string) => {
     detailRequest.current?.abort()
     const request = new AbortController()
     detailRequest.current = request
-    setDetailStatus("loading")
     try {
-      const response = await fetch(`/sessions/${encodeURIComponent(id)}`, { signal: request.signal, cache: "no-store" })
-      if (request.signal.aborted) return
+      const response = await fetch(sessionPath(id), { signal: request.signal, cache: "no-store" })
+      if (request.signal.aborted || current.current.sessionId !== id) return
       if (response.status === 404) {
-        setDetailStatus("missing")
+        if (!current.current.outbox[id]?.create) setDetailStatus("missing")
         return
       }
       if (!response.ok) throw new Error("Session unavailable")
       const data = await response.json()
-      if (data?.session_id !== id || !Array.isArray(data.turns) || !data.turns.every(isTurn)) {
-        throw new Error("Invalid conversation")
-      }
-      if (request.signal.aborted) return
-      const saved: Turn[] = data.turns
-      setTurns(saved)
-      const lastModel = saved.at(-1)?.model.id
-      setTab(current => current.modelId === undefined && lastModel ? { ...current, modelId: lastModel } : current)
-      setDetailStatus("ready")
+      if (!isDetail(data, id)) throw new Error("Invalid conversation")
+      if (!request.signal.aborted && current.current.sessionId === id) applyDetail(data)
     } catch {
-      if (!request.signal.aborted) setDetailStatus("error")
+      if (!request.signal.aborted && current.current.sessionId === id) setDetailStatus("error")
     }
-  }, [])
+  }, [applyDetail])
 
-  useEffect(() => {
-    if (initialId.current) void loadDetail(initialId.current)
-    const outstanding = sends.current
-    return () => {
-      detailRequest.current?.abort()
-      for (const item of outstanding.values()) item.controller.abort()
-    }
-  }, [loadDetail])
-
-  useEffect(() => {
-    if (defaultId) setTab(current => !current.sessionId && current.modelId === undefined
-      ? { ...current, modelId: defaultId } : current)
-  }, [defaultId, tab.sessionId])
-
-  useEffect(() => {
+  const put = useCallback(async (id: string, submission: Submission) => {
+    if (sends.current.has(id)) return
+    const controller = new AbortController()
+    sends.current.set(id, controller)
+    setErrors(previous => ({ ...previous, [id]: "" }))
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify(tab))
-      setStorageUnavailable(false)
+      const response = await fetch(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
+        method: "PUT", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+        body: JSON.stringify({ message: submission.user, model: submission.model.id,
+          create_session: submission.create, attempt: submission.attempt }),
+      })
+      const data = await response.json().catch(() => null)
+      if (controller.signal.aborted) return
+      const state = current.current
+      if (response.ok && isDetail(data, id) && includesSubmission(data, submission)) {
+        if (state.sessionId === id) detailRequest.current?.abort()
+        applyDetail(data)
+      } else if ([404, 409, 422].includes(response.status)) {
+        const outbox = { ...state.outbox }
+        delete outbox[id]
+        const unavailable = response.status === 422 && data?.detail?.code === "model_unavailable"
+        const rejectedNew = submission.create && response.status !== 409
+        const rollback = rejectedNew && state.sessionId === id && !state.drafts[""]
+        if (rejectedNew && !rollback) outbox[id] = submission
+        const target = rollback ? "" : id
+        save({ ...state, outbox, drafts: { ...state.drafts, [target]: submission.user },
+          sessionId: rollback && state.sessionId === id ? null : state.sessionId,
+          modelId: unavailable && state.sessionId === id ? null : state.modelId })
+        if (state.sessionId === id) {
+          if (rollback) {
+            setDetail(null)
+            setDetailStatus("ready")
+          }
+          else if (response.status === 404) setDetailStatus("missing")
+          else if (response.status === 409) void loadDetail(id)
+        }
+        if (unavailable) void refreshModels()
+        if (rejectedNew && !rollback) {
+          setErrors(previous => ({ ...previous, [id]: "提问尚未送达，请检查后重试。" }))
+        } else if (!unavailable && response.status !== 404) {
+          const notice = response.status === 409 ? "会话已更新，请核对消息后重试。" : "提问尚未送达，请检查后重试。"
+          setErrors(previous => ({ ...previous, [target]: notice }))
+        }
+        void refreshHistory()
+      } else {
+        throw new Error("Unconfirmed submission")
+      }
     } catch {
-      setStorageUnavailable(true)
+      if (!controller.signal.aborted) {
+        const state = current.current
+        save({ ...state, drafts: { ...state.drafts, [id]: state.drafts[id] || submission.user } })
+        setErrors(previous => ({ ...previous, [id]: "暂时无法确认消息是否送达，请重试。" }))
+        if (state.sessionId === id) void loadDetail(id)
+      }
+    } finally {
+      if (sends.current.get(id) === controller) sends.current.delete(id)
     }
-  }, [tab])
+  }, [applyDetail, loadDetail, refreshHistory, refreshModels, save])
+
+  useEffect(() => {
+    save(current.current)
+    for (const [id, submission] of Object.entries(current.current.outbox)) void put(id, submission)
+    const active = sends.current
+    return () => {
+      for (const controller of active.values()) controller.abort()
+      active.clear()
+    }
+  }, [put, save])
+
+  const id = tab.sessionId
+  useEffect(() => {
+    if (id && !current.current.outbox[id]?.create) void loadDetail(id)
+    return () => detailRequest.current?.abort()
+  }, [id, loadDetail])
+
+  const visible = detail?.session_id === id ? detail : null
+  const needsStream = !!visible && detailStatus !== "missing"
+    && (visible.title_pending || visible.turns.some(turn => turn.status === "streaming"))
+  useEffect(() => {
+    if (!id || !needsStream) return
+    const source = new EventSource(sessionPath(id) + "/events")
+    let reconnect: number | undefined
+    source.onmessage = message => {
+      if (current.current.sessionId !== id) return
+      const event = JSON.parse(message.data)
+      if (event.type === "snapshot" && isDetail(event.session, id)) {
+        detailRequest.current?.abort()
+        applyDetail(event.session)
+      } else if (event.type === "delta" && typeof event.text === "string") {
+        setDetail(previous => previous?.session_id === id ? { ...previous, turns: previous.turns.map(turn =>
+          turn.id === event.turn_id && turn.status === "streaming" ? { ...turn, assistant: turn.assistant + event.text } : turn,
+        ) } : previous)
+      }
+    }
+    source.onerror = () => {
+      // EventSource retries a broken connection itself, but stops after an unsuccessful HTTP handshake.
+      if (source.readyState === EventSource.CLOSED) {
+        reconnect = window.setTimeout(() => {
+          void loadDetail(id)
+          setConnection(value => value + 1)
+        }, 1500)
+      }
+    }
+    return () => {
+      window.clearTimeout(reconnect)
+      source.onmessage = source.onerror = null
+      source.close()
+    }
+  }, [id, needsStream, connection, applyDetail, loadDetail])
+
+  const defaultId = models.catalog?.default_model
+  const modelId = tab.modelId === undefined ? defaultId : tab.modelId
+  const selectedModel = models.catalog?.models.find(item => item.id === modelId)
+  const draft = tab.drafts[id ?? ""] ?? ""
+  const error = errors[id ?? ""] ?? ""
+  const unconfirmed = id ? tab.outbox[id] : undefined
+  const turns = [...(visible?.turns ?? [])]
+  if (unconfirmed && !error) {
+    const optimistic: Turn = { ...unconfirmed, status: "streaming", assistant: "" }
+    const index = turns.findIndex(t => t.id === unconfirmed.id)
+    if (index < 0) turns.push(optimistic)
+    else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = optimistic
+  }
+  const busy = (!!unconfirmed && !error) || turns.some(t => t.status === "streaming")
 
   function setDraft(value: string) {
-    setTab(current => ({ ...current, drafts: { ...current.drafts, [current.sessionId ?? ""]: value } }))
-    setError("")
+    const state = current.current
+    save({ ...state, drafts: { ...state.drafts, [state.sessionId ?? ""]: value } })
+    if (!unconfirmed) setErrors(previous => ({ ...previous, [state.sessionId ?? ""]: "" }))
   }
 
-  function selectModel(id: string) {
-    setTab(current => ({ ...current, modelId: id }))
-    setError("")
-  }
-
-  function openSession(id: string) {
-    navigation.current++
-    view.current = id
-    setTurns([])
-    setPending(sends.current.get(id)?.turn ?? null)
-    setError("")
-    setTab(current => ({ ...current, sessionId: id, modelId: current.sessionId === id ? current.modelId : undefined }))
-    void loadDetail(id)
+  function openSession(nextId: string) {
+    if (current.current.sessionId === nextId) return
+    setDetail(null)
+    setDetailStatus("loading")
+    save({ ...current.current, sessionId: nextId, modelId: current.current.outbox[nextId]?.model.id })
   }
 
   function newChat() {
-    navigation.current++
-    detailRequest.current?.abort()
-    const clearDraft = view.current === blankView.current || sends.current.has(blankView.current)
-    blankView.current = `blank-${crypto.randomUUID()}`
-    view.current = blankView.current
-    setTab(current => {
-      const drafts = { ...current.drafts }
-      if (clearDraft) delete drafts[""]
-      return { ...current, sessionId: null, drafts }
-    })
+    const state = current.current
+    const drafts = { ...state.drafts }
+    if (!state.sessionId) delete drafts[""]
+    save({ ...state, sessionId: null, drafts })
+    setDetail(null)
     setDetailStatus("ready")
-    setTurns([])
-    setPending(null)
-    setError("")
+    setErrors(previous => ({ ...previous, "": "" }))
   }
 
-  async function send() {
-    const user = draft.trim()
-    const key = view.current
-    if (!user || sends.current.has(key) || detailStatus !== "ready" || !selectedModel) return
-    const generation = navigation.current
-    const controller = new AbortController()
-    const turn = { id: crypto.randomUUID(), user, model: selectedModel }
-    sends.current.set(key, { controller, turn })
-    setPending(turn)
-    setError("")
-
-    try {
-      const response = await fetch("/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ message: user, session_id: tab.sessionId ?? undefined, model: selectedModel.id }),
-      })
-      if (controller.signal.aborted) return
-      if (!response.ok) {
-        if (view.current !== key) return
-        if (response.status === 404 && tab.sessionId) {
-          detailRequest.current?.abort()
-          setDetailStatus("missing")
-          void history.refresh()
-        } else if (response.status === 409 && tab.sessionId) {
-          void loadDetail(tab.sessionId)
-          setError("会话已更新，请核对消息后重试。")
-        } else if (response.status === 422 && (await response.json())?.detail?.code === "model_unavailable") {
-          if (view.current !== key || controller.signal.aborted) return
-          setTab(current => ({ ...current, modelId: null }))
-          void models.refresh()
-        } else {
-          if (view.current === key) setError("暂时无法获取回复。你可以重试或编辑消息。")
-        }
-        return
-      }
-
-      const data = await response.json()
-      if (controller.signal.aborted) return
-      if (typeof data?.reply !== "string" || !data.reply.trim() || typeof data.session_id !== "string"
-        || !data.session_id || (tab.sessionId && data.session_id !== tab.sessionId)) {
-        if (view.current === key) setError("收到的回复不完整，请重试。")
-        return
-      }
-      const stillHere = view.current === key
-      const sourceId = tab.sessionId
-      const ownsDraft = sourceId !== null || blankView.current === key
-      setTab(current => {
-        const drafts = { ...current.drafts }
-        if (ownsDraft && drafts[sourceId ?? ""]?.trim() === user) {
-          delete drafts[sourceId ?? ""]
-        }
-        return { ...current, sessionId: stillHere ? data.session_id : current.sessionId, drafts }
-      })
-      if (stillHere) {
-        view.current = data.session_id
-        setPending(null)
-        if (generation === navigation.current) {
-          setTurns(current => [...current, { ...turn, assistant: data.reply }])
-        }
-        // Another tab may have saved a turn since this session was opened.
-        if (sourceId) void loadDetail(sourceId)
-      }
-      void history.refresh()
-    } catch {
-      if (!controller.signal.aborted && view.current === key) setError("连接中断，请检查本地聊天服务后重试。")
-    } finally {
-      sends.current.delete(key)
-      if (!controller.signal.aborted && view.current === key) setPending(null)
+  function send(retry?: Turn) {
+    const state = current.current
+    const sessionId = state.sessionId ?? crypto.randomUUID()
+    const saved = state.outbox[sessionId]
+    const user = retry?.user ?? draft.trim()
+    if (!selectedModel || !user || busy || sends.current.has(sessionId) || (detailStatus !== "ready" && !saved)) return
+    const submission: Submission = {
+      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, model: selectedModel,
+      create: saved?.create ?? !state.sessionId, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
+      sentAt: saved?.sentAt ?? new Date().toISOString(),
     }
+    const drafts = { ...state.drafts }
+    if (!retry) delete drafts[state.sessionId ?? ""]
+    save({ ...state, sessionId, modelId: selectedModel.id, drafts, outbox: { ...state.outbox, [sessionId]: submission } })
+    void put(sessionId, submission)
   }
+
+  const provisional = Object.entries(tab.outbox)
+    .filter(([key, pending]) => pending.create && !history.sessions.some(row => row.session_id === key))
+    .map(([key, pending]) => ({ session_id: key, title: firstTitle(pending.user), updated_at: pending.sentAt, title_pending: true }))
 
   return {
-    sessionId: tab.sessionId, turns, draft, pending, error, detailStatus, storageUnavailable,
-    setDraft, newChat, openSession, send, history, models, selectedModel, selectModel,
-    reloadDetail: () => { if (tab.sessionId) void loadDetail(tab.sessionId) },
+    sessionId: id, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
+    setDraft, newChat, openSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
+    history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
+    models, selectedModel,
+    selectModel: (modelId: string) => save({ ...current.current, modelId }),
+    reloadDetail: () => { if (id) void loadDetail(id) },
   }
 }
