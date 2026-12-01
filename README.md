@@ -7,7 +7,7 @@
 从能读取用户环境变量 `DEEPSEEK_API_KEY` 的终端，在项目根目录运行以下命令。`uv` 会按锁文件准备 Python 依赖。
 
 ```powershell
-uv run --locked --python 3.14 uvicorn moegal_factory.app:app
+uv run --locked --python 3.14 -m moegal_factory
 ```
 
 在另一个终端启动前端。
@@ -18,7 +18,7 @@ npm ci
 npm run dev
 ```
 
-前端开发服务器将聊天、模型和历史请求转发到本机的 8000 端口。打开[本地聊天界面](http://127.0.0.1:5173/)或[后端接口文档](http://127.0.0.1:8000/docs)。
+前端开发服务器使用 5173 端口，将聊天、模型和历史请求转发到默认监听 5000 端口的后端。打开[本地聊天界面](http://127.0.0.1:5173/)或[后端接口文档](http://127.0.0.1:5000/docs)。
 
 ## 会话保存
 
