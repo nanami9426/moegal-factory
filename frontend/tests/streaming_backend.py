@@ -37,8 +37,8 @@ class Reply(httpx.AsyncByteStream):
             ("thinking_more", {"reasoning_content": "\n再安排人物出场。"}),
             ("first", {"content": "**第一段**"}),
             ("code", {"content": "\n\n```js\n" + lines(0, 60)}),
-            ("more", {"content": lines(60, 85)}),
-            ("reading", {"content": lines(85, 110)}),
+            ("more", {"content": lines(60, 85).rstrip("\n")}),
+            ("reading", {"content": "\n" + lines(85, 110)}),
             ("resume", {"content": lines(110, 135)}),
             ("last", {"content": lines(135, 145) + "```\n\n第二段。\n\n```js\n" + lines(145, 180) + "```"}),
         ):

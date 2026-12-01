@@ -71,12 +71,13 @@ export function useChat() {
   const [storageUnavailable, setStorageUnavailable] = useState(false)
   const detailRequest = useRef<AbortController | null>(null)
   const sends = useRef(new Map<string, AbortController>())
+  const deletions = useRef<BroadcastChannel | null>(null)
   const id = tab.sessionId
   const visible = detail?.session_id === id ? detail : null
   const needsStream = !!visible && detailStatus !== "missing"
     && (visible.title_pending || visible.turns.some(turn => turn.status === "streaming"))
   const history = useSessions(needsStream ? id : null)
-  const { upsert, refresh: refreshHistory } = history
+  const { upsert, remove, wasRemoved, refresh: refreshHistory } = history
   const models = useModelCatalog()
   const refreshModels = models.refresh
 
@@ -92,7 +93,50 @@ export function useChat() {
     setTab(next)
   }, [])
 
+  const forgetSession = useCallback((id: string) => {
+    if (wasRemoved(id)) return
+    remove(id)
+    sends.current.get(id)?.abort()
+    sends.current.delete(id)
+    const state = current.current
+    const drafts = { ...state.drafts }
+    const outbox = { ...state.outbox }
+    delete drafts[id]
+    delete outbox[id]
+    const selected = state.sessionId === id
+    save({ ...state, drafts, outbox, sessionId: selected ? null : state.sessionId })
+    setErrors(previous => {
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+    if (selected) {
+      detailRequest.current?.abort()
+      setDetail(null)
+      setDetailStatus("ready")
+    }
+  }, [remove, save, wasRemoved])
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return
+    const channel = new BroadcastChannel("moegal.deleted-sessions")
+    deletions.current = channel
+    channel.onmessage = event => { if (typeof event.data === "string") forgetSession(event.data) }
+    return () => {
+      deletions.current = null
+      channel.close()
+    }
+  }, [forgetSession])
+
+  async function deleteSession(id: string) {
+    const response = await fetch(sessionPath(id), { method: "DELETE" })
+    if (response.status !== 204) throw new Error("Delete failed")
+    forgetSession(id)
+    deletions.current?.postMessage(id)
+  }
+
   const applyDetail = useCallback((data: SessionDetail) => {
+    if (wasRemoved(data.session_id)) return
     upsert(data)
     let state = current.current
     const id = data.session_id
@@ -119,7 +163,7 @@ export function useChat() {
     } else if (state.modelId === undefined && last) {
       save({ ...state, modelId: last.model.id })
     }
-  }, [upsert, save, refreshModels])
+  }, [upsert, save, refreshModels, wasRemoved])
 
   const loadDetail = useCallback(async (id: string) => {
     detailRequest.current?.abort()
@@ -129,7 +173,10 @@ export function useChat() {
       const response = await fetch(sessionPath(id), { signal: request.signal, cache: "no-store" })
       if (request.signal.aborted || current.current.sessionId !== id) return
       if (response.status === 404) {
-        if (!current.current.outbox[id]?.create) setDetailStatus("missing")
+        const body = await response.json().catch(() => null)
+        if (request.signal.aborted || current.current.sessionId !== id) return
+        if (body?.detail?.code === "session_deleted") forgetSession(id)
+        else if (!current.current.outbox[id]?.create) setDetailStatus("missing")
         return
       }
       if (!response.ok) throw new Error("Session unavailable")
@@ -139,7 +186,7 @@ export function useChat() {
     } catch {
       if (!request.signal.aborted && current.current.sessionId === id) setDetailStatus("error")
     }
-  }, [applyDetail])
+  }, [applyDetail, forgetSession])
 
   const put = useCallback(async (id: string, submission: Submission) => {
     if (sends.current.has(id)) return
@@ -158,6 +205,8 @@ export function useChat() {
       if (response.ok && isDetail(data, id) && includesSubmission(data, submission)) {
         if (state.sessionId === id) detailRequest.current?.abort()
         applyDetail(data)
+      } else if (response.status === 410) {
+        forgetSession(id)
       } else if ([404, 409, 422].includes(response.status)) {
         const outbox = { ...state.outbox }
         delete outbox[id]
@@ -198,7 +247,7 @@ export function useChat() {
     } finally {
       if (sends.current.get(id) === controller) sends.current.delete(id)
     }
-  }, [applyDetail, loadDetail, refreshHistory, refreshModels, save])
+  }, [applyDetail, forgetSession, loadDetail, refreshHistory, refreshModels, save])
 
   useEffect(() => {
     save(current.current)
@@ -222,7 +271,10 @@ export function useChat() {
     source.onmessage = message => {
       if (current.current.sessionId !== id) return
       const event = JSON.parse(message.data)
-      if (event.type === "snapshot" && isDetail(event.session, id)) {
+      if (event.type === "deleted" && event.session_id === id) {
+        source.close()
+        forgetSession(id)
+      } else if (event.type === "snapshot" && isDetail(event.session, id)) {
         detailRequest.current?.abort()
         applyDetail(event.session)
       } else if ((event.type === "delta" || event.type === "thinking_delta") && typeof event.text === "string") {
@@ -247,7 +299,7 @@ export function useChat() {
       source.onmessage = source.onerror = null
       source.close()
     }
-  }, [id, needsStream, connection, applyDetail, loadDetail])
+  }, [id, needsStream, connection, applyDetail, forgetSession, loadDetail])
 
   const defaultId = models.catalog?.default_model
   const modelId = tab.modelId === undefined ? defaultId : tab.modelId
@@ -310,7 +362,7 @@ export function useChat() {
 
   return {
     sessionId: id, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
-    setDraft, newChat, openSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
+    setDraft, newChat, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel,
     selectModel: (modelId: string) => save({ ...current.current, modelId }),

@@ -16,7 +16,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
 
-from moegal_factory.app import app
+from moegal_factory.app import app, select_model
 
 
 class StreamingTests(unittest.IsolatedAsyncioTestCase):
@@ -30,6 +30,8 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.start_answer.set()
         self.last_chunk = asyncio.Event()
         self.release_title = asyncio.Event()
+        self.title_started = asyncio.Event()
+        self.title_cancelled = asyncio.Event()
         self.calls = []
         self.fail_reply = False
 
@@ -47,7 +49,12 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             yield "，第二段。"
 
         async def title(_messages, _info):
-            await self.release_title.wait()
+            self.title_started.set()
+            try:
+                await self.release_title.wait()
+            except asyncio.CancelledError:
+                self.title_cancelled.set()
+                raise
             return ModelResponse(parts=[TextPart("生成的标题")])
 
         self.enterContext(patch("moegal_factory.app.create_provider"))
@@ -165,6 +172,62 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((done["id"], done["status"], done["attempt"]), (failed["id"], "completed", 2))
         self.assertEqual(done["thinking"], failed["thinking"])
         self.assertEqual(self.calls, [[self.question], [self.question]])
+
+    async def test_delete_stops_stream_and_queued_turns(self):
+        self.start_answer.clear()
+        await self.client.put(self.submit, json=self.body)
+        await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": "排队中"})
+        async with self.events() as event:
+            self.assertEqual(len((await event())["session"]["turns"]), 2)
+            self.first_chunk.set()
+            self.assertEqual((await event())["type"], "snapshot")
+            self.assertEqual((await self.client.delete(self.session)).status_code, 204)
+            while (update := await event())["type"] == "thinking_delta":
+                pass
+            self.assertEqual(update, {"type": "deleted", "session_id": self.session.rsplit("/", 1)[1]})
+        self.assertEqual(self.calls, [[self.question]])
+        self.assertEqual((await self.client.get(self.session)).status_code, 404)
+        self.assertEqual((await self.client.get(self.session + "/events")).status_code, 404)
+        self.assertEqual((await self.client.put(self.submit, json=self.body)).status_code, 410)
+        self.assertEqual((await self.client.get("/sessions")).json()["sessions"], [])
+
+    async def test_delete_completed_reply_cancels_title_and_survives_restart(self):
+        self.first_chunk.set()
+        self.last_chunk.set()
+        await self.client.put(self.submit, json=self.body)
+        await asyncio.wait_for(self.title_started.wait(), 3)
+        self.assertEqual((await self.client.delete(self.session)).status_code, 204)
+        await asyncio.wait_for(self.title_cancelled.wait(), 3)
+        self.assertEqual((await self.client.delete(self.session)).status_code, 204)
+        async with app.router.lifespan_context(app):
+            self.assertEqual((await self.client.get("/sessions")).json()["sessions"], [])
+            self.assertEqual((await self.client.put(self.submit, json=self.body)).status_code, 410)
+
+    async def test_delete_before_first_request_reaches_server(self):
+        self.assertEqual((await self.client.delete(self.session)).status_code, 204)
+        self.assertEqual((await self.client.put(self.submit, json=self.body)).status_code, 410)
+        self.assertEqual(self.calls, [])
+
+    async def test_delete_while_first_submission_waits_for_the_model_catalog(self):
+        lookup = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_lookup(*args):
+            lookup.set()
+            await release.wait()
+            return await select_model(*args)
+
+        with patch("moegal_factory.app.select_model", slow_lookup):
+            pending = asyncio.create_task(self.client.put(self.submit, json=self.body))
+            try:
+                await asyncio.wait_for(lookup.wait(), 3)
+                removed = await asyncio.wait_for(self.client.delete(self.session), 3)
+                self.assertEqual(removed.status_code, 204)
+            finally:
+                release.set()
+            self.assertEqual((await pending).status_code, 410)
+        self.assertEqual((await self.client.get("/sessions")).json()["sessions"], [])
+        self.assertEqual(self.calls, [])
 
     async def test_queued_turns_use_committed_context_once(self):
         await self.client.put(self.submit, json=self.body)

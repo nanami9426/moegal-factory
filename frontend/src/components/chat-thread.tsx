@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useState } from "react"
 import { ChevronRight } from "lucide-react"
 
 import type { Turn } from "@/use-sessions"
+import { CopyButton } from "./copy-button"
 import { Monogram } from "./monogram"
 import { Bubble, BubbleContent } from "./ui/bubble"
 import { Message, MessageContent } from "./ui/message"
@@ -64,10 +65,11 @@ export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
           <MessageScrollerContent className="thread-content" aria-live="polite">
             {turns.map(turn => (
               <MessageScrollerItem key={turn.id} messageId={turn.id} className="turn">
-                <Message align="end" aria-label="你">
+                <Message align="end" aria-label="你" className="user-message">
                   <Bubble variant="tinted" align="end" className="user-bubble">
                     <BubbleContent>{turn.user}</BubbleContent>
                   </Bubble>
+                  <CopyButton label="复制提问" text={turn.user} />
                 </Message>
                 <Message className="assistant-message" aria-label="Moegal 的回复">
                   <div className="assistant-byline">
@@ -77,9 +79,12 @@ export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
                     {turn.assistant && (
-                      <Suspense fallback={<div className="markdown plain-reply">{turn.assistant}</div>}>
-                        <ReplyMarkdown text={turn.assistant} streaming={turn.status === "streaming"} />
-                      </Suspense>
+                      <>
+                        <Suspense fallback={<div className="markdown plain-reply">{turn.assistant}</div>}>
+                          <ReplyMarkdown text={turn.assistant} streaming={turn.status === "streaming"} />
+                        </Suspense>
+                        <CopyButton label="复制回答" text={turn.assistant} />
+                      </>
                     )}
                     {turn.status === "failed" && (
                       <div className="chat-notice" role="alert">

@@ -192,6 +192,37 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["user"] for t in turns], ["第一条"])
         self.assertEqual((await self.send("第二条", sid)).json()["reply"], "第一条 / 第二条")
 
+    async def test_failed_delete_rolls_back_and_leaves_other_conversations_intact(self):
+        target = (await self.send("要删除的对话")).json()["session_id"]
+        other = (await self.send("保留的对话")).json()["session_id"]
+        await self.settled_history()
+        with patch("pydantic_ai_harness.conversation_store.SqliteConversationStore._sync_delete_record",
+                   side_effect=sqlite3.OperationalError("disk full")):
+            self.assertEqual((await self.client.delete(f"/sessions/{target}")).status_code, 503)
+        self.assertFalse(await asyncio.to_thread(app.state.sessions.store.was_deleted, target))
+        self.assertEqual((await self.send("继续", target)).json()["reply"], "要删除的对话 / 继续")
+        store = app.state.sessions.store
+        record = await store.read_record(target)
+        entries = await store.read_history(record.head_id)
+        self.assertTrue(entries)
+        self.assertEqual((await self.client.delete(f"/sessions/{target}")).status_code, 204)
+        for entry in entries:
+            with self.assertRaises(KeyError):
+                await store.read_entry(entry.id)
+        self.assertEqual((await self.client.get(f"/sessions/{target}")).status_code, 404)
+        self.assertEqual((await self.send("继续", other)).json()["reply"], "保留的对话 / 继续")
+        self.assertEqual([s["session_id"] for s in await self.settled_history()], [other])
+
+    async def test_delete_cancels_non_streaming_reply(self):
+        sid = (await self.send("第一条")).json()["session_id"]
+        slow = asyncio.create_task(self.send("慢请求", sid))
+        try:
+            await asyncio.wait_for(self.slow_turn_started.wait(), 5)
+            self.assertEqual((await self.client.delete(f"/sessions/{sid}")).status_code, 204)
+            self.assertEqual((await asyncio.wait_for(slow, 5)).status_code, 410)
+        finally:
+            self.resume_turn.set()
+
     async def test_failed_turn_can_be_retried(self):
         session_id = (await self.send("第一条")).json()["session_id"]
         self.model_unavailable = True

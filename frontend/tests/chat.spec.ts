@@ -41,7 +41,12 @@ const test = base.extend<{ history: History }>({
       return route.fulfill({ json: { sessions: sessions.map(({ turns, ...summary }) => summary) } })
     })
     await context.route("**/sessions/*", route => {
-      const session = history.sessions.get(new URL(route.request().url()).pathname.split("/").pop()!)
+      const id = sessionFrom(route)
+      if (route.request().method() === "DELETE") {
+        history.sessions.delete(id)
+        return route.fulfill({ status: 204 })
+      }
+      const session = history.sessions.get(id)
       return session ? route.fulfill({ json: session })
         : route.fulfill({ status: 404, json: { detail: "会话不存在" } })
     })
@@ -60,6 +65,171 @@ async function chooseModel(page: Page, name: string) {
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${name}` })).toBeVisible()
 }
 
+async function openDeleteDialog(page: Page, title: string) {
+  const options = page.getByRole("group", { name: title, exact: true }).getByRole("button", { name: "对话选项" })
+  await options.focus()
+  await options.click()
+  await page.getByRole("menuitem", { name: "删除对话" }).click()
+  const dialog = page.getByRole("alertdialog", { name: "删除对话？" })
+  await expect(dialog).toHaveAccessibleDescription(`「${title}」及其中的消息会被永久删除。`)
+  return dialog
+}
+
+test("copies the sent prompt, Markdown answer, and individual code blocks with retry feedback", async ({ page, history, baseURL }) => {
+  const question = "第一行\n  第二行"
+  const code = "  const a = 1;\n\n  console.log(a);\n"
+  const secondCode = "<section>&amp;</section>\n"
+  const partial = "  最后一行只有半句  "
+  const answer = ["**原始回答**", "", "```js", code + "```", "", "```html", secondCode + "```",
+    "", "> ~~~", ">", "> ~~~", "", "```txt", partial].join("\n")
+  const session = history.save(question, answer)
+  session.title = "复制示例"
+  session.turns[0].thinking = "这一段思考不应复制进正文。"
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(baseURL!).origin })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))
+  const tooltip = page.getByRole("tooltip", { name: "复制", exact: true })
+  const copyPrompt = page.getByRole("button", { name: "复制提问" })
+  await copyPrompt.hover()
+  await expect(tooltip).toBeVisible()
+  await expect(copyPrompt).toHaveAccessibleDescription("复制")
+  await copyPrompt.click()
+  await expect.poll(clipboard).toBe(question)
+  await page.getByRole("button", { name: "思考过程" }).click()
+  const copyAnswer = page.getByRole("button", { name: "复制回答" })
+  await copyAnswer.hover()
+  await expect(tooltip).toBeVisible()
+  await expect(copyAnswer).toHaveAccessibleDescription("复制")
+  await page.evaluate(() => {
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard)
+    let denied = true
+    Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async (value: string) => {
+      if (denied) { denied = false; throw new DOMException("Denied", "NotAllowedError") }
+      await write(value)
+    } })
+  })
+  await copyAnswer.click()
+  await expect(copyAnswer).toHaveText("复制失败")
+  await copyAnswer.click()
+  await expect(copyAnswer).toHaveText("已复制")
+  await expect.poll(clipboard).toBe(answer)
+  const copyCode = page.getByRole("button", { name: "复制代码" })
+  await expect(copyCode).toHaveCount(4)
+  await expect(copyCode).toHaveText(["", "", "", ""])
+  await copyCode.first().hover()
+  await expect(tooltip).toBeVisible()
+  await expect(copyCode.first()).toHaveAccessibleDescription("复制")
+  await page.keyboard.press("Escape")
+  await expect(tooltip).toBeHidden()
+  await copyCode.first().click()
+  await expect.poll(clipboard).toBe(code)
+  await expect(copyCode.first()).toHaveText("已复制")
+  await expect(copyCode.last()).toHaveText("")
+  await copyCode.nth(1).click()
+  await expect.poll(clipboard).toBe(secondCode)
+  await copyCode.nth(2).click()
+  await expect.poll(clipboard).toBe("\n")
+  await copyCode.last().click()
+  await expect.poll(clipboard).toBe(partial)
+  await expect(copyCode.last()).toHaveText("", { timeout: 4000 })
+})
+
+test("deletes a provisional first turn before its receipt arrives", async ({ page, history }) => {
+  let finishReply!: () => void
+  const held = new Promise<void>(resolve => { finishReply = resolve })
+  await page.route(turnRoute, async route => {
+    const session = history.save(route.request().postDataJSON().message, "迟到的回答", flash, sessionFrom(route))
+    await held
+    await route.fulfill({ status: 202, json: session })
+  })
+  await page.goto("/")
+  const draft = page.getByRole("textbox", { name: "消息" })
+  await draft.fill("等待首条回执")
+  const put = page.waitForRequest(req => req.method() === "PUT")
+  await page.getByRole("button", { name: "发送消息" }).click()
+  await put
+  try {
+    await expect(page.getByText("正在回复")).toBeVisible()
+    const dialog = await openDeleteDialog(page, "等待首条回执")
+    await dialog.getByRole("button", { name: "删除", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
+    await expect(page.getByRole("status").filter({ hasText: "已删除" })).toBeVisible()
+  } finally {
+    finishReply()
+  }
+  await expect(page.getByRole("button", { name: "等待首条回执", exact: true })).toHaveCount(0)
+  await expect(page.getByText("迟到的回答")).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("moegal.chat.v2")!).outbox)).toEqual({})
+  await page.reload()
+  await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
+  expect(history.sessions.size).toBe(0)
+})
+
+test("confirms and retries deletion, syncs tabs, and ignores a late history response", async ({ page, context, history }) => {
+  const target = history.save("要删除的对话", "旧回答")
+  const kept = history.save("保留的对话", "保留的回答")
+  let deletes = 0
+  await page.route("**/sessions/" + target.session_id, async route => {
+    if (route.request().method() === "DELETE" && ++deletes === 1) return route.fulfill({ status: 503 })
+    await route.fallback()
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: kept.title, exact: true }).click()
+  const draft = page.getByRole("textbox", { name: "消息" })
+  await draft.fill("留着的草稿")
+  const other = await context.newPage()
+  await other.goto("/")
+  await other.getByRole("textbox", { name: "消息" }).fill("新对话草稿")
+  await other.getByRole("button", { name: target.title, exact: true }).click()
+  await other.getByRole("textbox", { name: "消息" }).fill("已删除对话的草稿")
+  await page.bringToFront()
+  let dialog = await openDeleteDialog(page, target.title)
+  const notice = page.getByText("已删除", { exact: true })
+  await expect(dialog.getByRole("button", { name: "取消" })).toBeFocused()
+  await dialog.getByRole("button", { name: "取消" }).click()
+  await expect(dialog).toBeHidden()
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByRole("group", { name: target.title }).getByRole("button", { name: "对话选项" })).toBeFocused()
+  expect(deletes).toBe(0)
+
+  const stale = [...history.sessions.values()].map(({ turns, ...summary }) => summary)
+  let finishList!: () => void
+  const hold = new Promise<void>(resolve => { finishList = resolve })
+  await page.route("**/sessions", async route => {
+    await hold
+    await route.fulfill({ json: { sessions: stale } })
+  })
+  const listRequest = page.waitForRequest(req => new URL(req.url()).pathname === "/sessions")
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await listRequest
+  try {
+    dialog = await openDeleteDialog(page, target.title)
+    await dialog.getByRole("button", { name: "删除", exact: true }).click()
+    await expect(dialog.getByRole("alert")).toHaveText("删除失败，请重试。")
+    await expect(notice).toHaveCount(0)
+    expect(history.sessions.has(target.session_id)).toBe(true)
+    await dialog.getByRole("button", { name: "删除", exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(notice).toBeVisible()
+  } finally {
+    finishList()
+  }
+  await expect(page.getByRole("button", { name: target.title, exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: kept.title, exact: true })).toHaveAttribute("aria-current", "page")
+  await expect(draft).toHaveValue("留着的草稿")
+  await expect(page.locator(".markdown")).toHaveText("保留的回答")
+  await expect(other.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
+  await expect(other.getByRole("textbox", { name: "消息" })).toHaveValue("新对话草稿")
+  await expect(other.getByRole("button", { name: target.title, exact: true })).toHaveCount(0)
+  expect(await other.evaluate(() => JSON.parse(sessionStorage.getItem("moegal.chat.v2")!).drafts)).not.toHaveProperty(target.session_id)
+  await other.reload()
+  await expect(other.getByRole("button", { name: kept.title, exact: true })).toBeVisible()
+  await expect(other.getByRole("button", { name: target.title, exact: true })).toHaveCount(0)
+  expect(deletes).toBe(2)
+  await expect(notice).toBeHidden({ timeout: 5000 })
+})
+
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
   const requests: unknown[] = []
   await page.route(turnRoute, async route => {
@@ -68,7 +238,11 @@ test("switches models in a restored conversation and remembers the choice for ne
   })
   await page.goto("/")
   const input = page.getByRole("textbox", { name: "消息" })
-  const home = page.getByRole("banner").getByRole("link", { name: "返回主页" })
+  const banner = page.getByRole("banner")
+  await expect(banner.getByRole("link")).toHaveCount(0)
+  await expect(banner.getByRole("button")).toHaveCount(0)
+  const home = page.getByRole("navigation", { name: "聊天导航" }).getByRole("link", { name: "Moegal 主页" })
+  await expect(page.getByRole("form", { name: "发送聊天消息" })).not.toContainText("Enter")
   await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
   await expect(page.getByRole("button", { name: /^(构思角色|打磨对白|寻找灵感)$/ })).toHaveCount(0)
   await expect(home).toHaveAttribute("href", "/")
@@ -157,7 +331,7 @@ test("a late reply is saved to history without disturbing a new chat or its draf
   await sent
   await expect(page.getByRole("button", { name: "发送消息" })).toBeDisabled()
   await expect(page.getByRole("button", { name: /^选择模型/ })).toBeDisabled()
-  await page.getByRole("banner").getByRole("link", { name: "返回主页" }).click()
+  await page.getByRole("navigation", { name: "聊天导航" }).getByRole("link", { name: "Moegal 主页" }).click()
   await input.fill("新草稿")
   finish()
   const oldChat = page.getByRole("button", { name: "慢请求", exact: true })
@@ -417,7 +591,10 @@ test("opens recent conversations from the mobile drawer and dismisses it", async
   history.save("夏天的车站", "她下了火车。", pro)
   await page.setViewportSize({ width: 390, height: 700 })
   await page.goto("/")
-  const trigger = page.getByRole("button", { name: "打开历史侧栏" })
+  const banner = page.getByRole("banner")
+  const trigger = banner.getByRole("button", { name: "打开历史侧栏" })
+  await expect(banner.getByRole("button")).toHaveCount(1)
+  await expect(banner.getByRole("link")).toHaveCount(0)
   await trigger.click()
   const drawer = page.getByRole("dialog", { name: "聊天历史" })
   await expect(drawer).toBeVisible()
@@ -428,7 +605,9 @@ test("opens recent conversations from the mobile drawer and dismisses it", async
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${pro.name}` })).toBeVisible()
   const input = page.getByRole("textbox", { name: "消息" })
   await input.fill("这一段再展开一些")
-  await page.getByRole("banner").getByRole("link", { name: "返回主页" }).click()
+  await trigger.click()
+  await drawer.getByRole("link", { name: "Moegal 主页" }).click()
+  await expect(drawer).toBeHidden()
   await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
   await expect(input).toHaveValue("")
   await trigger.click()
@@ -443,4 +622,37 @@ test("opens recent conversations from the mobile drawer and dismisses it", async
   await drawer.getByRole("button", { name: "新对话" }).click()
   await expect(drawer).toBeHidden()
   await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
+})
+
+test.describe("on a touch screen", () => {
+  test.use({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true })
+  test("shows deletion feedback when the mobile drawer closes or stays open", async ({ page, history }) => {
+    const chat = history.save("移动端对话", "准备删除")
+    const other = history.save("另一段对话", "另一段回答")
+    await page.goto("/")
+    const trigger = page.getByRole("button", { name: "打开历史侧栏" })
+    const drawer = page.getByRole("dialog", { name: "聊天历史" })
+    await trigger.tap()
+    await drawer.getByRole("button", { name: chat.title, exact: true }).tap()
+    await expect(page.locator(".markdown")).toHaveText("准备删除")
+    await trigger.tap()
+    const options = drawer.getByRole("group", { name: chat.title }).getByRole("button", { name: "对话选项" })
+    await expect(options).toHaveCSS("opacity", "1")
+    await options.tap()
+    await page.getByRole("menuitem", { name: "删除对话" }).tap()
+    const dialog = page.getByRole("alertdialog", { name: "删除对话？" })
+    await dialog.getByRole("button", { name: "删除", exact: true }).tap()
+    await expect(drawer).toBeHidden()
+    await expect(page.getByText("已删除", { exact: true })).toBeInViewport()
+    await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
+    await trigger.tap()
+    await expect(drawer.getByRole("button", { name: chat.title, exact: true })).toHaveCount(0)
+    const notice = page.getByRole("status").filter({ hasText: /^已删除$/ })
+    await expect(page.getByText("已删除", { exact: true })).toBeHidden({ timeout: 5000 })
+    await drawer.getByRole("group", { name: other.title }).getByRole("button", { name: "对话选项" }).tap()
+    await page.getByRole("menuitem", { name: "删除对话" }).tap()
+    await dialog.getByRole("button", { name: "删除", exact: true }).tap()
+    await expect(drawer).toBeVisible()
+    await expect(notice).toBeInViewport()
+  })
 })

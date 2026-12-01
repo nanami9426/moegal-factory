@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -15,7 +16,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from .agent import create_agent, create_provider, create_title_agent
 from .models import ModelCatalog, ModelList, ModelOption
-from .sessions import MessageInput, SessionDetail, SessionList, Sessions, TurnInput
+from .sessions import MessageInput, SessionDeleted, SessionDetail, SessionList, Sessions, TurnInput
 
 
 class ChatRequest(MessageInput):
@@ -52,6 +53,11 @@ async def storage_error(_request: Request, _exc: sqlite3.Error) -> JSONResponse:
 @app.exception_handler(ConversationConflict)
 async def changed_session(_request: Request, _exc: ConversationConflict) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": "会话已更新，请重新加载。"})
+
+
+@app.exception_handler(SessionDeleted)
+async def deleted_session(_request: Request, _exc: SessionDeleted) -> JSONResponse:
+    return JSONResponse(status_code=410, content={"detail": "这段对话已删除。"})
 
 
 @app.middleware("http")
@@ -103,6 +109,8 @@ async def session_detail(session_id: UUID, request: Request) -> SessionDetail:
     sessions: Sessions = request.app.state.sessions
     detail = await sessions.detail(session_id)
     if detail is None:
+        if await asyncio.to_thread(sessions.store.was_deleted, str(session_id)):
+            raise HTTPException(status_code=404, detail={"code": "session_deleted", "message": "这段对话已删除。"})
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail
 
@@ -117,6 +125,12 @@ async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request:
     return detail
 
 
+@app.delete("/sessions/{session_id}", status_code=204, summary="删除对话并停止生成")
+async def delete_session(session_id: UUID, request: Request) -> Response:
+    await request.app.state.sessions.delete(session_id)
+    return Response(status_code=204)
+
+
 @app.get("/sessions/{session_id}/events", summary="订阅会话快照和回复增量", response_class=StreamingResponse)
 async def session_events(session_id: UUID, request: Request) -> StreamingResponse:
     sessions: Sessions = request.app.state.sessions
@@ -128,9 +142,19 @@ async def session_events(session_id: UUID, request: Request) -> StreamingRespons
 
 @app.post("/chat", summary="发送消息或继续对话")
 async def chat(body: ChatRequest, request: Request) -> ChatResponse:
-    agent: Agent[None, str] = request.app.state.agent
     sessions: Sessions = request.app.state.sessions
     session_id = body.session_id or uuid4()
+    try:
+        return await sessions.start_reply(str(session_id), generate_chat(body, request, session_id))
+    except asyncio.CancelledError:
+        if await asyncio.to_thread(sessions.store.was_deleted, str(session_id)):
+            raise SessionDeleted(str(session_id)) from None
+        raise
+
+
+async def generate_chat(body: ChatRequest, request: Request, session_id: UUID) -> ChatResponse:
+    agent: Agent[None, str] = request.app.state.agent
+    sessions: Sessions = request.app.state.sessions
     key = str(session_id)
     async with sessions.lock_for(key):
         if body.session_id is None:

@@ -1,4 +1,4 @@
-import { ChevronDown, Cpu } from "lucide-react"
+import { ChevronDown } from "lucide-react"
 import type { ModelOption } from "@/use-model-catalog"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel,
@@ -24,7 +24,8 @@ export function ModelSelector({ options, selected, loading, disabled, onRefresh,
         aria-label={selected ? `选择模型，当前为 ${selected.name}` : "选择模型"}
         render={<InputGroupButton size="sm" className="model-picker" />}
       >
-        <Cpu aria-hidden="true" /><span>{label}</span><ChevronDown aria-hidden="true" />
+        <span>{label}</span>
+        <ChevronDown aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="model-menu" side="top" sideOffset={6} align="start">
         <DropdownMenuGroup>

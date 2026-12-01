@@ -62,8 +62,17 @@ export function useSessions(subscribedId: string | null) {
   const active = useRef<AbortController | null>(null)
   const revision = useRef(0)
   const lastUpdate = useRef(new Map<string, number>())
+  const removed = useRef(new Set<string>())
+
+  const wasRemoved = useCallback((id: string) => removed.current.has(id), [])
+  const remove = useCallback((id: string) => {
+    removed.current.add(id)
+    lastUpdate.current.delete(id)
+    setSessions(rows => rows.filter(row => row.session_id !== id))
+  }, [])
 
   const upsert = useCallback(({ session_id, title, updated_at, title_pending }: SessionSummary) => {
+    if (removed.current.has(session_id)) return
     lastUpdate.current.set(session_id, ++revision.current)
     setSessions(rows => byActivity([
       { session_id, title, updated_at, title_pending }, ...rows.filter(row => row.session_id !== session_id),
@@ -84,7 +93,8 @@ export function useSessions(subscribedId: string | null) {
         setSessions(rows => {
           const newer = rows.filter(row => (lastUpdate.current.get(row.session_id) ?? 0) > started)
           const ids = new Set(newer.map(row => row.session_id))
-          return byActivity([...newer, ...data.sessions.filter((row: SessionSummary) => !ids.has(row.session_id))])
+          return byActivity([...newer, ...data.sessions.filter((row: SessionSummary) =>
+            !ids.has(row.session_id) && !removed.current.has(row.session_id))])
         })
         setError(false)
       }
@@ -114,5 +124,5 @@ export function useSessions(subscribedId: string | null) {
     return () => window.clearInterval(timer)
   }, [pendingTitle, refresh])
 
-  return { sessions, loading, error, refresh, upsert }
+  return { sessions, loading, error, refresh, upsert, remove, wasRemoved }
 }

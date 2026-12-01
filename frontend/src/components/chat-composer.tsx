@@ -1,5 +1,5 @@
 import { useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react"
-import { ArrowUp, CornerDownLeft, LoaderCircle } from "lucide-react"
+import { ArrowUp, LoaderCircle } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "./ui/input-group"
 
@@ -58,11 +58,6 @@ export function ChatComposer({ draft, busy, expired, hasModel, children, inputRe
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
-      <p className="keyboard-hint">
-        <span><kbd>Enter <CornerDownLeft /></kbd> 发送</span>
-        <span className="hint-divider" aria-hidden="true" />
-        <span><kbd>Shift + Enter</kbd> 换行</span>
-      </p>
     </form>
   )
 }

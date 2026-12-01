@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url"
 import { expect, test, type Page } from "@playwright/test"
 import { createServer } from "vite"
 
+async function clipboard(page: Page) {
+  return page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))
+}
+
 async function checkCodeScrolling(page: Page, release: (name: string) => Promise<void>) {
   const blocks = page.locator('[data-streamdown="code-block-body"]')
   const body = blocks.first()
@@ -24,10 +28,16 @@ async function checkCodeScrolling(page: Page, release: (name: string) => Promise
   await page.mouse.wheel(0, -300)
   await expect.poll(gap).toBeGreaterThan(250)
   const reading = await offset()
+  const codeAtClick = Array.from({ length: 85 }, (_, index) => `const line${index} = ${index};`).join("\n")
+  await page.getByRole("button", { name: "复制代码" }).first().click()
+  await expect.poll(() => clipboard(page)).toBe(codeAtClick)
+  expect(await offset()).toBeCloseTo(reading, 0)
   await release("reading")
   await expect(body).toContainText("line109")
   expect(await offset()).toBeCloseTo(reading, 0)
+  expect(await clipboard(page)).toBe(codeAtClick)
 
+  await body.hover()
   await page.mouse.wheel(0, 6000)
   await expect.poll(gap).toBeLessThan(2)
   await release("resume")
@@ -67,6 +77,7 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     })
     await uiServer.listen()
     const ui = new URL(uiServer.resolvedUrls!.local[0]).origin
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: ui })
     const release = async (gate: string) => { await request.post(api + "/_test/release/" + gate) }
     let listReads = 0
     page.on("request", req => { if (new URL(req.url()).pathname === "/sessions") listReads++ })
@@ -106,6 +117,7 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     const fullThought = "先确定场景。\n再安排人物出场。"
     await expect(thought).toBeVisible()
     await expect(thought).toHaveText("先确定场景。")
+    await expect(page.getByRole("button", { name: "复制回答" })).toHaveCount(0)
     const beforeThinking = listReads
     await expect(page.locator(".thinking")).toContainText(/[2-9] 秒/)
     expect(listReads).toBe(beforeThinking)
@@ -119,6 +131,8 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     await expect(thought).toHaveText(fullThought)
     await release("first")
     await expect(page.locator(".markdown")).toHaveText("第一段")
+    await page.getByRole("button", { name: "复制回答" }).click()
+    await expect.poll(() => clipboard(page)).toBe("**第一段**")
     await expect(savedToggle).toHaveAttribute("aria-expanded", "false")
     await savedToggle.click()
     await expect(thought).toHaveText(fullThought)
@@ -149,6 +163,15 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     await expect(savedToggle).toHaveAttribute("aria-expanded", "false")
     await savedToggle.click()
     await expect(thought).toHaveText(fullThought)
+    const entry = page.getByRole("group", { name: "海边的夏天", exact: true })
+    await entry.hover()
+    await entry.getByRole("button", { name: "对话选项" }).click()
+    await page.getByRole("menuitem", { name: "删除对话" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "删除", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
+    await expect(input).toHaveValue("另一段对话的草稿")
+    expect((await request.get(api + puts[0].split("/turns/")[0])).status()).toBe(404)
+    expect((await request.put(api + puts[0], { data: { message: prompt, create_session: true } })).status()).toBe(410)
   } finally {
     releaseReceipt()
     await page.close()

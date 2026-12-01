@@ -2,11 +2,12 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, TypeVar
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -26,6 +27,11 @@ from .models import ModelOption
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "moegal.sqlite3"
 logger = logging.getLogger(__name__)
+ReplyT = TypeVar("ReplyT")
+
+
+class SessionDeleted(Exception):
+    """A client retried a submission to a permanently deleted session."""
 
 
 class SessionSummary(BaseModel):
@@ -92,6 +98,24 @@ def first_title(prompt: str) -> str:
 
 
 class ChatStore(SqliteConversationStore):
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        if not self._schema_ready:
+            conn.execute("CREATE TABLE IF NOT EXISTS moegal_deleted_sessions (session_id TEXT PRIMARY KEY)")
+        super()._ensure_schema(conn)
+
+    def was_deleted(self, key: str) -> bool:
+        with self._connected() as conn:
+            return conn.execute("SELECT 1 FROM moegal_deleted_sessions WHERE session_id = ?", (key,)).fetchone() is not None
+
+    def delete_session(self, key: str) -> None:
+        # The store cleans up shared history through a savepoint on this same connection.
+        with self._connected() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR IGNORE INTO moegal_deleted_sessions (session_id) VALUES (?)", (key,))
+            row = conn.execute("SELECT revision FROM conversation_records WHERE conversation_id = ?", (key,)).fetchone()
+            if row:
+                SqliteConversationStore(connection=conn)._sync_delete_record(key, row[0])
+
     async def write_record(
         self, record: ConversationRecord, *, new_entries: Sequence[ConversationEntry] = (),
         expected_revision: str | None,
@@ -113,11 +137,32 @@ class Sessions:
         self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._channels: WeakValueDictionary[str, SessionChanges] = WeakValueDictionary()
         self._live: dict[tuple[str, str], Turn] = {}
-        self._workers: set[asyncio.Task[None]] = set()
+        self._workers: dict[asyncio.Task[Any], str] = {}
         self._titles: dict[str, asyncio.Task[None]] = {}
 
     def lock_for(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())
+
+    def start_reply(self, key: str, run: Coroutine[Any, Any, ReplyT]) -> asyncio.Task[ReplyT]:
+        task = asyncio.create_task(run)
+        self._workers[task] = key
+        task.add_done_callback(self._workers.pop)
+        return task
+
+    async def delete(self, session_id: UUID) -> None:
+        key = str(session_id)
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            await asyncio.to_thread(self.store.delete_session, key)
+            tasks = [task for task, owner in self._workers.items() if owner == key]
+            if title := self._titles.pop(key, None):
+                tasks.append(title)
+            for task in tasks:
+                task.cancel()
+            for live_key in [item for item in self._live if item[0] == key]:
+                del self._live[live_key]
+            self.notify(key)
+        # Cancelled generators finish under the edit lock, so join them after releasing it.
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def notify(self, key: str, *, snapshot: bool = True) -> None:
         if channel := self._channels.get(key):
@@ -183,44 +228,52 @@ class Sessions:
 
     async def submit(self, key: str, tid: str, body: TurnInput, agent: Agent[None, str],
                      resolve_model: Callable[[], Awaitable[tuple[ModelOption, OpenAIChatModel | None]]]) -> SessionDetail | None:
-        # Admission and pending metadata writes are short. Model runs use a different per-session lock.
-        async with self._edits.setdefault(key, asyncio.Lock()):
-            record = await self.store.read_record(key)
-            if record is None and not body.create_session:
-                return None
-            detail = await self._detail(record) if record else None
-            existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
-            if existing and body.attempt == existing.attempt:
-                if existing.user == body.message and existing.model.id == (body.model or DEFAULT_MODEL):
-                    return detail
-                raise ConversationConflict(key)
-            if existing:
-                if existing.status != "failed" or body.attempt != existing.attempt + 1:
+        edit = self._edits.setdefault(key, asyncio.Lock())
+        selection = None
+        while True:
+            async with edit:
+                record = await self.store.read_record(key)
+                if record is None:
+                    if await asyncio.to_thread(self.store.was_deleted, key):
+                        raise SessionDeleted(key)
+                    if not body.create_session:
+                        return None
+                detail = await self._detail(record) if record else None
+                existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
+                if existing and body.attempt == existing.attempt:
+                    if existing.user == body.message and existing.model.id == (body.model or DEFAULT_MODEL):
+                        return detail
                     raise ConversationConflict(key)
-            elif body.attempt != 1 or (record and body.create_session):
-                raise ConversationConflict(key)
+                if existing:
+                    if existing.status != "failed" or body.attempt != existing.attempt + 1:
+                        raise ConversationConflict(key)
+                elif body.attempt != 1 or (record and body.create_session):
+                    raise ConversationConflict(key)
 
-            choice, model = await resolve_model()
-            now = datetime.now(UTC)
-            turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
-                        attempt=body.attempt, created_at=existing.created_at if existing else now)
-            metadata = dict(record.metadata or {}) if record else {}
-            metadata.setdefault("moegal_turns", {})[tid] = turn.model_dump(mode="json")
-            metadata["moegal_sent_at"] = now.isoformat()
-            if record is None:
-                record = ConversationRecord(conversation_id=key, head_id=None,
-                                            title=first_title(body.message), metadata=metadata)
-                await self.store.write_record(record, expected_revision=None)
-            else:
-                record = await self.store.update(key, metadata=metadata)
-            self._live[key, tid] = turn
-            task = asyncio.create_task(self._generate(key, turn, agent, model, record.title))
-            self._workers.add(task)
-            task.add_done_callback(self._workers.discard)
-            self.notify(key)
-            turns = [t for t in detail.turns if t.id != tid] if detail else []
-            return SessionDetail(**self._summary(record).model_dump(),
-                                 turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
+                if selection is not None:
+                    choice, model = selection
+                    turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
+                                attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC))
+                    return await self._queue_turn(key, record, detail, turn, agent, model)
+            # Model discovery can wait on the upstream. Allow a delete or retry to win during that wait.
+            selection = await resolve_model()
+
+    async def _queue_turn(self, key: str, record: ConversationRecord | None, detail: SessionDetail | None,
+                          turn: Turn, agent: Agent[None, str], model: OpenAIChatModel | None) -> SessionDetail:
+        metadata = dict(record.metadata or {}) if record else {}
+        metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")
+        metadata["moegal_sent_at"] = datetime.now(UTC).isoformat()
+        if record is None:
+            record = ConversationRecord(conversation_id=key, head_id=None, title=first_title(turn.user), metadata=metadata)
+            await self.store.write_record(record, expected_revision=None)
+        else:
+            record = await self.store.update(key, metadata=metadata)
+        self._live[key, turn.id] = turn
+        self.start_reply(key, self._generate(key, turn, agent, model, record.title))
+        self.notify(key)
+        turns = [t for t in detail.turns if t.id != turn.id] if detail else []
+        return SessionDetail(**self._summary(record).model_dump(),
+                             turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
 
     async def _generate(self, key: str, turn: Turn, agent: Agent[None, str],
                         model: OpenAIChatModel | None, expected_title: str | None) -> None:
@@ -300,6 +353,7 @@ class Sessions:
                 revision = channel.revision
                 detail = await self.detail(session_id)
                 if detail is None:
+                    yield "data: " + json.dumps({"type": "deleted", "session_id": key}) + "\n\n"
                     return
                 if revision != channel.revision:
                     revision = -1

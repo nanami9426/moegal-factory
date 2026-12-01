@@ -8,6 +8,8 @@ const proxy = { "/chat": backend, "/models": backend, "/sessions": backend }
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Keep the first message on the same prebundled React instance as the composer.
+  optimizeDeps: { include: ["@base-ui/react/tooltip"] },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {
     rolldownOptions: {

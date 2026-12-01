@@ -1,8 +1,25 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type UIEvent } from "react"
-import { defaultComponents, Streamdown } from "streamdown"
+import { defaultComponents, defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown"
+import { CopyButton } from "./copy-button"
+import { attachFencedCode, rememberFencedCode } from "./markdown-code"
 
 const DefaultPre = defaultComponents.pre
 const codeBody = '[data-streamdown="code-block-body"]'
+const remarkPlugins = [...Object.values(defaultRemarkPlugins), rememberFencedCode]
+const rehypePlugins = [...Object.values(defaultRehypePlugins), attachFencedCode]
+
+function CopyablePre(props: ComponentProps<typeof DefaultPre>) {
+  const original = props.node?.data?.clipboardText
+  const code = props.node?.children.find(node => node.type === "element" && node.tagName === "code")
+  const text = typeof original === "string" ? original
+    : code?.type === "element" ? code.children.map(child => child.type === "text" ? child.value : "").join("") : ""
+  return (
+    <div className="copyable-code">
+      <DefaultPre {...props} />
+      <CopyButton label="复制代码" text={text} />
+    </div>
+  )
+}
 
 function ScrollingPre(props: ComponentProps<typeof DefaultPre>) {
   const block = useRef<HTMLDivElement>(null)
@@ -34,17 +51,19 @@ function ScrollingPre(props: ComponentProps<typeof DefaultPre>) {
     }
   }
 
-  return <div ref={block} onScrollCapture={trackScroll}><DefaultPre {...props} /></div>
+  return <div ref={block} onScrollCapture={trackScroll}><CopyablePre {...props} /></div>
 }
 
-const components = { pre: ScrollingPre }
+const streamingComponents = { pre: ScrollingPre }
+const staticComponents = { pre: CopyablePre }
 
 export default function ReplyMarkdown({ text, streaming }: { text: string; streaming: boolean }) {
   // Changing renderer on the last chunk would remount the code blocks under the reader.
   const [mode] = useState<"streaming" | "static">(streaming ? "streaming" : "static")
   return (
     <Streamdown mode={mode} isAnimating={streaming} parseIncompleteMarkdown={streaming}
-      components={mode === "streaming" ? components : undefined} codeBlockMaxHeight={0}
+      components={mode === "streaming" ? streamingComponents : staticComponents} remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins} codeBlockMaxHeight={0}
       className="markdown" controls={false}>{text}</Streamdown>
   )
 }
