@@ -1,4 +1,5 @@
-import { lazy, Suspense } from "react"
+import { lazy, Suspense, useEffect, useId, useState } from "react"
+import { ChevronRight } from "lucide-react"
 
 import type { Turn } from "@/use-sessions"
 import { Monogram } from "./monogram"
@@ -9,12 +10,50 @@ import {
   MessageScrollerProvider, MessageScrollerViewport,
 } from "./ui/message-scroller"
 
-const Markdown = lazy(() => import("streamdown").then(({ Streamdown }) => ({ default: Streamdown })))
+const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 
 interface ThreadProps {
   turns: Turn[]
   onRetry: (turn: Turn) => void
   canRetry: boolean
+}
+
+function ReplyProgress({ since }: { since?: string | null }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!since) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [since])
+
+  return (
+    <span className="thinking">
+      <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
+      {since ? "正在思考" : "正在回复"}
+      {since && <span aria-hidden="true">{Math.max(0, Math.floor((now - Date.parse(since)) / 1000))} 秒</span>}
+    </span>
+  )
+}
+
+function ThinkingProcess({ turn }: { turn: Turn }) {
+  const contentId = useId()
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
+  const waiting = turn.status === "streaming" && !turn.assistant
+  if (!turn.thinking?.trim()) {
+    return waiting ? <div role="status"><ReplyProgress since={turn.thinking_started_at} /></div> : null
+  }
+  const expanded = userExpanded ?? waiting
+  return (
+    <div>
+      <button type="button" className="thinking-toggle" aria-expanded={expanded} aria-controls={contentId}
+        onClick={() => setUserExpanded(!expanded)}>
+        {waiting ? <ReplyProgress since={turn.thinking_started_at} /> : "思考过程"}
+        <ChevronRight aria-hidden="true" />
+      </button>
+      <div className="thinking-text" id={contentId} hidden={!expanded}>{expanded && turn.thinking}</div>
+    </div>
+  )
 }
 
 export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
@@ -36,17 +75,11 @@ export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
                     <span className="reply-model">{turn.model.name}</span>
                   </div>
                   <MessageContent>
+                    <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
                     {turn.assistant && (
                       <Suspense fallback={<div className="markdown plain-reply">{turn.assistant}</div>}>
-                        <Markdown mode={turn.status === "streaming" ? "streaming" : "static"}
-                          className="markdown" controls={false}>{turn.assistant}</Markdown>
+                        <ReplyMarkdown text={turn.assistant} streaming={turn.status === "streaming"} />
                       </Suspense>
-                    )}
-                    {turn.status === "streaming" && !turn.assistant && (
-                      <div className="thinking" role="status">
-                        <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-                        正在回复
-                      </div>
                     )}
                     {turn.status === "failed" && (
                       <div className="chat-notice" role="alert">

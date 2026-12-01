@@ -24,6 +24,10 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         database = Path(self.enterContext(TemporaryDirectory())) / "chat.sqlite3"
         self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(database)}))
         self.first_chunk = asyncio.Event()
+        self.more_thinking = asyncio.Event()
+        self.more_thinking.set()
+        self.start_answer = asyncio.Event()
+        self.start_answer.set()
         self.last_chunk = asyncio.Event()
         self.release_title = asyncio.Event()
         self.calls = []
@@ -32,7 +36,10 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         async def stream(messages, _info):
             self.calls.append([p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)])
             await self.first_chunk.wait()
-            yield {0: DeltaThinkingPart(content="private reasoning")}
+            yield {0: DeltaThinkingPart(content="先看提问。", signature="private signature")}
+            await self.more_thinking.wait()
+            yield {0: DeltaThinkingPart(content="\n再整理答案。")}
+            await self.start_answer.wait()
             yield "第一段"
             await self.last_chunk.wait()
             if self.fail_reply:
@@ -87,6 +94,8 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             yield next_event
 
     async def test_reconnect_before_and_after_first_chunk_and_receive_title(self):
+        self.more_thinking.clear()
+        self.start_answer.clear()
         receipts = await asyncio.gather(*(self.client.put(self.submit, json=self.body) for _ in range(2)))
         self.assertEqual([r.status_code for r in receipts], [202, 202])
         summary, = (await self.client.get("/sessions")).json()["sessions"]
@@ -99,6 +108,18 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         async with self.events() as event:
             await event()
             self.first_chunk.set()
+            thinking, = (await event())["session"]["turns"]
+            self.assertTrue(thinking["thinking_started_at"])
+            self.assertEqual((thinking["thinking"], thinking["assistant"]), ("先看提问。", ""))
+        async with self.events() as event:
+            resumed, = (await event())["session"]["turns"]
+            self.assertEqual(resumed, thinking)
+            self.more_thinking.set()
+            self.assertEqual(await event(), {"type": "thinking_delta", "turn_id": thinking["id"], "text": "\n再整理答案。"})
+        async with self.events() as event:
+            resumed, = (await event())["session"]["turns"]
+            self.assertEqual((resumed["thinking"], resumed["assistant"]), ("先看提问。\n再整理答案。", ""))
+            self.start_answer.set()
             delta = await event()
             self.assertEqual((delta["type"], delta["text"]), ("delta", "第一段"))
         # Both clients have disconnected while the producer is waiting on the last chunk.
@@ -112,6 +133,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
                 if update["type"] == "snapshot" and update["session"]["turns"][0]["status"] == "completed":
                     break
             self.assertEqual(update["session"]["turns"][0]["assistant"], "第一段，第二段。")
+            self.assertEqual(update["session"]["turns"][0]["thinking"], resumed["thinking"])
             self.release_title.set()
             while (update := await event())["session"]["title_pending"]:
                 pass
@@ -130,6 +152,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         await self.client.get(self.session + "/events")
         failed, = (await self.client.get(self.session)).json()["turns"]
         self.assertEqual((failed["status"], failed["assistant"]), ("failed", "第一段"))
+        self.assertEqual(failed["thinking"], "先看提问。\n再整理答案。")
         await self.client.put(self.submit, json=self.body)
         self.assertEqual(len(self.calls), 1)
 
@@ -140,6 +163,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         await self.client.get(self.session + "/events")
         done, = (await self.client.get(self.session)).json()["turns"]
         self.assertEqual((done["id"], done["status"], done["attempt"]), (failed["id"], "completed", 2))
+        self.assertEqual(done["thinking"], failed["thinking"])
         self.assertEqual(self.calls, [[self.question], [self.question]])
 
     async def test_queued_turns_use_committed_context_once(self):
@@ -155,10 +179,16 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["status"] for t in turns], ["completed", "completed"])
 
     async def test_restart_preserves_an_interrupted_turn_for_retry(self):
+        self.more_thinking.clear()
+        self.start_answer.clear()
         await self.client.put(self.submit, json=self.body)
         async with self.events() as event:
             await event()
             self.first_chunk.set()
+            self.assertTrue((await event())["session"]["turns"][0]["thinking_started_at"])
+            self.more_thinking.set()
+            self.assertEqual((await event())["type"], "thinking_delta")
+            self.start_answer.set()
             self.assertEqual((await event())["text"], "第一段")
         await app.state.sessions.close()
         async with app.router.lifespan_context(app):
@@ -167,6 +197,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(detail["title_pending"])
             self.assertEqual((interrupted["status"], interrupted["assistant"], interrupted["error"]),
                              ("failed", "第一段", "interrupted"))
+            self.assertEqual(interrupted["thinking"], "先看提问。\n再整理答案。")
             self.assertEqual(len(self.calls), 1)
             self.last_chunk.set()
             self.release_title.set()

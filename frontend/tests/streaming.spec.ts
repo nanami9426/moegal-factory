@@ -2,15 +2,56 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
+import { createServer } from "vite"
 
-test("resumes the same reply before acknowledgement, before the first word, and after a fragment", async ({ page, baseURL, request }) => {
+async function checkCodeScrolling(page: Page, release: (name: string) => Promise<void>) {
+  const blocks = page.locator('[data-streamdown="code-block-body"]')
+  const body = blocks.first()
+  const offset = () => body.evaluate(el => el.scrollTop)
+  const gap = () => body.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+  await release("code")
+  await expect(body).toContainText("line59")
+  await expect.poll(offset).toBeGreaterThan(300)
+  await expect.poll(gap).toBeLessThan(2)
+  const firstEnd = await offset()
+  await release("more")
+  await expect(body).toContainText("line84")
+  await expect.poll(offset).toBeGreaterThan(firstEnd + 200)
+  await expect.poll(gap).toBeLessThan(2)
+
+  await body.hover()
+  await page.mouse.wheel(0, -300)
+  await expect.poll(gap).toBeGreaterThan(250)
+  const reading = await offset()
+  await release("reading")
+  await expect(body).toContainText("line109")
+  expect(await offset()).toBeCloseTo(reading, 0)
+
+  await page.mouse.wheel(0, 6000)
+  await expect.poll(gap).toBeLessThan(2)
+  await release("resume")
+  await expect(body).toContainText("line134")
+  await expect.poll(gap).toBeLessThan(2)
+  await page.mouse.wheel(0, -400)
+  await expect.poll(gap).toBeGreaterThan(350)
+  const beforeFinish = await offset()
+  await release("last")
+  await expect(page.locator(".markdown")).toContainText("第二段。")
+  await expect(blocks).toHaveCount(2)
+  await expect.poll(offset).toBeCloseTo(beforeFinish, 0)
+  await expect(blocks.last()).toContainText("line179")
+  await expect.poll(() => blocks.last().evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+}
+
+test("resumes one streamed reply, reports thinking, and follows code until the reader scrolls away", async ({ page, request }) => {
   const child = spawn("uv", ["run", "--locked", "python", "-u", "-m", "frontend.tests.streaming_backend"], {
     cwd: fileURLToPath(new URL("../../", import.meta.url)), stdio: ["pipe", "pipe", "inherit"],
     env: { ...process.env, PYDANTIC_AI_NO_BANNER: "1" },
   })
   const exited = once(child, "exit")
   const lines = createInterface({ input: child.stdout })
+  let uiServer: Awaited<ReturnType<typeof createServer>> | undefined
   let releaseReceipt!: () => void
   const holdReceipt = new Promise<void>(resolve => { releaseReceipt = resolve })
   try {
@@ -20,25 +61,25 @@ test("resumes the same reply before acknowledgement, before the first word, and 
     ])
     const puts: string[] = []
     let accepted = false
-    // Serve the Vite UI on the test API's origin. EventSource and SQLite both use the real backend.
-    await page.route(api + "/**", async route => {
-      const url = new URL(route.request().url())
-      if (route.request().method() === "PUT") {
-        puts.push(url.pathname)
-        if (puts.length === 1) {
-          const response = await route.fetch()
-          accepted = response.status() === 202
-          await holdReceipt
-          await route.fulfill({ response })
-          return
-        }
-      }
-      if (/^\/(models|sessions)(\/|$)/.test(url.pathname)) return route.continue()
-      const asset = await route.fetch({ url: new URL(url.pathname + url.search, baseURL).href })
-      await route.fulfill({ response: asset })
+    uiServer = await createServer({
+      root: fileURLToPath(new URL("../", import.meta.url)), cacheDir: "node_modules/.vite-streaming-test",
+      logLevel: "error", server: { port: 0, hmr: false, proxy: { "/chat": api, "/models": api, "/sessions": api } },
+    })
+    await uiServer.listen()
+    const ui = new URL(uiServer.resolvedUrls!.local[0]).origin
+    const release = async (gate: string) => { await request.post(api + "/_test/release/" + gate) }
+    let listReads = 0
+    page.on("request", req => { if (new URL(req.url()).pathname === "/sessions") listReads++ })
+    await page.route(ui + "/sessions/*/turns/*", async route => {
+      puts.push(new URL(route.request().url()).pathname)
+      if (puts.length > 1) return route.continue()
+      const response = await route.fetch()
+      accepted = response.status() === 202
+      await holdReceipt
+      await route.fulfill({ response })
     })
 
-    await page.goto(api)
+    await page.goto(ui)
     const prompt = "帮我写一个发生在海边的夏日故事，开头请描写车站和晚风。"
     const fallback = Array.from(prompt).slice(0, 24).join("") + "…"
     const input = page.getByRole("textbox", { name: "消息" })
@@ -57,19 +98,41 @@ test("resumes the same reply before acknowledgement, before the first word, and 
     await page.reload({ waitUntil: "domcontentloaded" })
     await expect(page.locator(".turn")).toHaveCount(1)
     await expect(page.getByText("正在回复")).toBeVisible()
-    await request.post(api + "/_test/release/first")
+    await release("thinking")
+    await expect(page.locator(".thinking")).toContainText("正在思考")
+    const thought = page.locator(".thinking-text")
+    const liveToggle = page.getByRole("button", { name: /正在思考/ })
+    const savedToggle = page.getByRole("button", { name: "思考过程" })
+    const fullThought = "先确定场景。\n再安排人物出场。"
+    await expect(thought).toBeVisible()
+    await expect(thought).toHaveText("先确定场景。")
+    const beforeThinking = listReads
+    await expect(page.locator(".thinking")).toContainText(/[2-9] 秒/)
+    expect(listReads).toBe(beforeThinking)
+    await liveToggle.click()
+    await release("thinking_more")
+    await expect(liveToggle).toHaveAttribute("aria-expanded", "false")
+    await liveToggle.click()
+    await expect(thought).toHaveText(fullThought)
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await expect(page.locator(".thinking")).toContainText("正在思考")
+    await expect(thought).toHaveText(fullThought)
+    await release("first")
     await expect(page.locator(".markdown")).toHaveText("第一段")
+    await expect(savedToggle).toHaveAttribute("aria-expanded", "false")
+    await savedToggle.click()
+    await expect(thought).toHaveText(fullThought)
+    await expect(thought).toBeVisible()
     await page.reload({ waitUntil: "domcontentloaded" })
     await expect(page.locator(".markdown")).toHaveText("第一段")
     await page.getByRole("button", { name: "新对话" }).click()
     await input.fill("另一段对话的草稿")
     await row.click()
     await expect(page.locator(".markdown")).toHaveText("第一段")
-    await request.post(api + "/_test/release/last")
-    await expect(page.locator(".markdown")).toHaveText("第一段，第二段。")
+    await checkCodeScrolling(page, release)
     await input.fill("继续写下去")
     // Hold history polling to verify that title delivery works through the open event stream.
-    await page.route(api + "/sessions", route => route.fulfill({ status: 503 }))
+    await page.route(ui + "/sessions", route => route.fulfill({ status: 503 }))
     const title = await request.post(api + "/_test/release/title")
     expect((await title.json()).calls).toBe(1)
     await expect(page.getByRole("button", { name: "海边的夏天" })).toHaveAttribute("aria-current", "page")
@@ -79,9 +142,17 @@ test("resumes the same reply before acknowledgement, before the first word, and 
     expect(new Set(puts).size).toBe(1)
     await page.getByRole("button", { name: "新对话" }).click()
     await expect(input).toHaveValue("另一段对话的草稿")
+    await page.getByRole("button", { name: "海边的夏天" }).click()
+    const historyCode = page.locator('[data-streamdown="code-block-body"]').first()
+    await expect(historyCode).toContainText("line144")
+    expect(await historyCode.evaluate(el => el.scrollTop)).toBe(0)
+    await expect(savedToggle).toHaveAttribute("aria-expanded", "false")
+    await savedToggle.click()
+    await expect(thought).toHaveText(fullThought)
   } finally {
     releaseReceipt()
     await page.close()
+    await uiServer?.close()
     child.stdin.end()
     await exited
     lines.close()

@@ -154,9 +154,14 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .markdown :is(h1,h2,h3,h4) { line-height: 1.45; margin-block: 1em .4em; font-weight: 650; }
 .markdown > :first-child { margin-top: 0; }
 .markdown :is(pre, [data-streamdown=code-block], [data-streamdown=code-block-body]) { min-width: 0; max-width: 100%; overflow-x: auto; }
+.markdown [data-streamdown=code-block-body] { max-height: 400px; overflow-y: auto; overscroll-behavior-y: contain; }
 .markdown pre { padding: .9rem 1.1rem; background: #f1eef2; border-radius: .6rem; white-space: pre; overflow-wrap: normal; line-height: 1.65; font-size: .89rem; }
 .markdown a { color: #705487; text-underline-offset: .18em; }
 .thinking { display: flex; align-items: center; gap: .7rem; font-size: .875rem; color: #736a79; }
+.thinking-toggle { display: inline-flex; align-items: center; gap: .4rem; color: #736a79; font-size: .875rem; border-radius: .25rem; }
+.thinking-toggle svg { width: .95rem; height: .95rem; transition: transform .15s ease; }
+.thinking-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.thinking-text { margin-top: .55rem; padding-left: .9rem; border-left: 2px solid #dcd2e1; color: #655e69; font-size: .9rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thinking-dots { display: inline-flex; gap: 4px; }
 .thinking-dots i { width: 5px; height: 5px; background: #a28aaf; border-radius: 50%; animation: breathe 1.2s ease-in-out infinite alternate; }
 .thinking-dots i:nth-child(2) { animation-delay: .15s; }

@@ -5,10 +5,12 @@ export interface Turn {
   id: string
   user: string
   assistant: string
+  thinking?: string
   model: ModelOption
   status?: "streaming" | "completed" | "failed"
   attempt?: number
   error?: string | null
+  thinking_started_at?: string | null
 }
 
 export interface SessionSummary {
@@ -36,9 +38,12 @@ export function isTurn(value: unknown): value is Turn {
     && "id" in value && typeof value.id === "string"
     && "user" in value && typeof value.user === "string"
     && "assistant" in value && typeof value.assistant === "string"
+    && (!("thinking" in value) || typeof value.thinking === "string")
     && "model" in value && isModelOption(value.model)
     && (!("status" in value) || ["streaming", "completed", "failed"].includes(String(value.status)))
     && (!("attempt" in value) || (Number.isInteger(value.attempt) && Number(value.attempt) >= 1))
+    && (!("thinking_started_at" in value) || value.thinking_started_at === null
+      || (typeof value.thinking_started_at === "string" && Number.isFinite(Date.parse(value.thinking_started_at))))
 }
 
 export function isDetail(value: unknown, id: string): value is SessionDetail {
@@ -50,7 +55,7 @@ export function byActivity(rows: SessionSummary[]) {
   return rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
 }
 
-export function useSessions() {
+export function useSessions(subscribedId: string | null) {
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
@@ -102,7 +107,7 @@ export function useSessions() {
     }
   }, [refresh])
 
-  const pendingTitle = sessions.some(session => session.title_pending)
+  const pendingTitle = sessions.some(session => session.title_pending && session.session_id !== subscribedId)
   useEffect(() => {
     if (!pendingTitle) return
     const timer = window.setInterval(() => { if (!active.current) void refresh() }, 1500)

@@ -71,7 +71,11 @@ export function useChat() {
   const [storageUnavailable, setStorageUnavailable] = useState(false)
   const detailRequest = useRef<AbortController | null>(null)
   const sends = useRef(new Map<string, AbortController>())
-  const history = useSessions()
+  const id = tab.sessionId
+  const visible = detail?.session_id === id ? detail : null
+  const needsStream = !!visible && detailStatus !== "missing"
+    && (visible.title_pending || visible.turns.some(turn => turn.status === "streaming"))
+  const history = useSessions(needsStream ? id : null)
   const { upsert, refresh: refreshHistory } = history
   const models = useModelCatalog()
   const refreshModels = models.refresh
@@ -206,15 +210,11 @@ export function useChat() {
     }
   }, [put, save])
 
-  const id = tab.sessionId
   useEffect(() => {
     if (id && !current.current.outbox[id]?.create) void loadDetail(id)
     return () => detailRequest.current?.abort()
   }, [id, loadDetail])
 
-  const visible = detail?.session_id === id ? detail : null
-  const needsStream = !!visible && detailStatus !== "missing"
-    && (visible.title_pending || visible.turns.some(turn => turn.status === "streaming"))
   useEffect(() => {
     if (!id || !needsStream) return
     const source = new EventSource(sessionPath(id) + "/events")
@@ -225,17 +225,19 @@ export function useChat() {
       if (event.type === "snapshot" && isDetail(event.session, id)) {
         detailRequest.current?.abort()
         applyDetail(event.session)
-      } else if (event.type === "delta" && typeof event.text === "string") {
+      } else if ((event.type === "delta" || event.type === "thinking_delta") && typeof event.text === "string") {
+        const field = event.type === "thinking_delta" ? "thinking" : "assistant"
         setDetail(previous => previous?.session_id === id ? { ...previous, turns: previous.turns.map(turn =>
-          turn.id === event.turn_id && turn.status === "streaming" ? { ...turn, assistant: turn.assistant + event.text } : turn,
+          turn.id === event.turn_id && turn.status === "streaming" ? { ...turn, [field]: (turn[field] ?? "") + event.text } : turn,
         ) } : previous)
       }
     }
     source.onerror = () => {
+      if (current.current.sessionId !== id) return
+      void loadDetail(id)
       // EventSource retries a broken connection itself, but stops after an unsuccessful HTTP handshake.
       if (source.readyState === EventSource.CLOSED) {
         reconnect = window.setTimeout(() => {
-          void loadDetail(id)
           setConnection(value => value + 1)
         }, 1500)
       }

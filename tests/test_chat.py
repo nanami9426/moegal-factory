@@ -32,7 +32,8 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
 
         def respond(messages, _info):
             prompts = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
-            return ModelResponse(parts=[ThinkingPart("private reasoning"), TextPart(" / ".join(prompts))])
+            return ModelResponse(parts=[ThinkingPart("回顾提问。", signature="private signature", provider_name="function"),
+                                        ThinkingPart("核对名字。"), TextPart(" / ".join(prompts))])
 
         async def unfinished_title(_messages, _info):
             await asyncio.Event().wait()
@@ -51,7 +52,8 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply.json(), {"session_id": sid, "reply": "小夏 / 叫什么"})
                 detail = await client.get(f"/sessions/{sid}")
                 self.assertEqual([turn["user"] for turn in detail.json()["turns"]], ["小夏", "叫什么"])
-                self.assertNotIn("private reasoning", detail.text)
+                self.assertEqual([turn["thinking"] for turn in detail.json()["turns"]], ["回顾提问。\n\n核对名字。"] * 2)
+                self.assertNotIn("private signature", detail.text)
 
 
 class ChatTests(unittest.IsolatedAsyncioTestCase):

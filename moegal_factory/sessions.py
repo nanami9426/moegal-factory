@@ -15,7 +15,8 @@ from pydantic_ai import Agent
 from pydantic_ai.conversation_store import ConversationConflict, ConversationEntry, ConversationRecord
 from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.messages import (
-    ModelMessage, ModelRequest, ModelResponse, PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, UserPromptPart,
+    ModelMessage, ModelRequest, ModelResponse, PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta,
+    ThinkingPart, ThinkingPartDelta, UserPromptPart,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai_harness.conversation_store import SqliteConversationStore
@@ -42,10 +43,12 @@ class Turn(BaseModel):
     id: str
     user: str
     assistant: str
+    thinking: str = ""
     model: ModelOption
     status: Literal["streaming", "completed", "failed"] = "completed"
     attempt: int = 1
     created_at: datetime
+    thinking_started_at: datetime | None = None
     error: Literal["generation_failed", "model_unavailable", "interrupted"] | None = None
 
 
@@ -157,7 +160,8 @@ class Sessions:
                 if model is not None:
                     turns[message.run_id] = Turn(
                         id=message.run_id, user=prompts.pop(message.run_id),
-                        assistant=message.text or "", model=model, attempt=metadata.get("moegal_attempt", 1),
+                        assistant=message.text or "", thinking=message.thinking or "",
+                        model=model, attempt=metadata.get("moegal_attempt", 1),
                         created_at=metadata.get("moegal_sent_at", message.timestamp),
                     )
         for tid, value in (record.metadata or {}).get("moegal_turns", {}).items():
@@ -227,13 +231,19 @@ class Sessions:
                 first = not conversation.messages
                 async with agent.run_stream_events(turn.user, conversation=conversation, model=model, run_id=turn.id) as events:
                     async for event in events:
-                        if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-                            turn.assistant += event.part.content
-                        elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
-                            turn.assistant += event.delta.content_delta
-                        else:
-                            continue
-                        self.notify(key, snapshot=False)
+                        match event:
+                            case PartStartEvent(part=TextPart(content=text)) | PartDeltaEvent(delta=TextPartDelta(content_delta=text)):
+                                turn.assistant += text
+                                self.notify(key, snapshot=False)
+                            case (PartStartEvent(part=ThinkingPart(content=text))
+                                  | PartDeltaEvent(delta=ThinkingPartDelta(content_delta=text))) if text is not None:
+                                first_thought = turn.thinking_started_at is None
+                                if first_thought:
+                                    turn.thinking_started_at = datetime.now(UTC)
+                                elif isinstance(event, PartStartEvent):
+                                    turn.thinking += "\n\n"
+                                turn.thinking += text
+                                self.notify(key, snapshot=first_thought)
                     result = events.result
                 if result is None or result.response.state != "complete" or not result.output.strip():
                     raise ValueError("Incomplete model response")
@@ -283,7 +293,7 @@ class Sessions:
         key = str(session_id)
         channel = self._channels.setdefault(key, SessionChanges())
         revision = -1
-        offsets: dict[str, int] = {}
+        offsets: dict[str, tuple[int, int]] = {}
         while True:
             changed = channel.changed
             if revision != channel.revision:
@@ -294,18 +304,21 @@ class Sessions:
                 if revision != channel.revision:
                     revision = -1
                     continue
-                offsets = {t.id: len(t.assistant) for t in detail.turns if t.status == "streaming"}
+                offsets = {t.id: (len(t.thinking), len(t.assistant)) for t in detail.turns if t.status == "streaming"}
                 yield 'data: {"type":"snapshot","session":' + detail.model_dump_json() + '}\n\n'
                 if not offsets and not detail.title_pending:
                     return
             else:
-                for tid, offset in offsets.items():
+                for tid, (thinking_offset, answer_offset) in offsets.items():
                     turn = self._live.get((key, tid))
-                    if turn and len(turn.assistant) > offset:
-                        fragment = turn.assistant[offset:]
-                        offsets[tid] += len(fragment)
-                        yield "data: " + json.dumps({"type": "delta", "turn_id": tid, "text": fragment},
-                                                    ensure_ascii=False) + "\n\n"
+                    if turn is None:
+                        continue
+                    thinking, answer = turn.thinking, turn.assistant
+                    offsets[tid] = (len(thinking), len(answer))
+                    for kind, content, offset in (("thinking_delta", thinking, thinking_offset), ("delta", answer, answer_offset)):
+                        if len(content) > offset:
+                            payload = {"type": kind, "turn_id": tid, "text": content[offset:]}
+                            yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
             try:
                 await asyncio.wait_for(changed.wait(), timeout=15)
             except TimeoutError:

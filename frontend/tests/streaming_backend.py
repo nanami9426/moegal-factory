@@ -17,7 +17,7 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider
 from moegal_factory.agent import DEFAULT_MODEL
 from moegal_factory.app import app
 
-gates = {name: asyncio.Event() for name in ("first", "last", "title")}
+gates = {name: asyncio.Event() for name in ("thinking", "thinking_more", "first", "code", "more", "reading", "resume", "last", "title")}
 calls = 0
 
 
@@ -29,10 +29,22 @@ async def release(name: str):
 
 class Reply(httpx.AsyncByteStream):
     async def __aiter__(self):
-        for gate, text, finish in (("first", "**第一段**", None), ("last", "，第二段。", "stop")):
+        def lines(start, stop):
+            return "".join(f"const line{n} = {n};\n" for n in range(start, stop))
+
+        for gate, delta in (
+            ("thinking", {"reasoning_content": "先确定场景。"}),
+            ("thinking_more", {"reasoning_content": "\n再安排人物出场。"}),
+            ("first", {"content": "**第一段**"}),
+            ("code", {"content": "\n\n```js\n" + lines(0, 60)}),
+            ("more", {"content": lines(60, 85)}),
+            ("reading", {"content": lines(85, 110)}),
+            ("resume", {"content": lines(110, 135)}),
+            ("last", {"content": lines(135, 145) + "```\n\n第二段。\n\n```js\n" + lines(145, 180) + "```"}),
+        ):
             await gates[gate].wait()
             chunk = {"id": "test", "object": "chat.completion.chunk", "created": 1, "model": DEFAULT_MODEL,
-                     "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]}
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": "stop" if gate == "last" else None}]}
             yield ("data: " + json.dumps(chunk) + "\n\n").encode()
         yield b"data: [DONE]\n\n"
 
