@@ -1,5 +1,5 @@
 import { useRef } from "react"
-import { BookOpen, Feather, Lightbulb, MessageCircle, Plus, RotateCcw } from "lucide-react"
+import { MessageCircle, Plus, RotateCcw } from "lucide-react"
 
 import { ChatComposer } from "@/components/chat-composer"
 import { ChatShell } from "@/components/chat-shell"
@@ -7,12 +7,6 @@ import { ChatThread } from "@/components/chat-thread"
 import { ModelSelector } from "@/components/model-selector"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/use-chat"
-
-const starters = [
-  { title: "构思角色", prompt: "帮我设计一位有反差感的主角。", icon: Feather },
-  { title: "打磨对白", prompt: "写一段陌生人初次见面的对白。", icon: BookOpen },
-  { title: "寻找灵感", prompt: "给我三个意想不到的故事开头。", icon: Lightbulb },
-]
 
 export function ChatPage() {
   const chat = useChat()
@@ -31,8 +25,13 @@ export function ChatPage() {
     inputRef.current?.focus()
   }
 
+  function returnHome() {
+    if (!showWelcome) chat.newChat()
+    inputRef.current?.focus()
+  }
+
   return (
-    <ChatShell history={chat.history} activeId={chat.sessionId} onNew={startOver} onSelect={chat.openSession}>
+    <ChatShell history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver} onSelect={chat.openSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
           <ChatThread turns={chat.turns} pending={chat.pending} />
@@ -47,16 +46,6 @@ export function ChatPage() {
           {chat.detailStatus === "loading" ? "正在读取对话…" : null}
         </div>}
         <div className="composer-dock">
-          {showWelcome && (
-            <div className="starter-list" role="group" aria-label="对话灵感">
-              {starters.map(({ title, prompt, icon: Icon }) => (
-                <button key={title} className="starter" type="button" title={prompt} onClick={() => {
-                  chat.setDraft(prompt)
-                  inputRef.current?.focus()
-                }}><Icon aria-hidden="true" />{title}</button>
-              ))}
-            </div>
-          )}
           {(missing || readError || chat.error) && (
             <div className="chat-notice" role="alert">
               <MessageCircle aria-hidden="true" />

@@ -9,6 +9,7 @@ type History = ReturnType<typeof useSessions>
 interface ShellProps {
   history: History
   activeId: string | null
+  onHome: () => void
   onNew: () => void
   onSelect: (id: string) => void
   children: ReactNode
@@ -22,17 +23,31 @@ function activityLabel(value: string) {
   return (date.toDateString() === new Date().toDateString() ? shortTime : shortDate).format(date)
 }
 
+function HomeLink({ onHome, showName = false }: { onHome: () => void; showName?: boolean }) {
+  return (
+    <a href="/" className={showName ? "home-link brand" : "home-link rail-icon"}
+      aria-label={showName ? "Moegal 主页" : "返回主页"} title="返回主页"
+      onClick={event => {
+        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        onHome()
+      }}>
+      <Monogram size="brand" />{showName && <span>Moegal</span>}
+    </a>
+  )
+}
+
 interface SidebarProps extends Omit<ShellProps, "children"> {
   collapsed?: boolean
   mobile?: boolean
   onToggle: () => void
 }
 
-function Sidebar({ history, activeId, onNew, onSelect, collapsed, mobile, onToggle }: SidebarProps) {
+function Sidebar({ history, activeId, onHome, onNew, onSelect, collapsed, mobile, onToggle }: SidebarProps) {
   return (
     <nav className="sidebar-content" aria-label="聊天导航">
       <div className="sidebar-top">
-        {!collapsed && <div className="brand"><Monogram size="brand" /><span>Moegal</span></div>}
+        {!collapsed && <HomeLink showName onHome={onHome} />}
         <button type="button" className="rail-icon" onClick={onToggle}
           aria-label={mobile ? "关闭历史侧栏" : collapsed ? "展开历史侧栏" : "折叠历史侧栏"}
           title={mobile ? "关闭历史侧栏" : collapsed ? "展开历史侧栏" : "折叠历史侧栏"}>
@@ -67,7 +82,7 @@ function Sidebar({ history, activeId, onNew, onSelect, collapsed, mobile, onTogg
   )
 }
 
-export function ChatShell({ history, activeId, onNew, onSelect, children }: ShellProps) {
+export function ChatShell({ history, activeId, onHome, onNew, onSelect, children }: ShellProps) {
   const [collapsed, setCollapsed] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const title = history.sessions.find(session => session.session_id === activeId)?.title
@@ -86,14 +101,17 @@ export function ChatShell({ history, activeId, onNew, onSelect, children }: Shel
     }}>
       <div className="chat-shell">
         <aside className={collapsed ? "desktop-sidebar collapsed" : "desktop-sidebar"}>
-          <Sidebar history={history} activeId={activeId} onNew={onNew} onSelect={onSelect}
+          <Sidebar history={history} activeId={activeId} onHome={onHome} onNew={onNew} onSelect={onSelect}
             collapsed={collapsed} onToggle={() => setCollapsed(value => !value)} />
         </aside>
         <div className="chat-page">
           <header className="masthead">
             <Dialog.Trigger aria-label="打开历史侧栏" className="rail-icon mobile-only"><PanelLeft /></Dialog.Trigger>
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
-            <button type="button" className="rail-icon mobile-only" aria-label="新对话" onClick={onNew}><SquarePen /></button>
+            <div className="masthead-actions">
+              <button type="button" className="rail-icon mobile-only" aria-label="新对话" onClick={onNew}><SquarePen /></button>
+              <HomeLink onHome={onHome} />
+            </div>
           </header>
           {children}
         </div>
@@ -103,6 +121,7 @@ export function ChatShell({ history, activeId, onNew, onSelect, children }: Shel
         <Dialog.Popup className="history-drawer" aria-describedby={undefined}>
           <Dialog.Title className="sr-only">聊天历史</Dialog.Title>
           <Sidebar history={history} activeId={activeId} mobile onToggle={() => setDrawerOpen(false)}
+            onHome={() => { setDrawerOpen(false); onHome() }}
             onNew={() => { setDrawerOpen(false); onNew() }}
             onSelect={id => { setDrawerOpen(false); onSelect(id) }} />
         </Dialog.Popup>
