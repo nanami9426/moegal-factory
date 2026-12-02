@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "基于 Pydantic AI 和 DeepSeek 的多轮对话服务"
 requires-python = ">=3.11"
 dependencies = [
+    "argon2-cffi>=25.1.0",
     "fastapi>=0.165,<1",
     "pydantic>=2.12,<3",
     "pydantic-ai-harness==0.77.0",

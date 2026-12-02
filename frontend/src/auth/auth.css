@@ -1,0 +1,16 @@
+.auth-page { min-height: 100dvh; display: grid; place-items: center; padding: 1.25rem; background: var(--paper); }
+.auth-card { width: min(100%, 24rem); padding: clamp(1.5rem, 5vw, 2.5rem); border: 1px solid #e5e0df; border-radius: 1rem; background: #fffefd; }
+.auth-card h1 { font-size: 1.65rem; font-weight: 650; margin: 1.8rem 0 1.3rem; }
+.auth-card form, .auth-card label { display: grid; gap: .45rem; }
+.auth-card form { gap: 1rem; }
+.auth-card input { border: 1px solid #cfc7cf; border-radius: .5rem; padding: .65rem .8rem; width: 100%; }
+.auth-card input:focus-visible { outline: 2px solid var(--plum); }
+.auth-card small, .auth-switch { color: #675c69; }
+.auth-card [role=alert], .auth-error { color: #953d3a; }
+.auth-submit { background: var(--plum); color: white; padding: .75rem; border-radius: .5rem; }
+.auth-submit:disabled { opacity: .65; }
+.auth-switch { display: block; margin: 1rem auto 0; }
+.account-menu { display: flex; gap: .7rem; align-items: center; margin-top: auto; padding: .8rem .35rem 0; justify-content: space-between; flex-shrink: 0; font-size: .85rem; }
+.account-menu span { max-width: 7em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-menu button { color: var(--plum); }
+
