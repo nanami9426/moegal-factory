@@ -19,6 +19,7 @@ from .auth.routes import CurrentUser
 from .auth.store import AuthStore
 from .database import database_path, migrate_chat_ownership
 from .agent import MissingProviderKey, create_agent, create_provider, create_title_agent
+from .harness import ChatRun
 from .models import ModelCatalog, ModelList, ModelOption
 from .sessions import MessageInput, SessionDeleted, SessionDetail, SessionList, Sessions, TurnInput, UnknownSession
 
@@ -202,7 +203,8 @@ async def generate_chat(body: ChatRequest, request: Request, session_id: UUID, o
         choice, model = await select_model(chat_catalog(request), body.model)
 
         try:
-            result = await agent.run(body.message, conversation=conversation, model=model)
+            run = ChatRun(agent, owner, key, model)
+            result = await run.reply(body.message, conversation)
         except AgentRunError as error:
             if body.model is not None and isinstance(error, ModelNotFoundError):
                 raise unavailable_model() from None

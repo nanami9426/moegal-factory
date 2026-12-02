@@ -22,6 +22,7 @@ from pydantic_ai_harness.conversation_store import SqliteConversationStore
 
 from .agent import DEFAULT_MODEL
 from .database import database_path
+from .harness import ChatRun
 from .models import ModelOption
 
 
@@ -279,20 +280,21 @@ class Sessions:
         else:
             record = await self.store.update(key, metadata=metadata)
         self._live[key, turn.id] = turn
-        self.start_reply(key, self._generate(key, turn, agent, model, record.title))
+        run = ChatRun(agent, owner, key, model)
+        self.start_reply(key, self._generate(run, turn, record.title))
         self.notify(key)
         turns = [t for t in detail.turns if t.id != turn.id] if detail else []
         return SessionDetail(**self._summary(record).model_dump(),
                              turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
 
-    async def _generate(self, key: str, turn: Turn, agent: Agent[None, str],
-                        model: OpenAIChatModel | None, expected_title: str | None) -> None:
+    async def _generate(self, run: ChatRun, turn: Turn, expected_title: str | None) -> None:
+        key = run.session_id
         try:
             async with self.lock_for(key):
-                conversation = await self.store.load(key)
+                conversation = await self.store.load(key, scope=run.owner)
                 assert conversation is not None
                 first = not conversation.messages
-                async with agent.run_stream_events(turn.user, conversation=conversation, model=model, run_id=turn.id) as events:
+                async with run.stream(turn.user, conversation, turn.id) as events:
                     async for event in events:
                         match event:
                             case PartStartEvent(part=TextPart(content=text)) | PartDeltaEvent(delta=TextPartDelta(content_delta=text)):
