@@ -9,12 +9,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
-from .routes import current_token, router
+from .routes import current_token
 
 
 def install_auth(app: FastAPI) -> None:
-    app.include_router(router)
-
     @app.middleware("http")
     async def same_origin_writes(request: Request, call_next: RequestResponseEndpoint):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
