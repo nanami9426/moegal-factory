@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import subprocess
@@ -119,6 +120,66 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         conflict = await self.a.put("/sessions/" + bound["session_id"] + "/turns/" + str(uuid4()),
                                     json={"message": "修改", "workspace_id": None})
         self.assertEqual(conflict.status_code, 409)
+
+    async def test_remove_permanently_deletes_only_the_owned_project_and_its_contents(self):
+        active = (await self.a.post("/workspaces", json={"name": "冬夜"})).json()
+        others = [(await self.a.post("/chat", json=body)).json()["session_id"] for body in
+                  ({"message": "工具", "workspace_id": active["id"]}, {"message": "工具"})]
+        chat = await self.a.post("/chat", json={"message": "新建", "workspace_id": self.id})
+        chat.raise_for_status()
+        session = "/sessions/" + chat.json()["session_id"]
+        self.assertEqual((await self.b.delete(self.base)).status_code, 404)
+        self.assertEqual((await self.a.get(self.base + "/files")).status_code, 200)
+        self.assertEqual((await self.a.delete(self.base)).status_code, 204)
+        self.assertEqual((await self.a.delete(self.base)).status_code, 204)
+        await self.server.aclose()
+        async with app.router.lifespan_context(app):
+            self.assertEqual((await self.a.get("/workspaces")).json(), [active])
+            self.assertEqual((await self.a.get(self.base + "/files")).status_code, 404)
+            self.assertEqual((await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).status_code, 404)
+            self.assertEqual((await self.a.get(session)).json()["detail"]["code"], "session_deleted")
+            self.assertEqual({row["session_id"] for row in (await self.a.get("/sessions")).json()["sessions"]}, set(others))
+            self.assertFalse(self.directory.exists())
+            self.assertTrue((self.root / self.owner / active["id"]).is_dir())
+            self.assertEqual((await self.b.delete(self.base)).status_code, 404)
+
+    async def test_late_first_session_write_cannot_recreate_a_deleted_project_chat(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        store = app.state.sessions.store
+        write = store.write_record
+
+        async def delayed_write(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return await write(*args, **kwargs)
+
+        with patch.object(store, "write_record", delayed_write):
+            path = f"/sessions/{uuid4()}/turns/{uuid4()}"
+            pending = asyncio.create_task(self.a.put(path, json={
+                "create_session": True, "workspace_id": self.id, "message": "工具",
+            }))
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                self.assertEqual((await self.a.delete(self.base)).status_code, 204)
+            finally:
+                release.set()
+                response = await pending
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual((await self.a.get("/sessions")).json()["sessions"], [])
+
+    async def test_retry_after_workspace_directory_cleanup_fails(self):
+        self.files.write_file(BRIEF, "内容", None)
+        with patch("moegal_factory.workspaces.store.shutil.rmtree", side_effect=PermissionError):
+            self.assertEqual((await self.a.delete(self.base)).status_code, 503)
+        self.assertEqual((await self.a.get(self.base + "/files")).status_code, 404)
+        self.assertTrue(self.directory.is_dir())
+        await self.server.aclose()
+        async with app.router.lifespan_context(app):
+            self.assertEqual((await self.a.delete(self.base)).status_code, 204)
+            self.assertFalse(self.directory.exists())
+            self.assertEqual((await self.a.get("/workspaces")).json(), [])
+            with self.assertRaises(WorkspaceError):
+                self.files.write_file("late.md", "迟到", None)
 
     async def test_retry_after_write_preserves_later_edits(self):
         session = "/sessions/" + str(uuid4())

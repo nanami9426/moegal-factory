@@ -57,7 +57,7 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
 .rail-icon, .sidebar-new { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: .65rem; }
 .rail-icon { height: 2.3rem; width: 2.3rem; color: #716b74; }
 .new-chat, .history-row { background: transparent; color: var(--sidebar-foreground); }
-.rail-icon:hover, .new-chat:hover, .history-row:hover { background: #eae6e6; }
+.rail-icon:hover, .new-chat:hover, .history-row:hover, .project-row:hover { background: #eae6e6; }
 .rail-icon svg, .sidebar-new svg { flex: none; width: 1.08rem; height: 1.08rem; stroke-width: 1.7; }
 .sidebar-new { justify-content: flex-start; gap: .7rem; min-height: 2.55rem; margin-top: .55rem; padding: 0 .75rem; font-size: .9rem; font-weight: 550; }
 .history-heading { margin: 1.65rem .7rem .45rem; font-size: .74rem; font-weight: 600; color: #777079; }
@@ -69,7 +69,7 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
 .history-row[aria-current=page] { background: #e7dfea; color: #4e3a60; font-weight: 550; }
 .history-row:focus-visible { outline-offset: -2px; }
 .history-more { position: absolute; top: 50%; right: .35rem; transform: translateY(-50%); display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .45rem; color: #655b69; }
-.history-more:hover, .history-more[aria-expanded=true] { background: #dfd7e3; }
+.history-more:hover, .history-more[aria-expanded=true], .project-action:hover, .project-action[aria-expanded=true] { background: #dfd7e3; }
 .history-more svg { width: 1.05rem; height: 1.05rem; }
 @media (hover: hover) and (pointer: fine) and (min-width: 768px) {
   .history-row { padding-right: .7rem; }

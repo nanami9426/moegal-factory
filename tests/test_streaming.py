@@ -192,6 +192,18 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.put(self.submit, json=self.body)).status_code, 410)
         self.assertEqual((await self.client.get("/sessions")).json()["sessions"], [])
 
+    async def test_delete_project_stops_live_stream_and_rejects_queued_replays(self):
+        project = (await self.client.post("/workspaces", json={"name": "夏日"})).json()["id"]
+        body = {**self.body, "workspace_id": project}
+        self.assertEqual((await self.client.put(self.submit, json=body)).status_code, 202)
+        async with self.events() as event:
+            self.assertEqual((await event())["session"]["workspace_id"], project)
+            self.assertEqual((await self.client.delete("/workspaces/" + project)).status_code, 204)
+            self.assertEqual((await event())["type"], "deleted")
+        self.assertEqual((await self.client.put(self.submit, json=body)).status_code, 410)
+        self.assertEqual((await self.client.put(f"/sessions/{uuid4()}/turns/{uuid4()}", json=body)).status_code, 404)
+        self.assertEqual((await self.client.get("/sessions")).json()["sessions"], [])
+
     async def test_delete_completed_reply_cancels_title_and_survives_restart(self):
         self.first_chunk.set()
         self.last_chunk.set()

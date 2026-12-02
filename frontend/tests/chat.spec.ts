@@ -721,6 +721,51 @@ for (const mobile of [false, true]) {
       await expect(page.getByRole("button", { name: "选择项目，当前为 普通聊天" })).toBeVisible()
     })
 
+    test("removes the selected project through More and preserves the unsent draft", async ({ page }) => {
+      const project = { id: crypto.randomUUID(), name: "夏日" }
+      const other = { id: crypto.randomUUID(), name: "冬夜" }
+      let attempts = 0
+      let removed = false
+      await page.route("**/workspaces", route => route.fulfill({ json: removed ? [other] : [project, other] }))
+      await page.route("**/workspaces/" + project.id, route => {
+        expect(route.request().method()).toBe("DELETE")
+        if (++attempts === 1) return route.fulfill({ status: 503 })
+        removed = true
+        return route.fulfill({ status: 204 })
+      })
+      await page.goto("/")
+      await chooseProject(page, project.name)
+      const input = page.getByRole("textbox", { name: "消息" })
+      await input.fill("待整理的草稿")
+      if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
+      const more = page.getByRole("button", { name: "「夏日」的更多选项" })
+      const newChat = page.getByRole("button", { name: "在「夏日」中新建聊天" })
+      expect((await more.boundingBox())!.x).toBeLessThan((await newChat.boundingBox())!.x)
+      const dialog = page.getByRole("alertdialog", { name: "移除项目？" })
+      await more.click()
+      await page.getByRole("menuitem", { name: "移除项目" }).click()
+      await expect(dialog).toHaveAccessibleDescription("「夏日」及其所有聊天和工作区文件将被永久删除，无法恢复。")
+      await expect(dialog.getByRole("button", { name: "取消" })).toBeFocused()
+      await dialog.getByRole("button", { name: "取消" }).click()
+      await expect(more).toBeFocused()
+      expect(attempts).toBe(0)
+      await more.click()
+      await page.getByRole("menuitem", { name: "移除项目" }).click()
+      await dialog.getByRole("button", { name: "永久删除" }).click()
+      await expect(dialog.getByRole("alert")).toContainText("移除失败")
+      await dialog.getByRole("button", { name: "永久删除" }).click()
+      await expect(dialog).toBeHidden()
+      await expect(more).toHaveCount(0)
+      const drawer = page.getByRole("dialog", { name: "聊天历史" })
+      if (mobile && await drawer.isVisible()) await page.keyboard.press("Escape")
+      const picker = page.getByRole("button", { name: "选择项目，当前为 普通聊天" })
+      await expect(input).toHaveValue("待整理的草稿")
+      await picker.click()
+      await expect(page.getByRole("menuitemradio", { name: "夏日" })).toHaveCount(0)
+      await expect(page.getByRole("menuitemradio", { name: "冬夜" })).toBeVisible()
+      expect(attempts).toBe(2)
+    })
+
     test("cancels and retries project creation without losing the draft or focus", async ({ page }) => {
       const projects: { id: string; name: string }[] = []
       let attempts = 0

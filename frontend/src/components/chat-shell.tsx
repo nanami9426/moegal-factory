@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronRight, Folder, FolderOpen, LogOut, PanelLeft, PanelLeftClose, Plus, SquarePen, X } from "lucide-react"
+import { ChevronRight, Folder, FolderOpen, LogOut, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { SessionSummary, useSessions } from "@/use-sessions"
 import { useAccount } from "@/auth/session"
 import { CreateProjectDialog, type useProjects } from "@/workspaces/projects"
+import { ProjectActions } from "@/workspaces/project-actions"
 import { FilePanel } from "@/workspaces/file-panel"
 import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
@@ -100,8 +101,7 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
                     {open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}
                     <span>{project.name}</span>
                   </button>
-                  <button type="button" className="rail-icon project-new" aria-label={`在「${project.name}」中新建聊天`}
-                    title="在此项目中新建聊天" onClick={() => onNew(project.id)}><Plus aria-hidden="true" /></button>
+                  <ProjectActions name={project.name} onNew={() => onNew(project.id)} onRemove={() => projects.remove(project.id)} />
                 </div>
                 <div id={listId} className="project-chats" hidden={!open}>
                   {open && (rows?.length ? historyRows(rows) : !history.error && <p className="history-status">

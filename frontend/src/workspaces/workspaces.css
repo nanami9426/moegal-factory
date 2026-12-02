@@ -3,15 +3,15 @@
 .create-project, .project-disclosure { display: inline-flex; align-items: center; border-radius: .55rem; }
 .create-project { gap: .2rem; padding: .4rem .45rem; color: var(--plum); font-size: .78rem; }
 .create-project svg { width: .85rem; height: .85rem; }
-.project-row { display: flex; align-items: center; }
+.project-row { display: flex; align-items: center; border-radius: .6rem; }
 .project-disclosure { flex: 1; min-width: 0; min-height: 2.4rem; gap: .45rem; padding-inline: .35rem; text-align: left; font-size: .9rem; }
 .project-disclosure span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .project-disclosure svg { flex: none; width: 1rem; height: 1rem; stroke-width: 1.6; }
 .project-disclosure .disclosure-arrow { width: .7rem; color: #786e7d; }
 .project-disclosure[aria-expanded=true] .disclosure-arrow { transform: rotate(90deg); }
-.project-new { width: 2.1rem; height: 2.1rem; }
-.project-disclosure:hover, .create-project:hover { background: #eae6e6; }
-.project-disclosure:focus-visible, .create-project:focus-visible, .project-new:focus-visible { outline-offset: -2px; }
+.rail-icon.project-action { width: 1.95rem; height: 2.1rem; }
+.create-project:hover { background: #eae6e6; }
+.project-disclosure:focus-visible, .create-project:focus-visible, .project-action:focus-visible { outline-offset: -2px; }
 .project-chats { margin-inline-start: 1.15rem; padding-inline-start: .35rem; border-inline-start: 1px solid #dcd6dd; }
 button.project-choice { max-width: min(16rem, 40%); }
 .project-dialog label { display: grid; gap: .5rem; margin-top: 1rem; font-size: .88rem; }
@@ -19,8 +19,8 @@ button.project-choice { max-width: min(16rem, 40%); }
 .project-dialog input:focus { outline: 2px solid var(--plum); outline-offset: 1px; }
 .modal-actions .confirm-create { background: var(--plum); color: white; }
 @media (max-width: 767px) {
-  .project-disclosure, .project-new, .create-project { min-height: 2.75rem; }
-  .project-new { width: 2.75rem; }
+  .project-disclosure, .create-project { min-height: 2.75rem; }
+  .rail-icon.project-action { width: 2.75rem; height: 2.75rem; }
 }
 .file-path, .project-files header { display: flex; align-items: center; gap: .45rem; }
 .file-trigger { margin-left: auto; }

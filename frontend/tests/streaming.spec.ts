@@ -254,4 +254,18 @@ test("creates a project, saves a file through the model, and reopens a project s
   await page.getByRole("button", { name: "在「夏日车站」中新建聊天" }).click()
   await expect(projectChoice).toBeVisible()
   await expect(input).toHaveValue("")
+  const other = await page.context().newPage()
+  await other.goto(ui)
+  await other.getByRole("button", { name: "夏日车站", exact: true }).click()
+  await other.getByRole("button", { name: "海边的夏天" }).click()
+  await expect(other.locator(".markdown")).toHaveText("已保存角色设定")
+  await page.getByRole("button", { name: "「夏日车站」的更多选项" }).click()
+  await page.getByRole("menuitem", { name: "移除项目" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "永久删除" }).click()
+  for (const tab of [page, other]) {
+    await expect(tab.getByRole("button", { name: "选择项目，当前为 普通聊天" })).toBeVisible()
+    await expect(tab.getByRole("button", { name: "夏日车站", exact: true })).toHaveCount(0)
+    await expect(tab.getByRole("button", { name: "查看项目文件" })).toHaveCount(0)
+  }
+  await other.close()
 })

@@ -10,8 +10,8 @@ import { useChat } from "@/use-chat"
 import { ProjectPicker, useProjects } from "@/workspaces/projects"
 
 export function ChatPage() {
-  const chat = useChat()
   const projects = useProjects()
+  const chat = useChat(projects)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const hasMessages = chat.turns.length > 0
   const showWelcome = !hasMessages && !chat.sessionId

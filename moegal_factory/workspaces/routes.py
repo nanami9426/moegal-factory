@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, StringConstraints
 
 from ..auth.routes import CurrentUser
@@ -23,6 +23,12 @@ def list_workspaces(request: Request, user: CurrentUser) -> list[Workspace]:
 @router.post("", status_code=201)
 def create_workspace(body: CreateWorkspace, request: Request, user: CurrentUser) -> Workspace:
     return request.app.state.workspaces.create(user.id, body.name)
+
+
+@router.delete("/{workspace_id}", status_code=204, summary="永久删除项目及其聊天和文件")
+async def remove_workspace(workspace_id: UUID, request: Request, user: CurrentUser) -> Response:
+    await request.app.state.sessions.delete_workspace(workspace_id, user.id)
+    return Response(status_code=204)
 
 
 @router.get("/{workspace_id}/files")

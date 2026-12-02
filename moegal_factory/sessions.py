@@ -23,6 +23,7 @@ from pydantic_ai_harness.conversation_store import SqliteConversationStore
 from .agent import DEFAULT_MODEL
 from .database import database_path
 from .harness import ChatRun, bound_workspace, select_workspace
+from .workspaces.files import WorkspaceError
 from .workspaces.store import Workspaces
 from .models import ModelOption
 
@@ -105,6 +106,25 @@ def first_title(prompt: str) -> str:
 
 
 class ChatStore(SqliteConversationStore):
+    def install_workspace_guard(self) -> None:
+        # The same transaction that saves a late first reply must observe the deletion marker.
+        with self._connected() as conn:
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS moegal_block_removed_workspace
+                BEFORE INSERT ON conversation_records
+                WHEN EXISTS (SELECT 1 FROM moegal_deleted_workspaces
+                             WHERE id=json_extract(NEW.metadata, '$.workspace_id'))
+                BEGIN
+                    SELECT RAISE(ABORT, 'workspace_removed');
+                END
+            """)
+
+    def workspace_session_ids(self, owner: str, workspace_id: UUID) -> set[str]:
+        with self._connected() as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT conversation_id FROM conversation_records WHERE scope=? AND json_extract(metadata, '$.workspace_id')=?",
+                (owner, str(workspace_id)))}
+
     async def owned_record(self, key: str, owner: str) -> ConversationRecord | None:
         record = await self.read_record(key)
         if record and record.scope != owner:
@@ -146,7 +166,12 @@ class ChatStore(SqliteConversationStore):
                     if workspace:
                         record = replace(record, metadata={**(record.metadata or {}), "workspace_id": workspace})
                     break
-        await super().write_record(record, new_entries=new_entries, expected_revision=expected_revision)
+        try:
+            await super().write_record(record, new_entries=new_entries, expected_revision=expected_revision)
+        except sqlite3.IntegrityError as exc:
+            if str(exc) == "workspace_removed":
+                raise WorkspaceError(404, "项目不存在。") from None
+            raise
 
 
 class Sessions:
@@ -158,15 +183,15 @@ class Sessions:
         self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._channels: WeakValueDictionary[str, SessionChanges] = WeakValueDictionary()
         self._live: dict[tuple[str, str], Turn] = {}
-        self._workers: dict[asyncio.Task[Any], str] = {}
+        self._workers: dict[asyncio.Task[Any], tuple[str, str, UUID | None]] = {}
         self._titles: dict[str, asyncio.Task[None]] = {}
 
     def lock_for(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())
 
-    def start_reply(self, key: str, run: Coroutine[Any, Any, ReplyT]) -> asyncio.Task[ReplyT]:
+    def start_reply(self, key: str, run: Coroutine[Any, Any, ReplyT], owner: str, workspace_id: UUID | None) -> asyncio.Task[ReplyT]:
         task = asyncio.create_task(run)
-        self._workers[task] = key
+        self._workers[task] = (key, owner, workspace_id)
         task.add_done_callback(self._workers.pop)
         return task
 
@@ -174,7 +199,7 @@ class Sessions:
         key = str(session_id)
         async with self._edits.setdefault(key, asyncio.Lock()):
             await asyncio.to_thread(self.store.delete_session, key, owner)
-            tasks = [task for task, session_key in self._workers.items() if session_key == key]
+            tasks = [task for task, (session_key, _, _) in self._workers.items() if session_key == key]
             if title := self._titles.pop(key, None):
                 tasks.append(title)
             for task in tasks:
@@ -184,6 +209,16 @@ class Sessions:
             self.notify(key)
         # Cancelled generators finish under the edit lock, so join them after releasing it.
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def delete_workspace(self, workspace_id: UUID, owner: str) -> None:
+        if not await asyncio.to_thread(self.workspaces.begin_removal, owner, workspace_id):
+            return
+        keys = await asyncio.to_thread(self.store.workspace_session_ids, owner, workspace_id)
+        # A synchronous /chat request may still be generating its first, as-yet unsaved reply.
+        keys.update(key for key, account, project in self._workers.values() if account == owner and project == workspace_id)
+        for key in keys:
+            await self.delete(UUID(key), owner)
+        await asyncio.to_thread(self.workspaces.finish_removal, owner, workspace_id)
 
     def notify(self, key: str, *, snapshot: bool = True) -> None:
         if channel := self._channels.get(key):
@@ -295,7 +330,7 @@ class Sessions:
         else:
             record = await self.store.update(key, metadata=metadata)
         self._live[key, turn.id] = turn
-        self.start_reply(key, self._generate(run, turn, record.title))
+        self.start_reply(key, self._generate(run, turn, record.title), run.owner, run.files.workspace_id if run.files else None)
         self.notify(key)
         turns = [t for t in detail.turns if t.id != turn.id] if detail else []
         return SessionDetail(**self._summary(record).model_dump(),

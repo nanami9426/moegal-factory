@@ -3,6 +3,7 @@ import { isModelOption, useModelCatalog, type ModelOption } from "./use-model-ca
 import { byActivity, isDetail, useSessions, type SessionDetail, type Turn } from "./use-sessions"
 
 import { useAccount } from "./auth/session"
+import type { useProjects } from "./workspaces/projects"
 
 interface Submission {
   id: string
@@ -74,7 +75,7 @@ function includesSubmission(detail: SessionDetail, pending: Submission) {
     || ((turn.attempt ?? 1) === pending.attempt && turn.user === pending.user && turn.model.id === pending.model.id)))
 }
 
-export function useChat() {
+export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" | "loaded" | "removed">) {
   const { user, request: accountFetch } = useAccount()
   const storageKey = "moegal.chat.v3." + user.id
   const [tab, setTab] = useState(() => restoreTab(storageKey))
@@ -131,6 +132,25 @@ export function useChat() {
       setDetailStatus("ready")
     }
   }, [remove, save, wasRemoved])
+
+  useEffect(() => {
+    if (!projects.loaded) return
+    const available = new Set(projects.items.map(project => project.id))
+    for (const session of history.sessions) {
+      if (session.workspace_id && projects.removed.has(session.workspace_id)) forgetSession(session.session_id)
+    }
+    for (const [id, pending] of Object.entries(current.current.outbox)) {
+      if (pending.workspaceId && !available.has(pending.workspaceId)) forgetSession(id)
+    }
+    const state = current.current
+    if (state.workspaceId && !available.has(state.workspaceId)) {
+      detailRequest.current?.abort()
+      save({ ...state, sessionId: null, workspaceId: null })
+      setDetail(null)
+      setDetailStatus("ready")
+      setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
+    }
+  }, [projects.items, projects.loaded, projects.removed, history.sessions, tab.workspaceId, forgetSession, save])
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return

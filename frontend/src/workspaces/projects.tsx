@@ -9,10 +9,13 @@ import { useAccount } from "../auth/session"
 interface Project { id: string; name: string }
 
 export function useProjects() {
-  const { request } = useAccount()
+  const { request, user } = useAccount()
   const [items, setItems] = useState<Project[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [removed, setRemoved] = useState(new Set<string>())
   const [error, setError] = useState(false)
   const active = useRef<AbortController | null>(null)
+  const removals = useRef<BroadcastChannel | null>(null)
   const load = useCallback(async () => {
     active.current?.abort()
     const controller = new AbortController()
@@ -21,7 +24,7 @@ export function useProjects() {
       const response = await request("/workspaces", { signal: controller.signal })
       if (!response.ok) throw new Error()
       const rows: Project[] = await response.json()
-      if (!controller.signal.aborted) { setItems(rows); setError(false) }
+      if (!controller.signal.aborted) { setItems(rows); setLoaded(true); setError(false) }
     } catch {
       if (!controller.signal.aborted) setError(true)
     }
@@ -33,6 +36,28 @@ export function useProjects() {
     return () => { active.current?.abort(); window.removeEventListener("focus", load) }
   }, [load])
 
+  const forget = useCallback((id: string) => {
+    active.current?.abort()
+    setRemoved(previous => new Set(previous).add(id))
+    setItems(previous => previous.filter(project => project.id !== id))
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return
+    const channel = new BroadcastChannel("moegal.removed-projects." + user.id)
+    removals.current = channel
+    channel.onmessage = event => { if (typeof event.data === "string") forget(event.data) }
+    return () => { channel.close(); removals.current = null }
+  }, [forget, user.id])
+
+  async function remove(id: string) {
+    const response = await request("/workspaces/" + encodeURIComponent(id), { method: "DELETE" })
+    if (response.status !== 204 && response.status !== 404) throw new Error("Remove failed")
+    forget(id)
+    removals.current?.postMessage(id)
+  }
+
   async function create(name: string) {
     const response = await request("/workspaces", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }) })
@@ -43,7 +68,7 @@ export function useProjects() {
     void load()
     return item.id
   }
-  return { items, create, load, error }
+  return { items, create, remove, load, loaded, removed, error }
 }
 
 export function ProjectPicker({ projects, selected, onSelect }: {

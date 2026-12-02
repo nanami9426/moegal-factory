@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             title_agent = await stack.enter_async_context(create_title_agent(provider))
             app.state.catalog = ModelCatalog(provider)
         sessions = Sessions(title_agent, app.state.workspaces)
+        await asyncio.to_thread(sessions.store.install_workspace_guard)
         app.state.sessions = sessions
         try:
             yield
@@ -185,7 +186,8 @@ async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatRe
     if body.session_id is not None and await sessions.store.owned_record(str(session_id), user.id) is None:
         raise UnknownSession
     try:
-        return await sessions.start_reply(str(session_id), generate_chat(body, request, session_id, user.id))
+        return await sessions.start_reply(str(session_id), generate_chat(body, request, session_id, user.id), user.id,
+                                          body.workspace_id if body.session_id is None else None)
     except asyncio.CancelledError:
         if await asyncio.to_thread(sessions.store.was_deleted, str(session_id), user.id):
             raise SessionDeleted(str(session_id)) from None
