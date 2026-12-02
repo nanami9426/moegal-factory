@@ -23,7 +23,7 @@ interface TabState {
 }
 
 type DetailStatus = "ready" | "loading" | "error" | "missing"
-
+const homeDraftKey = "home"
 
 function isSubmission(value: unknown): value is Submission {
   return !!value && typeof value === "object"
@@ -46,15 +46,17 @@ function restoreTab(storageKey: string): TabState {
         && (data.modelId == null || typeof data.modelId === "string")
         && (data.outbox === undefined || (data.outbox && typeof data.outbox === "object"
           && !Array.isArray(data.outbox) && Object.values(data.outbox).every(isSubmission)))) {
+        // Older tabs kept a separate welcome-page draft for each project and one for ordinary chats.
+        if (!(homeDraftKey in data.drafts)) {
+          const legacyKey = !data.sessionId && data.workspaceId ? "project:" + data.workspaceId : ""
+          data.drafts[homeDraftKey] = data.drafts[legacyKey] ?? ""
+          delete data.drafts[legacyKey]
+        }
         return { ...data, outbox: data.outbox ?? {} }
       }
     }
   } catch { /* Storage can be unavailable in a private tab. */ }
-  return { sessionId: null, drafts: {}, outbox: {} }
-}
-
-function draftKey(sessionId: string | null, workspaceId?: string | null) {
-  return sessionId ?? (workspaceId ? "project:" + workspaceId : "")
+  return { sessionId: null, drafts: { [homeDraftKey]: "" }, outbox: {} }
 }
 
 function firstTitle(user: string) {
@@ -230,10 +232,9 @@ export function useChat() {
         delete outbox[id]
         const unavailable = response.status === 422 && data?.detail?.code === "model_unavailable"
         const rejectedNew = submission.create && response.status !== 409
-        const blankKey = draftKey(null, submission.workspaceId)
-        const rollback = rejectedNew && state.sessionId === id && !state.drafts[blankKey]
+        const rollback = rejectedNew && state.sessionId === id && !state.drafts[homeDraftKey]
         if (rejectedNew && !rollback) outbox[id] = submission
-        const target = rollback ? blankKey : id
+        const target = rollback ? homeDraftKey : id
         save({ ...state, outbox, drafts: { ...state.drafts, [target]: submission.user },
           sessionId: rollback && state.sessionId === id ? null : state.sessionId,
           modelId: unavailable && state.sessionId === id ? null : state.modelId })
@@ -325,7 +326,7 @@ export function useChat() {
   const defaultId = models.catalog?.default_model
   const modelId = tab.modelId === undefined ? defaultId : tab.modelId
   const selectedModel = models.catalog?.models.find(item => item.id === modelId)
-  const key = draftKey(id, tab.workspaceId)
+  const key = id ?? homeDraftKey
   const draft = tab.drafts[key] ?? ""
   const error = errors[key] ?? ""
   const unconfirmed = id ? tab.outbox[id] : undefined
@@ -340,8 +341,9 @@ export function useChat() {
 
   function setDraft(value: string) {
     const state = current.current
-    save({ ...state, drafts: { ...state.drafts, [draftKey(state.sessionId, state.workspaceId)]: value } })
-    if (!unconfirmed) setErrors(previous => ({ ...previous, [draftKey(state.sessionId, state.workspaceId)]: "" }))
+    const key = state.sessionId ?? homeDraftKey
+    save({ ...state, drafts: { ...state.drafts, [key]: value } })
+    if (!unconfirmed) setErrors(previous => ({ ...previous, [key]: "" }))
   }
 
   function openSession(nextId: string) {
@@ -353,15 +355,27 @@ export function useChat() {
     save({ ...current.current, sessionId: nextId, workspaceId, modelId: current.current.outbox[nextId]?.model.id })
   }
 
-  function newChat(workspaceId = current.current.workspaceId ?? null) {
+  function selectWorkspace(workspaceId: string | null) {
+    const state = current.current
+    if (state.sessionId) return
+    const legacyKey = workspaceId ? "project:" + workspaceId : ""
+    const drafts = { ...state.drafts }
+    if (!drafts[homeDraftKey] && drafts[legacyKey]) {
+      drafts[homeDraftKey] = drafts[legacyKey]
+      delete drafts[legacyKey]
+    }
+    save({ ...state, workspaceId, drafts })
+    setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
+  }
+
+  function newChat(workspaceId: string | null, { keepDraft = false } = {}) {
     const state = current.current
     const drafts = { ...state.drafts }
-    const key = draftKey(null, workspaceId)
-    if (!state.sessionId && workspaceId === (state.workspaceId ?? null)) delete drafts[key]
+    if (!keepDraft) drafts[homeDraftKey] = ""
     save({ ...state, sessionId: null, workspaceId, drafts })
     setDetail(null)
     setDetailStatus("ready")
-    setErrors(previous => ({ ...previous, [key]: "" }))
+    setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
   }
 
   function send(retry?: Turn) {
@@ -377,7 +391,10 @@ export function useChat() {
       sentAt: saved?.sentAt ?? new Date().toISOString(),
     }
     const drafts = { ...state.drafts }
-    if (!retry) delete drafts[draftKey(state.sessionId, state.workspaceId)]
+    if (!retry) {
+      if (state.sessionId) delete drafts[state.sessionId]
+      else drafts[homeDraftKey] = ""
+    }
     save({ ...state, sessionId, modelId: selectedModel.id, drafts, outbox: { ...state.outbox, [sessionId]: submission } })
     void put(sessionId, submission)
   }
@@ -388,7 +405,7 @@ export function useChat() {
 
   return {
     sessionId: id, workspaceId: tab.workspaceId ?? null, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
-    setDraft, newChat, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
+    setDraft, newChat, selectWorkspace, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel,
     selectModel: (modelId: string) => save({ ...current.current, modelId }),

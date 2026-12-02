@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { LogOut, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
-import type { useSessions } from "@/use-sessions"
+import { ChevronRight, Folder, FolderOpen, LogOut, PanelLeft, PanelLeftClose, Plus, SquarePen, X } from "lucide-react"
+import type { SessionSummary, useSessions } from "@/use-sessions"
 import { useAccount } from "@/auth/session"
-import { ProjectPicker, useProjects } from "@/workspaces/projects"
+import { CreateProjectDialog, type useProjects } from "@/workspaces/projects"
 import { FilePanel } from "@/workspaces/file-panel"
 import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
@@ -15,11 +15,13 @@ interface ShellProps {
   history: History
   activeId: string | null
   onHome: () => void
-  onNew: () => void
+  onNew: (workspaceId: string | null) => void
+  onCreated: (id: string) => void
   onSelect: (id: string) => void
   onDelete: (id: string) => Promise<void>
   workspaceId: string | null
-  onWorkspace: (id: string | null) => void
+  projects: ReturnType<typeof useProjects>
+  composerRef: RefObject<HTMLTextAreaElement | null>
   fileRevision: string
   children: ReactNode
 }
@@ -37,15 +39,29 @@ function HomeLink({ onHome }: { onHome: () => void }) {
   )
 }
 
-interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "onWorkspace" | "fileRevision"> {
-  picker: ReactNode
+interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision"> {
+  expanded: Set<string>
+  onToggleProject: (id: string) => void
   collapsed?: boolean
   mobile?: boolean
   onToggle: () => void
 }
 
-function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collapsed, mobile, picker, onToggle }: SidebarProps) {
+function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collapsed, mobile, projects, expanded,
+  onToggleProject, onCreated, composerRef, onToggle }: SidebarProps) {
   const { user, logout } = useAccount()
+  const navId = useId()
+  const groups = new Map<string | null, SessionSummary[]>()
+  for (const session of history.sessions) {
+    const key = session.workspace_id ?? null
+    const group = groups.get(key)
+    if (group) group.push(session)
+    else groups.set(key, [session])
+  }
+  function historyRows(rows: SessionSummary[] | undefined) {
+    return rows?.map(session => <HistoryRow key={session.session_id} session={session}
+      active={session.session_id === activeId} onSelect={onSelect} onDelete={onDelete} />)
+  }
   return (
     <nav className="sidebar-content" aria-label="聊天导航">
       <div className="sidebar-top">
@@ -56,26 +72,52 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
           {mobile ? <X /> : collapsed ? <PanelLeft /> : <PanelLeftClose />}
         </button>
       </div>
-      <button type="button" className="sidebar-new new-chat" aria-label="新对话" title="新对话" onClick={onNew}>
+      <button type="button" className="sidebar-new new-chat" aria-label="新对话" title="新对话" onClick={() => onNew(null)}>
         <SquarePen />{!collapsed && "新对话"}
       </button>
       {!collapsed && (
-        <>
-          {picker}
-          <h2 className="history-heading">最近对话</h2>
-          <div className="history-scroll">
-            {history.error && <div className="history-status" role="status">历史加载失败
-              <button type="button" onClick={history.refresh}>重试</button>
+        <div className="history-scroll">
+          {history.error && <div className="history-status" role="status">历史加载失败
+            <button type="button" onClick={history.refresh}>重试</button>
+          </div>}
+          <section aria-labelledby={navId + "-projects"}>
+            <div className="project-heading">
+              <h2 className="history-heading" id={navId + "-projects"}>项目</h2>
+              <CreateProjectDialog create={projects.create} onCreated={onCreated} composerRef={composerRef} />
+            </div>
+            {projects.error && <div className="history-status" role="status">项目加载失败
+              <button type="button" onClick={projects.load}>重试</button>
             </div>}
-            {!history.sessions.length && !history.error && <p className="history-status">
-              {history.loading ? "正在读取历史…" : "还没有历史对话"}
+            {projects.items.map(project => {
+              const open = expanded.has(project.id)
+              const listId = navId + project.id
+              const rows = groups.get(project.id)
+              return <div key={project.id} className="project-branch">
+                <div className="project-row">
+                  <button type="button" className="project-disclosure" aria-expanded={open} aria-controls={listId}
+                    title={project.name} onClick={() => onToggleProject(project.id)}>
+                    <ChevronRight className="disclosure-arrow" aria-hidden="true" />
+                    {open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}
+                    <span>{project.name}</span>
+                  </button>
+                  <button type="button" className="rail-icon project-new" aria-label={`在「${project.name}」中新建聊天`}
+                    title="在此项目中新建聊天" onClick={() => onNew(project.id)}><Plus aria-hidden="true" /></button>
+                </div>
+                <div id={listId} className="project-chats" hidden={!open}>
+                  {open && (rows?.length ? historyRows(rows) : !history.error && <p className="history-status">
+                    {history.loading ? "正在读取…" : "暂无聊天"}</p>)}
+                </div>
+              </div>
+            })}
+          </section>
+          <section aria-labelledby={navId + "-recent"}>
+            <h2 className="history-heading" id={navId + "-recent"}>最近</h2>
+            {!groups.has(null) && !history.error && <p className="history-status">
+              {history.loading ? "正在读取历史…" : "还没有普通聊天"}
             </p>}
-            {history.sessions.map(session => (
-              <HistoryRow key={session.session_id} session={session} active={session.session_id === activeId}
-                onSelect={onSelect} onDelete={onDelete} />
-            ))}
-          </div>
-        </>
+            {historyRows(groups.get(null))}
+          </section>
+        </div>
       )}
       <div className="account-menu">
         {!collapsed && <span title={user.username}>{user.username}</span>}
@@ -85,13 +127,41 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
   )
 }
 
-export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete, children, workspaceId, onWorkspace, fileRevision }: ShellProps) {
-  const projects = useProjects()
+export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete, children, workspaceId, projects,
+  composerRef, onCreated, fileRevision }: ShellProps) {
   const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
   const [collapsed, setCollapsed] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [expanded, setExpanded] = useState(new Set<string>())
+  const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
   const title = history.sessions.find(session => session.session_id === activeId)?.title
+
+  useEffect(() => {
+    if (workspaceId) setExpanded(previous => previous.has(workspaceId) ? previous : new Set(previous).add(workspaceId))
+  }, [workspaceId])
+
+  function toggleProject(id: string) {
+    setExpanded(previous => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function startChat(id: string | null) {
+    if (id) setExpanded(previous => new Set(previous).add(id))
+    focusComposer.current = true
+    setDrawerOpen(false)
+    onNew(id)
+  }
+
+  function projectCreated(id: string) {
+    focusComposer.current = true
+    setDrawerOpen(false)
+    onCreated(id)
+  }
 
   async function deleteSession(id: string) {
     await onDelete(id)
@@ -112,15 +182,16 @@ export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete
     return () => desktop.removeEventListener("change", onResize)
   }, [])
 
+  const sidebarProps = { history, activeId, expanded, projects, composerRef, onToggleProject: toggleProject,
+    onCreated: projectCreated, onNew: startChat, onDelete: deleteSession }
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {
       setDrawerOpen(open)
-      if (open) void history.refresh()
+      if (open) { focusComposer.current = false; void history.refresh() }
     }}>
       <div className="chat-shell">
         <aside className={collapsed ? "desktop-sidebar collapsed" : "desktop-sidebar"}>
-          <Sidebar history={history} activeId={activeId} onHome={onHome} onNew={onNew} onSelect={onSelect} onDelete={deleteSession}
-            picker={<ProjectPicker projects={projects} selected={workspaceId} onSelect={onWorkspace} />}
+          <Sidebar {...sidebarProps} onHome={onHome} onSelect={onSelect}
             collapsed={collapsed} onToggle={() => setCollapsed(value => !value)} />
         </aside>
         <div className="chat-page">
@@ -137,13 +208,11 @@ export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete
       </div>
       <Dialog.Portal>
         <Dialog.Backdrop className="history-backdrop" />
-        <Dialog.Popup className="history-drawer" aria-describedby={undefined}>
+        <Dialog.Popup className="history-drawer" aria-describedby={undefined}
+          finalFocus={() => focusComposer.current ? composerRef.current : true}>
           <Dialog.Title className="sr-only">聊天历史</Dialog.Title>
-          <Sidebar history={history} activeId={activeId} mobile onToggle={() => setDrawerOpen(false)}
-            picker={<ProjectPicker projects={projects} selected={workspaceId} onSelect={id => { setDrawerOpen(false); onWorkspace(id) }} />}
-            onHome={() => { setDrawerOpen(false); onHome() }}
-            onNew={() => { setDrawerOpen(false); onNew() }}
-            onDelete={deleteSession}
+          <Sidebar {...sidebarProps} mobile onToggle={() => setDrawerOpen(false)}
+            onHome={() => { focusComposer.current = true; setDrawerOpen(false); onHome() }}
             onSelect={id => { setDrawerOpen(false); onSelect(id) }} />
         </Dialog.Popup>
       </Dialog.Portal>

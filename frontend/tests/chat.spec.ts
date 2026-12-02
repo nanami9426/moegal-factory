@@ -27,6 +27,7 @@ class History {
     const body = route.request().postDataJSON()
     const tid = new URL(route.request().url()).pathname.split("/").pop()!
     const session = this.save(body.message, answer, body.model === pro.id ? pro : flash, sessionFrom(route), tid)
+    if (body.create_session) Object.assign(session, { workspace_id: body.workspace_id ?? null })
     return route.fulfill({ status: 202, json: session })
   }
 }
@@ -65,6 +66,12 @@ async function chooseModel(page: Page, name: string) {
   await page.getByRole("button", { name: /^选择模型/ }).click()
   await page.getByRole("menuitemradio", { name, exact: true }).click()
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${name}` })).toBeVisible()
+}
+
+async function chooseProject(page: Page, name: string) {
+  await page.getByRole("button", { name: /^选择项目，当前为/ }).click()
+  await page.getByRole("menuitemradio", { name, exact: true }).click()
+  await expect(page.getByRole("button", { name: `选择项目，当前为 ${name}` })).toBeVisible()
 }
 
 async function openDeleteDialog(page: Page, title: string) {
@@ -661,6 +668,122 @@ test.describe("on a touch screen", () => {
   })
 })
 
+for (const mobile of [false, true]) {
+  test.describe(mobile ? "mobile project navigation" : "desktop project navigation", () => {
+    test.use(mobile ? { viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true } : {})
+
+    test("groups chats and sends the current draft to the selected project", async ({ page, history }) => {
+      const projects = [{ id: crypto.randomUUID(), name: "夏日" }, { id: crypto.randomUUID(), name: "冬夜" }]
+      await page.route("**/workspaces", route => route.fulfill({ json: projects }))
+      await page.route(turnRoute, route => history.reply(route, "已收到"))
+      history.save("普通对话", "上次的回答")
+      Object.assign(history.save("早期分镜", "上次的分镜"), { workspace_id: projects[0].id })
+      await page.goto("/")
+      const drawer = page.getByRole("dialog", { name: "聊天历史" })
+      async function openNav() {
+        if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
+      }
+      const nav = page.getByRole("navigation", { name: "聊天导航" })
+      const recent = nav.getByRole("region", { name: "最近" })
+      const tree = nav.getByRole("region", { name: "项目" })
+      const summer = tree.getByRole("button", { name: "夏日", exact: true })
+      const input = page.getByRole("textbox", { name: "消息" })
+
+      await openNav()
+      await recent.getByRole("button", { name: "普通对话" }).click()
+      await expect(page.locator(".markdown")).toHaveText("上次的回答")
+      await openNav()
+      await summer.click()
+      await expect(summer).toHaveAttribute("aria-expanded", "true")
+      await expect(tree.getByRole("button", { name: "早期分镜" })).toBeVisible()
+      await expect(recent.getByRole("group")).toHaveCount(1)
+      await expect(tree.getByRole("button", { name: "普通对话" })).toHaveCount(0)
+      await expect(recent.getByRole("button", { name: "普通对话" })).toHaveAttribute("aria-current", "page")
+      await tree.getByRole("button", { name: "在「冬夜」中新建聊天" }).click()
+      if (mobile) await expect(drawer).toBeHidden()
+      await expect(input).toBeFocused()
+      await expect(page.getByRole("button", { name: "选择项目，当前为 冬夜" })).toBeVisible()
+      await input.fill("下一幕的分镜")
+      await chooseProject(page, "普通聊天")
+      await chooseProject(page, "夏日")
+      await page.reload()
+      await expect(input).toHaveValue("下一幕的分镜")
+      await expect(page.getByRole("button", { name: "选择项目，当前为 夏日" })).toBeVisible()
+      const delivery = page.waitForRequest(request => request.method() === "PUT")
+      await input.press("Enter")
+      expect((await delivery).postDataJSON().workspace_id).toBe(projects[0].id)
+      await expect(page.locator(".markdown")).toHaveText("已收到")
+      await openNav()
+      await expect(tree.getByRole("group")).toHaveCount(2)
+      await expect(tree.getByRole("button", { name: "下一幕的分镜" })).toHaveAttribute("aria-current", "page")
+      await expect(recent.getByRole("group")).toHaveCount(1)
+      await nav.getByRole("button", { name: "新对话", exact: true }).click()
+      await expect(page.getByRole("button", { name: "选择项目，当前为 普通聊天" })).toBeVisible()
+    })
+
+    test("cancels and retries project creation without losing the draft or focus", async ({ page }) => {
+      const projects: { id: string; name: string }[] = []
+      let attempts = 0
+      await page.route("**/workspaces", route => {
+        if (route.request().method() === "GET") return route.fulfill({ json: projects })
+        if (++attempts === 1) return route.fulfill({ status: 503, json: {} })
+        const project = { id: crypto.randomUUID(), name: route.request().postDataJSON().name }
+        projects.push(project)
+        return route.fulfill({ status: 201, json: project })
+      })
+      await page.goto("/")
+      const input = page.getByRole("textbox", { name: "消息" })
+      await input.fill("待整理的故事")
+      if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
+      const trigger = page.getByRole("button", { name: "创建项目", exact: true })
+      await trigger.click()
+      const dialog = page.getByRole("dialog", { name: "创建项目" })
+      const name = dialog.getByRole("textbox", { name: "项目名称" })
+      await expect(name).toBeFocused()
+      await page.keyboard.press("Escape")
+      await expect(dialog).toBeHidden()
+      await expect(trigger).toBeFocused()
+      await trigger.click()
+      const createButton = dialog.getByRole("button", { name: "创建", exact: true })
+      await expect(createButton).toBeDisabled()
+      await name.fill(" 冬夜 ")
+      await createButton.click()
+      await expect(dialog.getByRole("alert")).toContainText("创建失败")
+      await expect(name).toHaveValue(" 冬夜 ")
+      await createButton.click()
+      await expect(dialog).toBeHidden()
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue("待整理的故事")
+      await expect(page.getByRole("button", { name: "选择项目，当前为 冬夜" })).toBeVisible()
+      if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
+      await expect(page.getByRole("button", { name: "冬夜", exact: true })).toHaveAttribute("aria-expanded", "true")
+      await expect(page.getByRole("region", { name: "项目" }).getByRole("group")).toHaveCount(0)
+      expect(attempts).toBe(2)
+    })
+  })
+}
+
+test("restores an older project draft and keeps the edited text when its destination changes", async ({ page }) => {
+  const summer = { id: crypto.randomUUID(), name: "夏日" }
+  const winter = { id: crypto.randomUUID(), name: "冬夜" }
+  await page.route("**/workspaces", route => route.fulfill({ json: [summer, winter] }))
+  await page.goto("/")
+  await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible()
+  await page.evaluate(([summer, winter]) => {
+    sessionStorage.setItem("moegal.chat.v3.tester", JSON.stringify({
+      sessionId: null, workspaceId: summer, drafts: { ["project:" + summer]: "夏日旧稿", ["project:" + winter]: "冬夜旧稿" },
+    }))
+  }, [summer.id, winter.id])
+  await page.reload()
+  const input = page.getByRole("textbox", { name: "消息" })
+  await expect(input).toHaveValue("夏日旧稿")
+  await input.fill("修订的草稿")
+  await chooseProject(page, "冬夜")
+  await page.reload()
+  await expect(input).toHaveValue("修订的草稿")
+  await expect(page.getByRole("button", { name: "选择项目，当前为 冬夜" })).toBeVisible()
+})
+
 test("replays a pending first turn in its original project after switching projects and reloading", async ({ page, history }) => {
   const a = crypto.randomUUID()
   const b = crypto.randomUUID()
@@ -676,21 +799,22 @@ test("replays a pending first turn in its original project after switching proje
   })
 
   await page.goto("/")
-  const selected = page.getByLabel("当前项目")
   const input = page.getByRole("textbox", { name: "消息" })
-  await selected.selectOption(a)
+  await chooseProject(page, "项目 A")
   await input.fill("给项目 A 的消息")
   await input.press("Enter")
   await expect(page.getByRole("alert")).toContainText("送达")
-  await selected.selectOption(b)
+  await page.getByRole("button", { name: "在「项目 B」中新建聊天" }).click()
   await input.fill("项目 B 草稿")
   await page.reload()
   await expect.poll(() => deliveries.length).toBeGreaterThan(1)
   expect(deliveries[0].workspace).toBe(a)
   for (const delivery of deliveries) expect(delivery).toEqual(deliveries[0])
-  await expect(selected).toHaveValue(b)
+  await expect(page.getByRole("button", { name: "选择项目，当前为 项目 B" })).toBeVisible()
   await expect(input).toHaveValue("项目 B 草稿")
-  await page.getByRole("button", { name: "给项目 A 的消息" }).click()
-  await expect(selected).toHaveValue(a)
+  await page.getByRole("button", { name: "项目 A", exact: true }).click()
+  const original = page.getByRole("button", { name: "给项目 A 的消息" })
+  await original.click()
+  await expect(original).toHaveAttribute("aria-current", "page")
   await expect(page.locator(".markdown")).toHaveText("已保存")
 })

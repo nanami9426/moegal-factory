@@ -22,7 +22,7 @@ export function ModelSelector({ options, selected, loading, disabled, onRefresh,
       <DropdownMenuTrigger
         disabled={disabled}
         aria-label={selected ? `选择模型，当前为 ${selected.name}` : "选择模型"}
-        render={<InputGroupButton size="sm" className="model-picker" />}
+        render={<InputGroupButton size="sm" className="composer-picker" />}
       >
         <span>{label}</span>
         <ChevronDown aria-hidden="true" />

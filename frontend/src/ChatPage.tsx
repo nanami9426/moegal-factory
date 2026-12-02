@@ -7,9 +7,11 @@ import { ChatThread } from "@/components/chat-thread"
 import { ModelSelector } from "@/components/model-selector"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/use-chat"
+import { ProjectPicker, useProjects } from "@/workspaces/projects"
 
 export function ChatPage() {
   const chat = useChat()
+  const projects = useProjects()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const hasMessages = chat.turns.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
@@ -20,21 +22,27 @@ export function ChatPage() {
   const emptyCatalog = catalog !== null && !options.length
   const missingModel = catalog !== null && !chat.selectedModel && !emptyCatalog
 
-  function startOver() {
-    chat.newChat()
+  function startOver(workspaceId: string | null) {
+    chat.newChat(workspaceId, { keepDraft: workspaceId === null && chat.sessionId !== null })
     inputRef.current?.focus()
   }
 
   function returnHome() {
-    if (!showWelcome) chat.newChat()
+    chat.newChat(null, { keepDraft: true })
     inputRef.current?.focus()
+  }
+
+  function projectCreated(id: string) {
+    if (showWelcome) chat.selectWorkspace(id)
+    else chat.newChat(id)
   }
 
   const lastTurn = chat.turns.at(-1)
   const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status].join("/")
 
   return (
-    <ChatShell workspaceId={chat.workspaceId} onWorkspace={chat.newChat} fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
+    <ChatShell workspaceId={chat.workspaceId} projects={projects} composerRef={inputRef} onCreated={projectCreated}
+      fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
       onSelect={chat.openSession} onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
@@ -55,7 +63,7 @@ export function ChatPage() {
             <div className="chat-notice" role="alert">
               <MessageCircle aria-hidden="true" />
               <span>{missing ? "这段会话已不存在，请开始新对话。" : readError ? "暂时无法读取这段对话。" : chat.error}</span>
-              <button type="button" onClick={missing ? startOver : readError ? chat.reloadDetail : chat.send}>
+              <button type="button" onClick={missing ? () => startOver(chat.workspaceId) : readError ? chat.reloadDetail : chat.send}>
                 {missing ? <Plus /> : <RotateCcw />}{missing ? "新对话" : "重试"}
               </button>
             </div>
@@ -73,6 +81,7 @@ export function ChatPage() {
             draft={chat.draft} busy={chat.busy} expired={missing}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready"} inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
           >
+            {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector
               selected={chat.selectedModel} options={options} loading={loading} disabled={chat.busy || chat.detailStatus !== "ready"}
               onRefresh={refresh} onSelect={chat.selectModel}

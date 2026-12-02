@@ -51,12 +51,12 @@ export function HistoryRow({ session, active, onSelect, onDelete }: HistoryRowPr
       {phase !== "closed" && (
         <AlertDialog.Root open onOpenChange={open => { if (!open && phase !== "deleting") setPhase("closed") }}>
           <AlertDialog.Portal>
-            <AlertDialog.Backdrop className="delete-backdrop" />
-            <AlertDialog.Popup className="delete-dialog" initialFocus={cancel} finalFocus={trigger}>
+            <AlertDialog.Backdrop className="modal-backdrop" />
+            <AlertDialog.Popup className="modal-card" initialFocus={cancel} finalFocus={trigger}>
               <AlertDialog.Title>删除对话？</AlertDialog.Title>
               <AlertDialog.Description>「{session.title}」及其中的消息会被永久删除。</AlertDialog.Description>
               {phase === "error" && <p role="alert">删除失败，请重试。</p>}
-              <div className="delete-actions">
+              <div className="modal-actions">
                 <button type="button" ref={cancel} disabled={phase === "deleting"} onClick={() => setPhase("closed")}>取消</button>
                 <button type="button" className="confirm-delete" disabled={phase === "deleting"} onClick={confirmDelete}>
                   {phase === "deleting" ? "正在删除…" : "删除"}
