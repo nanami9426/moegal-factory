@@ -40,4 +40,3 @@ async def authenticated_stream(request: Request, events: AsyncGenerator[str, Non
             if not await asyncio.to_thread(request.app.state.auth.resolve, token):
                 return
             yield event
-

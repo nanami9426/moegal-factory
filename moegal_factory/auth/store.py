@@ -101,4 +101,3 @@ class AuthStore:
     def revoke(self, token: str) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM login_sessions WHERE digest=?", (token_digest(token),))
-

@@ -4,6 +4,7 @@ import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Page } from "@playwright/test"
 import { createServer } from "vite"
+import { apiProxy } from "../proxy"
 
 async function clipboard(page: Page) {
   return page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))
@@ -73,7 +74,7 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     let accepted = false
     uiServer = await createServer({
       root: fileURLToPath(new URL("../", import.meta.url)), cacheDir: "node_modules/.vite-streaming-test",
-      logLevel: "error", server: { port: 0, hmr: false, proxy: { "/chat": api, "/models": api, "/sessions": api } },
+      logLevel: "error", server: { port: 0, hmr: false, proxy: apiProxy(api) },
     })
     await uiServer.listen()
     const ui = new URL(uiServer.resolvedUrls!.local[0]).origin
@@ -91,6 +92,12 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     })
 
     await page.goto(ui)
+    await page.getByRole("button", { name: "创建账号" }).click()
+    await page.getByLabel("用户名").fill("streamer")
+    await page.getByLabel("密码").fill("test-password")
+    await page.getByRole("button", { name: "注册并登录" }).click()
+    await expect(page.getByRole("button", { name: "退出登录" })).toBeVisible()
+    const account = await (await page.request.get(ui + "/auth/me")).json()
     const prompt = "帮我写一个发生在海边的夏日故事，开头请描写车站和晚风。"
     const fallback = Array.from(prompt).slice(0, 24).join("") + "…"
     const input = page.getByRole("textbox", { name: "消息" })
@@ -104,7 +111,7 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     releaseReceipt()
     await expect(row).toHaveAttribute("aria-current", "page")
     await expect(page.getByText("正在回复")).toBeVisible()
-    await expect.poll(() => page.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem("moegal.chat.v2")!).outbox))).toEqual([])
+    await expect.poll(() => page.evaluate(id => Object.keys(JSON.parse(sessionStorage.getItem("moegal.chat.v3." + id)!).outbox), account.id)).toEqual([])
 
     await page.reload({ waitUntil: "domcontentloaded" })
     await expect(page.locator(".turn")).toHaveCount(1)
@@ -170,8 +177,25 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     await page.getByRole("alertdialog").getByRole("button", { name: "删除", exact: true }).click()
     await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
     await expect(input).toHaveValue("另一段对话的草稿")
-    expect((await request.get(api + puts[0].split("/turns/")[0])).status()).toBe(404)
-    expect((await request.put(api + puts[0], { data: { message: prompt, create_session: true } })).status()).toBe(410)
+    expect((await page.request.get(ui + puts[0].split("/turns/")[0])).status()).toBe(404)
+    expect((await page.request.put(ui + puts[0], { data: { message: prompt, create_session: true } })).status()).toBe(410)
+    const otherTab = await page.context().newPage()
+    await otherTab.goto(ui)
+    await expect(otherTab.getByRole("button", { name: "退出登录" })).toBeVisible()
+    await page.getByRole("button", { name: "退出登录" }).click()
+    await expect(otherTab.getByRole("heading", { name: "登录" })).toBeVisible()
+    await page.getByRole("button", { name: "创建账号" }).click()
+    await page.getByLabel("用户名").fill("another-user")
+    await page.getByLabel("密码").fill("another-password")
+    await page.getByRole("button", { name: "注册并登录" }).click()
+    await expect(input).toHaveValue("")
+    await expect(otherTab.getByText("another-user", { exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "退出登录" }).click()
+    await page.getByLabel("用户名").fill("streamer")
+    await page.getByLabel("密码").fill("test-password")
+    await page.getByRole("button", { name: "登录", exact: true }).click()
+    await expect(page.getByText("streamer", { exact: true })).toBeVisible()
+    await otherTab.close()
   } finally {
     releaseReceipt()
     await page.close()

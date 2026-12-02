@@ -41,6 +41,8 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         )
 
+        (await self.client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+
     async def upstream(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/models":
             if self.catalog_down:

@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
+import { LogOut, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { useSessions } from "@/use-sessions"
+import { useAccount } from "@/auth/session"
 import { HistoryRow } from "./history-row"
 import { Monogram } from "./monogram"
 
@@ -37,6 +38,7 @@ interface SidebarProps extends Omit<ShellProps, "children"> {
 }
 
 function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collapsed, mobile, onToggle }: SidebarProps) {
+  const { user, logout } = useAccount()
   return (
     <nav className="sidebar-content" aria-label="聊天导航">
       <div className="sidebar-top">
@@ -67,6 +69,10 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
           </div>
         </>
       )}
+      <div className="account-menu">
+        {!collapsed && <span title={user.username}>{user.username}</span>}
+        <button aria-label="退出登录" title="退出登录" onClick={logout}>{collapsed ? <LogOut size={18} /> : "退出登录"}</button>
+      </div>
     </nav>
   )
 }

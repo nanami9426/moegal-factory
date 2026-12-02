@@ -16,4 +16,3 @@ export function useAccount() {
   if (!value) throw new Error("登录后才能打开聊天。")
   return value
 }
-

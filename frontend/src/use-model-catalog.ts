@@ -1,3 +1,4 @@
+import { useAccount } from "./auth/session"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 export interface ModelOption {
@@ -17,6 +18,7 @@ export function isModelOption(value: unknown): value is ModelOption {
 }
 
 export function useModelCatalog() {
+  const { request: accountFetch } = useAccount()
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -29,7 +31,7 @@ export function useModelCatalog() {
     setLoading(true)
     setError("")
     try {
-      const response = await fetch("/models", { signal: controller.signal, cache: "no-store" })
+      const response = await accountFetch("/models", { signal: controller.signal, cache: "no-store" })
       if (!response.ok) throw new Error("Model catalog unavailable")
       const data = await response.json()
       if (!Array.isArray(data?.models) || !data.models.every(isModelOption)
@@ -45,7 +47,7 @@ export function useModelCatalog() {
         setLoading(false)
       }
     }
-  }, [])
+  }, [accountFetch])
 
   useEffect(() => {
     void refresh()

@@ -7,9 +7,13 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider
 DEFAULT_MODEL = "deepseek-flash"
 
 
+class MissingProviderKey(RuntimeError):
+    pass
+
+
 def create_provider() -> DeepSeekProvider:
     if not os.environ.get("DEEPSEEK_API_KEY", "").strip():
-        raise RuntimeError("缺少环境变量 DEEPSEEK_API_KEY")
+        raise MissingProviderKey("缺少环境变量 DEEPSEEK_API_KEY")
     return DeepSeekProvider()
 
 

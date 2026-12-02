@@ -47,4 +47,3 @@ export function AuthForm({ onLogin }: { onLogin: (user: Account) => void }) {
     }}>{register ? "已有账号，去登录" : "创建账号"}</button>
   </section></main>
 }
-

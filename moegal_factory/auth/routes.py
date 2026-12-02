@@ -78,4 +78,3 @@ def logout(request: Request, user: CurrentUser) -> Response:
     response.delete_cookie(COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https"
                            or os.environ.get("MOEGAL_COOKIE_SECURE") == "1")
     return response
-

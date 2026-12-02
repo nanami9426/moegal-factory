@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { isModelOption, useModelCatalog, type ModelOption } from "./use-model-catalog"
 import { byActivity, isDetail, useSessions, type SessionDetail, type Turn } from "./use-sessions"
 
+import { useAccount } from "./auth/session"
+
 interface Submission {
   id: string
   user: string
@@ -19,7 +21,7 @@ interface TabState {
 }
 
 type DetailStatus = "ready" | "loading" | "error" | "missing"
-const storageKey = "moegal.chat.v2"
+
 
 function isSubmission(value: unknown): value is Submission {
   return !!value && typeof value === "object"
@@ -28,7 +30,7 @@ function isSubmission(value: unknown): value is Submission {
     && "attempt" in value && Number.isInteger(value.attempt) && "sentAt" in value && typeof value.sentAt === "string"
 }
 
-function restoreTab(): TabState {
+function restoreTab(storageKey: string): TabState {
   try {
     const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]
     const raw = navigation?.type === "navigate" ? null : sessionStorage.getItem(storageKey)
@@ -62,7 +64,9 @@ function includesSubmission(detail: SessionDetail, pending: Submission) {
 }
 
 export function useChat() {
-  const [tab, setTab] = useState(restoreTab)
+  const { user, request: accountFetch } = useAccount()
+  const storageKey = "moegal.chat.v3." + user.id
+  const [tab, setTab] = useState(() => restoreTab(storageKey))
   const current = useRef(tab)
   const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [detailStatus, setDetailStatus] = useState<DetailStatus>(tab.sessionId ? "loading" : "ready")
@@ -91,7 +95,7 @@ export function useChat() {
       setStorageUnavailable(true)
     }
     setTab(next)
-  }, [])
+  }, [storageKey])
 
   const forgetSession = useCallback((id: string) => {
     if (wasRemoved(id)) return
@@ -119,17 +123,17 @@ export function useChat() {
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
-    const channel = new BroadcastChannel("moegal.deleted-sessions")
+    const channel = new BroadcastChannel("moegal.deleted-sessions." + user.id)
     deletions.current = channel
     channel.onmessage = event => { if (typeof event.data === "string") forgetSession(event.data) }
     return () => {
       deletions.current = null
       channel.close()
     }
-  }, [forgetSession])
+  }, [forgetSession, user.id])
 
   async function deleteSession(id: string) {
-    const response = await fetch(sessionPath(id), { method: "DELETE" })
+    const response = await accountFetch(sessionPath(id), { method: "DELETE" })
     if (response.status !== 204) throw new Error("Delete failed")
     forgetSession(id)
     deletions.current?.postMessage(id)
@@ -170,7 +174,7 @@ export function useChat() {
     const request = new AbortController()
     detailRequest.current = request
     try {
-      const response = await fetch(sessionPath(id), { signal: request.signal, cache: "no-store" })
+      const response = await accountFetch(sessionPath(id), { signal: request.signal, cache: "no-store" })
       if (request.signal.aborted || current.current.sessionId !== id) return
       if (response.status === 404) {
         const body = await response.json().catch(() => null)
@@ -186,7 +190,7 @@ export function useChat() {
     } catch {
       if (!request.signal.aborted && current.current.sessionId === id) setDetailStatus("error")
     }
-  }, [applyDetail, forgetSession])
+  }, [accountFetch, applyDetail, forgetSession])
 
   const put = useCallback(async (id: string, submission: Submission) => {
     if (sends.current.has(id)) return
@@ -194,7 +198,7 @@ export function useChat() {
     sends.current.set(id, controller)
     setErrors(previous => ({ ...previous, [id]: "" }))
     try {
-      const response = await fetch(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
+      const response = await accountFetch(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
         method: "PUT", headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ message: submission.user, model: submission.model.id,
           create_session: submission.create, attempt: submission.attempt }),
@@ -247,7 +251,7 @@ export function useChat() {
     } finally {
       if (sends.current.get(id) === controller) sends.current.delete(id)
     }
-  }, [applyDetail, forgetSession, loadDetail, refreshHistory, refreshModels, save])
+  }, [accountFetch, applyDetail, forgetSession, loadDetail, refreshHistory, refreshModels, save])
 
   useEffect(() => {
     save(current.current)

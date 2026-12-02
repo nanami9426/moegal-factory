@@ -1,3 +1,4 @@
+import { useAccount } from "./auth/session"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { isModelOption, type ModelOption } from "./use-model-catalog"
 
@@ -56,6 +57,7 @@ export function byActivity(rows: SessionSummary[]) {
 }
 
 export function useSessions(subscribedId: string | null) {
+  const { request: accountFetch } = useAccount()
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
@@ -85,7 +87,7 @@ export function useSessions(subscribedId: string | null) {
     active.current = request
     const started = revision.current
     try {
-      const response = await fetch("/sessions", { signal: request.signal, cache: "no-store" })
+      const response = await accountFetch("/sessions", { signal: request.signal, cache: "no-store" })
       if (!response.ok) throw new Error("History unavailable")
       const data = await response.json()
       if (!Array.isArray(data?.sessions) || !data.sessions.every(isSummary)) throw new Error("Invalid history")
@@ -106,7 +108,7 @@ export function useSessions(subscribedId: string | null) {
         if (!request.signal.aborted) setLoading(false)
       }
     }
-  }, [])
+  }, [accountFetch])
 
   useEffect(() => {
     void refresh()

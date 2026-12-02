@@ -78,6 +78,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{sock.getsockname()[1]}", timeout=5, trust_env=False))
+        (await self.client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
         self.session = f"/sessions/{uuid4()}"
         self.submit = f"{self.session}/turns/{uuid4()}"
         self.question = "一个很长的首条提问 " + "夏" * 24
@@ -240,6 +241,37 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [[self.question], [self.question, "再讲一点"]])
         turns = (await self.client.get(self.session)).json()["turns"]
         self.assertEqual([t["status"] for t in turns], ["completed", "completed"])
+
+    async def test_foreign_account_cannot_access_or_stop_a_running_turn(self):
+        await self.client.put(self.submit, json=self.body)
+        async with httpx.AsyncClient(base_url=self.client.base_url, timeout=3, trust_env=False) as other:
+            (await other.post("/auth/register", json={"username": "other", "password": "another-password"})).raise_for_status()
+            self.assertEqual((await other.get("/sessions")).json()["sessions"], [])
+            requests = [
+                other.get(self.session), other.get(self.session + "/events"), other.delete(self.session),
+                other.put(self.submit, json=self.body), other.put(self.submit, json={**self.body, "attempt": 2}),
+                other.post("/chat", json={"message": "continue", "session_id": self.session.rsplit("/", 1)[1]}),
+            ]
+            self.assertEqual([r.status_code for r in await asyncio.gather(*requests)], [404] * len(requests))
+            self.first_chunk.set()
+            self.last_chunk.set()
+            self.release_title.set()
+            await self.client.get(self.session + "/events")
+            self.assertEqual((await self.client.get(self.session)).json()["turns"][0]["status"], "completed")
+            self.assertEqual((await self.client.delete(self.session)).status_code, 204)
+            self.assertEqual((await other.delete(self.session)).status_code, 404)
+
+    async def test_logout_ends_existing_stream_before_next_chunk(self):
+        await self.client.put(self.submit, json=self.body)
+        async with self.client.stream("GET", self.session + "/events") as stream:
+            lines = stream.aiter_lines()
+            self.assertIn("snapshot", await anext(lines))
+            self.assertEqual((await self.client.post("/auth/logout")).status_code, 204)
+            self.first_chunk.set()
+            self.last_chunk.set()
+            self.release_title.set()
+            async with asyncio.timeout(5):
+                self.assertFalse(any([line.startswith("data:") async for line in lines]))
 
     async def test_restart_preserves_an_interrupted_turn_for_retry(self):
         self.more_thinking.clear()

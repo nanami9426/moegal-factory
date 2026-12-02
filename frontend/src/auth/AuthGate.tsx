@@ -76,4 +76,3 @@ export function AuthGate({ children }: { children: ReactNode }) {
     {children}
   </Session.Provider>
 }
-

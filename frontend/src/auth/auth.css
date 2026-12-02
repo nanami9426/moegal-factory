@@ -13,4 +13,3 @@
 .account-menu { display: flex; gap: .7rem; align-items: center; margin-top: auto; padding: .8rem .35rem 0; justify-content: space-between; flex-shrink: 0; font-size: .85rem; }
 .account-menu span { max-width: 7em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .account-menu button { color: var(--plum); }
-

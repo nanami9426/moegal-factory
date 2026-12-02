@@ -33,6 +33,7 @@ class History {
 
 const test = base.extend<{ history: History }>({
   history: [async ({ context }, use) => {
+    await context.route("**/auth/me", route => route.fulfill({ json: { id: "tester", username: "Tester" } }))
     const history = new History()
     await context.route(turnRoute, route => route.abort())
     await context.route("**/models", route => route.fulfill({ json: catalog }))
@@ -160,7 +161,7 @@ test("deletes a provisional first turn before its receipt arrives", async ({ pag
   }
   await expect(page.getByRole("button", { name: "等待首条回执", exact: true })).toHaveCount(0)
   await expect(page.getByText("迟到的回答")).toHaveCount(0)
-  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("moegal.chat.v2")!).outbox)).toEqual({})
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("moegal.chat.v3.tester")!).outbox)).toEqual({})
   await page.reload()
   await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
   expect(history.sessions.size).toBe(0)
@@ -222,7 +223,7 @@ test("confirms and retries deletion, syncs tabs, and ignores a late history resp
   await expect(other.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
   await expect(other.getByRole("textbox", { name: "消息" })).toHaveValue("新对话草稿")
   await expect(other.getByRole("button", { name: target.title, exact: true })).toHaveCount(0)
-  expect(await other.evaluate(() => JSON.parse(sessionStorage.getItem("moegal.chat.v2")!).drafts)).not.toHaveProperty(target.session_id)
+  expect(await other.evaluate(() => JSON.parse(sessionStorage.getItem("moegal.chat.v3.tester")!).drafts)).not.toHaveProperty(target.session_id)
   await other.reload()
   await expect(other.getByRole("button", { name: kept.title, exact: true })).toBeVisible()
   await expect(other.getByRole("button", { name: target.title, exact: true })).toHaveCount(0)

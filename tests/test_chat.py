@@ -43,6 +43,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
                                 side_effect=lambda _: Agent(FunctionModel(unfinished_title))))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             async with app.router.lifespan_context(app):
+                (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
                 sid = (await client.post("/chat", json={"message": "小夏"})).json()["session_id"]
             self.assertTrue(db.is_file())
             async with app.router.lifespan_context(app):
@@ -76,6 +77,8 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.client = await self.enterAsyncContext(
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         )
+
+        self.owner = (await self.client.post("/auth/register", json={"username": "tester", "password": "test-password"})).json()["id"]
 
     async def title(self, _messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         self.title_calls += 1
@@ -199,7 +202,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         with patch("pydantic_ai_harness.conversation_store.SqliteConversationStore._sync_delete_record",
                    side_effect=sqlite3.OperationalError("disk full")):
             self.assertEqual((await self.client.delete(f"/sessions/{target}")).status_code, 503)
-        self.assertFalse(await asyncio.to_thread(app.state.sessions.store.was_deleted, target))
+        self.assertFalse(await asyncio.to_thread(app.state.sessions.store.was_deleted, target, self.owner))
         self.assertEqual((await self.send("继续", target)).json()["reply"], "要删除的对话 / 继续")
         store = app.state.sessions.store
         record = await store.read_record(target)
