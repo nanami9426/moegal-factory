@@ -19,7 +19,10 @@ from .auth.routes import CurrentUser
 from .auth.store import AuthStore
 from .database import database_path, migrate_chat_ownership
 from .agent import MissingProviderKey, create_agent, create_provider, create_title_agent
-from .harness import ChatRun
+from .harness import ChatRun, select_workspace
+from .workspaces.files import WorkspaceError
+from .workspaces.routes import router as workspace_router
+from .workspaces.store import Workspaces
 from .models import ModelCatalog, ModelList, ModelOption
 from .sessions import MessageInput, SessionDeleted, SessionDetail, SessionList, Sessions, TurnInput, UnknownSession
 
@@ -38,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     path = database_path()
     await asyncio.to_thread(migrate_chat_ownership, path)
     app.state.auth = await asyncio.to_thread(AuthStore, path)
+    app.state.workspaces = await asyncio.to_thread(Workspaces, path)
     async with AsyncExitStack() as stack:
         try:
             provider = create_provider()
@@ -47,7 +51,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.agent = await stack.enter_async_context(create_agent(provider))
             title_agent = await stack.enter_async_context(create_title_agent(provider))
             app.state.catalog = ModelCatalog(provider)
-        sessions = Sessions(title_agent)
+        sessions = Sessions(title_agent, app.state.workspaces)
         app.state.sessions = sessions
         try:
             yield
@@ -57,6 +61,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(title="Moegal Factory Agent", lifespan=lifespan)
 install_auth(app)
+app.include_router(workspace_router)
+
+
+@app.exception_handler(WorkspaceError)
+async def workspace_error(_request: Request, exc: WorkspaceError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
 
 
 @app.exception_handler(UnknownSession)
@@ -82,7 +92,7 @@ async def deleted_session(_request: Request, _exc: SessionDeleted) -> JSONRespon
 @app.middleware("http")
 async def json_charset(request: Request, call_next: RequestResponseEndpoint) -> Response:
     response = await call_next(request)
-    if request.url.path.startswith(("/auth/", "/sessions", "/chat", "/models")):
+    if request.url.path.startswith(("/auth/", "/sessions", "/chat", "/models", "/workspaces")):
         response.headers.setdefault("Cache-Control", "no-store")
     # Windows PowerShell 5.1 reads JSON as Latin-1 when the charset is omitted.
     if response.headers.get("content-type") == "application/json":
@@ -187,6 +197,9 @@ async def generate_chat(body: ChatRequest, request: Request, session_id: UUID, o
     sessions: Sessions = request.app.state.sessions
     key = str(session_id)
     async with sessions.lock_for(key):
+        record = await sessions.store.owned_record(key, owner) if body.session_id else None
+        files = await select_workspace(request.app.state.workspaces, owner, record, body.workspace_id,
+                                       "workspace_id" in body.model_fields_set)
         if body.session_id is None:
             conversation = Conversation(conversation_id=key)
         else:
@@ -198,12 +211,11 @@ async def generate_chat(body: ChatRequest, request: Request, session_id: UUID, o
         existing_title = None
         if first_answer and body.session_id is not None:
             # A durable WebUI session can already contain a question awaiting its first successful reply.
-            record = await sessions.store.read_record(key)
             existing_title = record.title if record else None
         choice, model = await select_model(chat_catalog(request), body.model)
 
         try:
-            run = ChatRun(agent, owner, key, model)
+            run = ChatRun(agent, owner, key, model, files)
             result = await run.reply(body.message, conversation)
         except AgentRunError as error:
             if body.model is not None and isinstance(error, ModelNotFoundError):
@@ -211,6 +223,8 @@ async def generate_chat(body: ChatRequest, request: Request, session_id: UUID, o
             raise HTTPException(status_code=502, detail="DeepSeek 调用失败，请稍后重试。") from None
 
         result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump()}
+        if files and record is None:
+            result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
         await sessions.store.save(result, scope=owner)
         if first_answer:
             sessions.start_title(key, body.message, result.output, expected_title=existing_title)

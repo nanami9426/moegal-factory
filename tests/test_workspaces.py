@@ -1,0 +1,181 @@
+import json
+import os
+import subprocess
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+import httpx
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+from moegal_factory.app import app
+from moegal_factory.workspaces.files import MAX_TEXT_BYTES, WorkspaceError
+
+BRIEF = "角色/主角.md"
+
+
+def reply(messages, info):
+    part = messages[-1].parts[-1]
+    prompt = next(p.content for m in reversed(messages) for p in m.parts if isinstance(p, UserPromptPart))
+    if isinstance(part, UserPromptPart):
+        if part.content == "工具":
+            return ModelResponse(parts=[TextPart(",".join(t.name for t in info.function_tools) or "普通聊天")])
+        if part.content in {"新建", "写入后断开"}:
+            return ModelResponse(parts=[ToolCallPart("write_file", {"path": BRIEF, "content": "小夏", "expected_version": None})])
+        return ModelResponse(parts=[ToolCallPart("read_file", {"path": BRIEF})])
+    if prompt == "写入后断开":
+        if part.outcome == "retried":
+            return ModelResponse(parts=[ToolCallPart("read_file", {"path": BRIEF})])
+        if part.tool_name == "write_file":
+            raise RuntimeError("simulated disconnect after file commit")
+        return ModelResponse(parts=[TextPart("已有文件：" + part.model_response_object()["content"])])
+    assert isinstance(part, ToolReturnPart), type(part)
+    payload = part.model_response_object()
+    if part.tool_name == "read_file":
+        return ModelResponse(parts=[ToolCallPart("write_file", {
+            "path": BRIEF, "content": payload["content"] + "：动画师", "expected_version": payload["version"],
+        })])
+    return ModelResponse(parts=[TextPart("已保存 " + payload["path"])])
+
+
+async def stream(messages, info):
+    part = reply(messages, info).parts[0]
+    if isinstance(part, ToolCallPart):
+        yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args), tool_call_id=part.tool_call_id)}
+    else:
+        yield part.content
+
+
+class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.root = self.folder / "project-files"
+        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(self.folder / "history.db"),
+                                                  "MOEGAL_WORKSPACE_ROOT": str(self.root)}))
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", side_effect=lambda _: Agent(FunctionModel(reply, stream_function=stream))))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", side_effect=lambda _: Agent(FunctionModel(
+            lambda messages, info: ModelResponse(parts=[TextPart("角色")])))))
+        self.server = await self.enterAsyncContext(AsyncExitStack())
+        await self.server.enter_async_context(app.router.lifespan_context(app))
+        self.a, self.b = [await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test")) for _ in range(2)]
+        self.owner = (await self.a.post("/auth/register", json={"username": "A", "password": "workspace-test"})).json()["id"]
+        (await self.b.post("/auth/register", json={"username": "B", "password": "workspace-test"})).raise_for_status()
+        self.project = (await self.a.post("/workspaces", json={"name": " 夏日车站 "})).json()
+        self.id = self.project["id"]
+        self.base = "/workspaces/" + self.id
+        self.files = app.state.workspaces.open(self.owner, UUID(self.id))
+        self.directory = self.root / self.owner / self.id
+
+    async def test_model_tools_across_restart_sessions_and_transports(self):
+        self.assertEqual((await self.a.get("/workspaces")).json(), [self.project])
+        first = await self.a.post("/chat", json={"message": "新建", "workspace_id": self.id})
+        first.raise_for_status()
+        self.assertEqual(first.json()["reply"], "已保存 " + BRIEF)
+        sid = first.json()["session_id"]
+        self.assertEqual((await self.a.get("/sessions/" + sid)).json()["workspace_id"], self.id)
+        self.assertEqual((self.directory / BRIEF).read_text(encoding="utf-8"), "小夏")
+        # The streaming session starts after a fresh application lifespan, using the same account and disk.
+        await self.server.aclose()
+        async with app.router.lifespan_context(app):
+            second = "/sessions/" + str(uuid4())
+            turn = second + "/turns/" + str(uuid4())
+            body = {"create_session": True, "workspace_id": self.id, "message": "修改"}
+            submitted = await self.a.put(turn, json=body)
+            self.assertEqual(submitted.status_code, 202)
+            self.assertEqual(submitted.json()["workspace_id"], self.id)
+            await self.a.get(second + "/events")
+            self.assertEqual((await self.a.get(second)).json()["turns"][0]["assistant"], "已保存 " + BRIEF)
+            self.assertEqual((await self.a.put(turn, json=body)).status_code, 202)
+            for client_sid in ("/sessions/" + sid, second):
+                self.assertEqual((await self.a.delete(client_sid)).status_code, 204)
+            preview = await self.a.get(self.base + "/file", params={"path": BRIEF})
+            self.assertEqual(preview.json()["content"], "小夏：动画师")
+            self.assertEqual((await self.a.get(self.base + "/files")).json(), [{"name": "角色", "kind": "directory"}])
+
+    async def test_authorization_binding_and_plain_chat(self):
+        self.assertEqual((await self.b.get("/workspaces")).json(), [])
+        for path in ("/files", "/file?path=brief.md"):
+            self.assertEqual((await self.b.get(self.base + path)).status_code, 404)
+        body = {"message": "新建", "workspace_id": self.id}
+        self.assertEqual((await self.b.post("/chat", json=body)).status_code, 404)
+        turn = "/sessions/" + str(uuid4()) + "/turns/" + str(uuid4())
+        self.assertEqual((await self.b.put(turn, json={**body, "create_session": True})).status_code, 404)
+        self.assertEqual((await self.a.get(self.base + "/files")).json(), [])
+        plain = (await self.a.post("/chat", json={"message": "工具"})).json()
+        self.assertEqual(plain["reply"], "普通聊天")
+        self.assertEqual((await self.a.post("/chat", json={**body, "session_id": plain["session_id"]})).status_code, 409)
+        bound = (await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).json()
+        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory"})
+        continued = await self.a.post("/chat", json={"message": "工具", "session_id": bound["session_id"]})
+        self.assertEqual(continued.json()["reply"], bound["reply"])
+        conflict = await self.a.put("/sessions/" + bound["session_id"] + "/turns/" + str(uuid4()),
+                                    json={"message": "修改", "workspace_id": None})
+        self.assertEqual(conflict.status_code, 409)
+
+    async def test_retry_after_write_preserves_later_edits(self):
+        session = "/sessions/" + str(uuid4())
+        turn = session + "/turns/" + str(uuid4())
+        body = {"create_session": True, "workspace_id": self.id, "message": "写入后断开"}
+        self.assertEqual((await self.a.put(turn, json=body)).status_code, 202)
+        await self.a.get(session + "/events")
+        self.assertEqual((await self.a.get(session)).json()["turns"][0]["status"], "failed")
+        initial = self.files.read_file(BRIEF)
+        self.files.write_file(BRIEF, "另一个会话修改过", initial.version)
+        retried = await self.a.put(turn, json={"message": body["message"], "attempt": 2})
+        self.assertEqual(retried.status_code, 202)
+        await self.a.get(session + "/events")
+        result = (await self.a.get(session)).json()["turns"][0]
+        self.assertEqual(result["assistant"], "已有文件：另一个会话修改过")
+        self.assertEqual(self.files.read_file(BRIEF).content, "另一个会话修改过")
+
+    def test_concurrent_versioned_writes(self):
+        saved = self.files.write_file("说明.md", "旧版本", None)
+        def write(value):
+            files = app.state.workspaces.open(self.owner, UUID(self.id))
+            try:
+                files.write_file(saved.path, value, saved.version)
+                return 200
+            except WorkspaceError as exc:
+                return exc.status
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(write, ["新版 A", "新版 B"])), [200, 409])
+        with self.assertRaises(WorkspaceError):
+            self.files.write_file(saved.path, "覆盖", None)
+        self.assertIn(self.files.read_file(saved.path).content, ["新版 A", "新版 B"])
+        with self.assertRaises(WorkspaceError):
+            self.files.write_file("missing", "重新创建", saved.version)
+
+    async def test_links_paths_binary_and_size_limit(self):
+        for path in ("../外部", "/etc/file", "C:/outside", r"..\outside", "safe/file:stream", "aux.txt"):
+            with self.subTest(path=path), self.assertRaises(WorkspaceError):
+                self.files.write_file(path, "内容", None)
+        outside = self.folder / "outside"
+        outside.mkdir()
+        (outside / "secret").write_text("private", encoding="utf-8")
+        link = self.directory / "link"
+        if os.name == "nt":
+            # Directory junctions require no symlink privilege on Windows.
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_DIR | Out-Null"],
+                           env={**os.environ, "TEST_LINK": str(link), "TEST_DIR": str(outside)}, check=True)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        self.assertEqual((await self.a.get(self.base + "/file", params={"path": "link/secret"})).status_code, 403)
+        with self.assertRaises(WorkspaceError):
+            self.files.write_file("link/new.txt", "no", None)
+        self.assertFalse((outside / "new.txt").exists())
+        (self.directory / "model.glb").write_bytes(b"\x00binary")
+        self.assertIn("model.glb", [entry.name for entry in self.files.list_directory()])
+        self.assertEqual((await self.a.get(self.base + "/file?path=model.glb")).status_code, 415)
+        limit = self.files.write_file("large", "x" * MAX_TEXT_BYTES, None)
+        with self.assertRaises(WorkspaceError):
+            self.files.write_file("large", "x" * (MAX_TEXT_BYTES + 1), limit.version)
+        self.assertEqual(self.files.read_file("large").version, limit.version)

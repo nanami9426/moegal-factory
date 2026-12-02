@@ -10,11 +10,13 @@ interface Submission {
   model: ModelOption
   create: boolean
   attempt: number
+  workspaceId?: string | null
   sentAt: string
 }
 
 interface TabState {
   sessionId: string | null
+  workspaceId?: string | null
   drafts: Record<string, string>
   outbox: Record<string, Submission>
   modelId?: string | null
@@ -27,6 +29,7 @@ function isSubmission(value: unknown): value is Submission {
   return !!value && typeof value === "object"
     && "id" in value && typeof value.id === "string" && "user" in value && typeof value.user === "string"
     && "model" in value && isModelOption(value.model) && "create" in value && typeof value.create === "boolean"
+    && (!("workspaceId" in value) || value.workspaceId == null || typeof value.workspaceId === "string")
     && "attempt" in value && Number.isInteger(value.attempt) && "sentAt" in value && typeof value.sentAt === "string"
 }
 
@@ -37,6 +40,7 @@ function restoreTab(storageKey: string): TabState {
     if (raw) {
       const data = JSON.parse(raw)
       if (data && (data.sessionId === null || typeof data.sessionId === "string")
+        && (data.workspaceId == null || typeof data.workspaceId === "string")
         && data.drafts && typeof data.drafts === "object" && !Array.isArray(data.drafts)
         && Object.values(data.drafts).every(value => typeof value === "string")
         && (data.modelId == null || typeof data.modelId === "string")
@@ -49,6 +53,10 @@ function restoreTab(storageKey: string): TabState {
   return { sessionId: null, drafts: {}, outbox: {} }
 }
 
+function draftKey(sessionId: string | null, workspaceId?: string | null) {
+  return sessionId ?? (workspaceId ? "project:" + workspaceId : "")
+}
+
 function firstTitle(user: string) {
   const chars = Array.from(user.trim().replace(/\s+/gu, " "))
   return chars.slice(0, 24).join("") + (chars.length > 24 ? "…" : "")
@@ -59,6 +67,7 @@ function sessionPath(id: string) {
 }
 
 function includesSubmission(detail: SessionDetail, pending: Submission) {
+  if (pending.create && (detail.workspace_id ?? null) !== (pending.workspaceId ?? null)) return false
   return detail.turns.some(turn => turn.id === pending.id && ((turn.attempt ?? 1) > pending.attempt
     || ((turn.attempt ?? 1) === pending.attempt && turn.user === pending.user && turn.model.id === pending.model.id)))
 }
@@ -158,6 +167,10 @@ export function useChat() {
       sends.current.delete(id)
     }
     if (state.sessionId !== data.session_id) return
+    if ((state.workspaceId ?? null) !== (data.workspace_id ?? null)) {
+      state = { ...state, workspaceId: data.workspace_id ?? null }
+      save(state)
+    }
     setDetail(data)
     setDetailStatus("ready")
     const last = data.turns.at(-1)
@@ -201,7 +214,8 @@ export function useChat() {
       const response = await accountFetch(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
         method: "PUT", headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ message: submission.user, model: submission.model.id,
-          create_session: submission.create, attempt: submission.attempt }),
+          create_session: submission.create, workspace_id: submission.create ? submission.workspaceId ?? undefined : undefined,
+          attempt: submission.attempt }),
       })
       const data = await response.json().catch(() => null)
       if (controller.signal.aborted) return
@@ -216,9 +230,10 @@ export function useChat() {
         delete outbox[id]
         const unavailable = response.status === 422 && data?.detail?.code === "model_unavailable"
         const rejectedNew = submission.create && response.status !== 409
-        const rollback = rejectedNew && state.sessionId === id && !state.drafts[""]
+        const blankKey = draftKey(null, submission.workspaceId)
+        const rollback = rejectedNew && state.sessionId === id && !state.drafts[blankKey]
         if (rejectedNew && !rollback) outbox[id] = submission
-        const target = rollback ? "" : id
+        const target = rollback ? blankKey : id
         save({ ...state, outbox, drafts: { ...state.drafts, [target]: submission.user },
           sessionId: rollback && state.sessionId === id ? null : state.sessionId,
           modelId: unavailable && state.sessionId === id ? null : state.modelId })
@@ -233,6 +248,8 @@ export function useChat() {
         if (unavailable) void refreshModels()
         if (rejectedNew && !rollback) {
           setErrors(previous => ({ ...previous, [id]: "提问尚未送达，请检查后重试。" }))
+        } else if (rollback && response.status === 404 && submission.workspaceId) {
+          setErrors(previous => ({ ...previous, [target]: "项目不可用，请重新选择项目。" }))
         } else if (!unavailable && response.status !== 404) {
           const notice = response.status === 409 ? "会话已更新，请核对消息后重试。" : "提问尚未送达，请检查后重试。"
           setErrors(previous => ({ ...previous, [target]: notice }))
@@ -308,8 +325,9 @@ export function useChat() {
   const defaultId = models.catalog?.default_model
   const modelId = tab.modelId === undefined ? defaultId : tab.modelId
   const selectedModel = models.catalog?.models.find(item => item.id === modelId)
-  const draft = tab.drafts[id ?? ""] ?? ""
-  const error = errors[id ?? ""] ?? ""
+  const key = draftKey(id, tab.workspaceId)
+  const draft = tab.drafts[key] ?? ""
+  const error = errors[key] ?? ""
   const unconfirmed = id ? tab.outbox[id] : undefined
   const turns = [...(visible?.turns ?? [])]
   if (unconfirmed && !error) {
@@ -322,25 +340,28 @@ export function useChat() {
 
   function setDraft(value: string) {
     const state = current.current
-    save({ ...state, drafts: { ...state.drafts, [state.sessionId ?? ""]: value } })
-    if (!unconfirmed) setErrors(previous => ({ ...previous, [state.sessionId ?? ""]: "" }))
+    save({ ...state, drafts: { ...state.drafts, [draftKey(state.sessionId, state.workspaceId)]: value } })
+    if (!unconfirmed) setErrors(previous => ({ ...previous, [draftKey(state.sessionId, state.workspaceId)]: "" }))
   }
 
   function openSession(nextId: string) {
     if (current.current.sessionId === nextId) return
     setDetail(null)
     setDetailStatus("loading")
-    save({ ...current.current, sessionId: nextId, modelId: current.current.outbox[nextId]?.model.id })
+    const workspaceId = history.sessions.find(row => row.session_id === nextId)?.workspace_id
+      ?? current.current.outbox[nextId]?.workspaceId ?? null
+    save({ ...current.current, sessionId: nextId, workspaceId, modelId: current.current.outbox[nextId]?.model.id })
   }
 
-  function newChat() {
+  function newChat(workspaceId = current.current.workspaceId ?? null) {
     const state = current.current
     const drafts = { ...state.drafts }
-    if (!state.sessionId) delete drafts[""]
-    save({ ...state, sessionId: null, drafts })
+    const key = draftKey(null, workspaceId)
+    if (!state.sessionId && workspaceId === (state.workspaceId ?? null)) delete drafts[key]
+    save({ ...state, sessionId: null, workspaceId, drafts })
     setDetail(null)
     setDetailStatus("ready")
-    setErrors(previous => ({ ...previous, "": "" }))
+    setErrors(previous => ({ ...previous, [key]: "" }))
   }
 
   function send(retry?: Turn) {
@@ -352,20 +373,21 @@ export function useChat() {
     const submission: Submission = {
       id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, model: selectedModel,
       create: saved?.create ?? !state.sessionId, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
+      workspaceId: saved ? saved.workspaceId : state.workspaceId ?? null,
       sentAt: saved?.sentAt ?? new Date().toISOString(),
     }
     const drafts = { ...state.drafts }
-    if (!retry) delete drafts[state.sessionId ?? ""]
+    if (!retry) delete drafts[draftKey(state.sessionId, state.workspaceId)]
     save({ ...state, sessionId, modelId: selectedModel.id, drafts, outbox: { ...state.outbox, [sessionId]: submission } })
     void put(sessionId, submission)
   }
 
   const provisional = Object.entries(tab.outbox)
     .filter(([key, pending]) => pending.create && !history.sessions.some(row => row.session_id === key))
-    .map(([key, pending]) => ({ session_id: key, title: firstTitle(pending.user), updated_at: pending.sentAt, title_pending: true }))
+    .map(([key, pending]) => ({ session_id: key, workspace_id: pending.workspaceId, title: firstTitle(pending.user), updated_at: pending.sentAt, title_pending: true }))
 
   return {
-    sessionId: id, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
+    sessionId: id, workspaceId: tab.workspaceId ?? null, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
     setDraft, newChat, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel,

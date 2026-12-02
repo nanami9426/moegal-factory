@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test as base, type Page } from "@playwright/test"
 import { createServer } from "vite"
 import { apiProxy } from "../proxy"
 
@@ -55,29 +55,43 @@ async function checkCodeScrolling(page: Page, release: (name: string) => Promise
   await expect.poll(() => blocks.last().evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
 }
 
-test("resumes one streamed reply, reports thinking, and follows code until the reader scrolls away", async ({ page, request }) => {
-  const child = spawn("uv", ["run", "--locked", "python", "-u", "-m", "frontend.tests.streaming_backend"], {
-    cwd: fileURLToPath(new URL("../../", import.meta.url)), stdio: ["pipe", "pipe", "inherit"],
-    env: { ...process.env, PYDANTIC_AI_NO_BANNER: "1" },
-  })
-  const exited = once(child, "exit")
-  const lines = createInterface({ input: child.stdout })
-  let uiServer: Awaited<ReturnType<typeof createServer>> | undefined
+const test = base.extend<{ live: { ui: string; api: string } }>({
+  live: async ({ page }, use) => {
+    const child = spawn("uv", ["run", "--locked", "python", "-u", "-m", "frontend.tests.streaming_backend"], {
+      cwd: fileURLToPath(new URL("../../", import.meta.url)), stdio: ["pipe", "pipe", "inherit"],
+      env: { ...process.env, PYDANTIC_AI_NO_BANNER: "1" },
+    })
+    const exited = once(child, "exit")
+    const lines = createInterface({ input: child.stdout })
+    let uiServer: Awaited<ReturnType<typeof createServer>> | undefined
+    try {
+      const api = await Promise.race([
+        once(lines, "line").then(([line]) => String(line)),
+        exited.then(([code]) => { throw new Error("Test API exited during startup: " + code) }),
+      ])
+      uiServer = await createServer({
+        root: fileURLToPath(new URL("../", import.meta.url)), cacheDir: "node_modules/.vite-streaming-test",
+        logLevel: "error", server: { port: 0, hmr: false, proxy: apiProxy(api) },
+      })
+      await uiServer.listen()
+      const ui = new URL(uiServer.resolvedUrls!.local[0]).origin
+      await use({ ui, api })
+    } finally {
+      await page.close()
+      await uiServer?.close()
+      child.stdin.end()
+      await exited
+      lines.close()
+    }
+  },
+})
+
+test("resumes one streamed reply, reports thinking, and follows code until the reader scrolls away", async ({ page, request, live: { ui, api } }) => {
+  const puts: string[] = []
+  let accepted = false
   let releaseReceipt!: () => void
   const holdReceipt = new Promise<void>(resolve => { releaseReceipt = resolve })
   try {
-    const api = await Promise.race([
-      once(lines, "line").then(([line]) => String(line)),
-      exited.then(([code]) => { throw new Error("Test API exited during startup: " + code) }),
-    ])
-    const puts: string[] = []
-    let accepted = false
-    uiServer = await createServer({
-      root: fileURLToPath(new URL("../", import.meta.url)), cacheDir: "node_modules/.vite-streaming-test",
-      logLevel: "error", server: { port: 0, hmr: false, proxy: apiProxy(api) },
-    })
-    await uiServer.listen()
-    const ui = new URL(uiServer.resolvedUrls!.local[0]).origin
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: ui })
     const release = async (gate: string) => { await request.post(api + "/_test/release/" + gate) }
     let listReads = 0
@@ -198,10 +212,42 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
     await otherTab.close()
   } finally {
     releaseReceipt()
-    await page.close()
-    await uiServer?.close()
-    child.stdin.end()
-    await exited
-    lines.close()
   }
+})
+
+test("creates a project, saves a file through the model, and reopens a project session", async ({ page, live: { ui, api }, request }) => {
+  await request.post(api + "/_test/release/title")
+  await page.goto(ui)
+  await page.getByRole("button", { name: "创建账号" }).click()
+  await page.getByLabel("用户名").fill("artist")
+  await page.getByLabel("密码").fill("artist-password")
+  await page.getByRole("button", { name: "注册并登录" }).click()
+  await page.getByRole("button", { name: "创建项目" }).click()
+  await page.getByLabel("项目名称").fill("夏日车站")
+  await page.getByRole("button", { name: "创建", exact: true }).click()
+  const selected = page.getByLabel("当前项目")
+  await expect(selected.locator("option:checked")).toHaveText("夏日车站")
+  const workspace = await selected.inputValue()
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("保存角色设定")
+  await input.press("Enter")
+  await expect(page.locator(".markdown")).toHaveText("已保存角色设定")
+  await page.reload()
+  await expect(selected).toHaveValue(workspace)
+  await page.getByRole("button", { name: "查看项目文件" }).click()
+  const panel = page.getByRole("dialog", { name: "项目文件" })
+  await panel.getByRole("button", { name: "角色", exact: true }).click()
+  await panel.getByRole("button", { name: "主角.md" }).click()
+  await expect(panel.getByLabel("文件正文")).toHaveText("小夏是一名动画师。")
+  await panel.getByRole("button", { name: "关闭项目文件" }).click()
+  await selected.selectOption("")
+  await expect(page.getByRole("button", { name: "查看项目文件" })).toHaveCount(0)
+  await input.fill("普通聊天的草稿")
+  await page.getByRole("button", { name: "海边的夏天" }).click()
+  await expect(selected).toHaveValue(workspace)
+  await page.getByRole("button", { name: "新对话" }).click()
+  await expect(selected).toHaveValue(workspace)
+  await expect(input).toHaveValue("")
+  await selected.selectOption("")
+  await expect(input).toHaveValue("普通聊天的草稿")
 })

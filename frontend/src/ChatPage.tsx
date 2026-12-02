@@ -30,8 +30,11 @@ export function ChatPage() {
     inputRef.current?.focus()
   }
 
+  const lastTurn = chat.turns.at(-1)
+  const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status].join("/")
+
   return (
-    <ChatShell history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
+    <ChatShell workspaceId={chat.workspaceId} onWorkspace={chat.newChat} fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
       onSelect={chat.openSession} onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (

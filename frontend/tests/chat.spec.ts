@@ -34,6 +34,7 @@ class History {
 const test = base.extend<{ history: History }>({
   history: [async ({ context }, use) => {
     await context.route("**/auth/me", route => route.fulfill({ json: { id: "tester", username: "Tester" } }))
+    await context.route("**/workspaces", route => route.fulfill({ json: [] }))
     const history = new History()
     await context.route(turnRoute, route => route.abort())
     await context.route("**/models", route => route.fulfill({ json: catalog }))
@@ -92,6 +93,8 @@ test("copies the sent prompt, Markdown answer, and individual code blocks with r
   const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))
   const tooltip = page.getByRole("tooltip", { name: "复制", exact: true })
   const copyPrompt = page.getByRole("button", { name: "复制提问" })
+  // Wait for the lazy Markdown renderer to finish laying out this long, auto-scrolling thread.
+  await expect(page.getByRole("button", { name: "复制代码" })).toHaveCount(4)
   await copyPrompt.hover()
   await expect(tooltip).toBeVisible()
   await expect(copyPrompt).toHaveAccessibleDescription("复制")
@@ -656,4 +659,38 @@ test.describe("on a touch screen", () => {
     await expect(drawer).toBeVisible()
     await expect(notice).toBeInViewport()
   })
+})
+
+test("replays a pending first turn in its original project after switching projects and reloading", async ({ page, history }) => {
+  const a = crypto.randomUUID()
+  const b = crypto.randomUUID()
+  await page.route("**/workspaces", route => route.fulfill({ json: [{ id: a, name: "项目 A" }, { id: b, name: "项目 B" }] }))
+  const deliveries: { url: string; workspace: string }[] = []
+  await page.route(turnRoute, route => {
+    const body = route.request().postDataJSON()
+    deliveries.push({ url: route.request().url(), workspace: body.workspace_id })
+    if (deliveries.length === 1) return route.abort()
+    const saved = history.save(body.message, "已保存", flash, sessionFrom(route), deliveries[0].url.split("/").pop()!)
+    Object.assign(saved, { workspace_id: a })
+    return route.fulfill({ status: 202, json: saved })
+  })
+
+  await page.goto("/")
+  const selected = page.getByLabel("当前项目")
+  const input = page.getByRole("textbox", { name: "消息" })
+  await selected.selectOption(a)
+  await input.fill("给项目 A 的消息")
+  await input.press("Enter")
+  await expect(page.getByRole("alert")).toContainText("送达")
+  await selected.selectOption(b)
+  await input.fill("项目 B 草稿")
+  await page.reload()
+  await expect.poll(() => deliveries.length).toBeGreaterThan(1)
+  expect(deliveries[0].workspace).toBe(a)
+  for (const delivery of deliveries) expect(delivery).toEqual(deliveries[0])
+  await expect(selected).toHaveValue(b)
+  await expect(input).toHaveValue("项目 B 草稿")
+  await page.getByRole("button", { name: "给项目 A 的消息" }).click()
+  await expect(selected).toHaveValue(a)
+  await expect(page.locator(".markdown")).toHaveText("已保存")
 })

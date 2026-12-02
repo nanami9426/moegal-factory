@@ -54,7 +54,20 @@ async def upstream(request: httpx.Request):
     if request.url.path == "/models":
         return httpx.Response(200, json={"object": "list", "data": [
             {"id": DEFAULT_MODEL, "created": 1, "object": "model", "owned_by": "test"}]})
-    if json.loads(request.content).get("stream"):
+    body = json.loads(request.content)
+    if body.get("tools") and body.get("stream"):
+        if body["messages"][-1]["role"] == "tool":
+            delta, finish = {"content": "已保存角色设定"}, "stop"
+        else:
+            args = {"path": "角色/主角.md", "content": "小夏是一名动画师。", "expected_version": None}
+            delta = {"tool_calls": [{"index": 0, "id": "write1", "type": "function",
+                                     "function": {"name": "write_file", "arguments": json.dumps(args)}}]}
+            finish = "tool_calls"
+        chunk = {"id": "project", "object": "chat.completion.chunk", "created": 1, "model": DEFAULT_MODEL,
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              content=("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode())
+    if body.get("stream"):
         calls += 1
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Reply())
     await gates["title"].wait()
@@ -68,7 +81,8 @@ async def main():
         provider = DeepSeekProvider(openai_client=client)
         with (
             TemporaryDirectory() as folder,
-            patch.dict(os.environ, {"MOEGAL_DB_PATH": str(Path(folder) / "chat.sqlite3")}),
+            patch.dict(os.environ, {"MOEGAL_DB_PATH": str(Path(folder) / "chat.sqlite3"),
+                                    "MOEGAL_WORKSPACE_ROOT": str(Path(folder) / "workspaces")}),
             patch("moegal_factory.app.create_provider", return_value=provider),
             socket.socket() as sock,
         ):

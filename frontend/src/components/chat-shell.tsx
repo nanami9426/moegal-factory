@@ -3,6 +3,9 @@ import { Dialog } from "@base-ui/react/dialog"
 import { LogOut, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { useSessions } from "@/use-sessions"
 import { useAccount } from "@/auth/session"
+import { ProjectPicker, useProjects } from "@/workspaces/projects"
+import { FilePanel } from "@/workspaces/file-panel"
+import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
 import { Monogram } from "./monogram"
 
@@ -15,6 +18,9 @@ interface ShellProps {
   onNew: () => void
   onSelect: (id: string) => void
   onDelete: (id: string) => Promise<void>
+  workspaceId: string | null
+  onWorkspace: (id: string | null) => void
+  fileRevision: string
   children: ReactNode
 }
 
@@ -31,13 +37,14 @@ function HomeLink({ onHome }: { onHome: () => void }) {
   )
 }
 
-interface SidebarProps extends Omit<ShellProps, "children"> {
+interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "onWorkspace" | "fileRevision"> {
+  picker: ReactNode
   collapsed?: boolean
   mobile?: boolean
   onToggle: () => void
 }
 
-function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collapsed, mobile, onToggle }: SidebarProps) {
+function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collapsed, mobile, picker, onToggle }: SidebarProps) {
   const { user, logout } = useAccount()
   return (
     <nav className="sidebar-content" aria-label="聊天导航">
@@ -54,6 +61,7 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
       </button>
       {!collapsed && (
         <>
+          {picker}
           <h2 className="history-heading">最近对话</h2>
           <div className="history-scroll">
             {history.error && <div className="history-status" role="status">历史加载失败
@@ -77,7 +85,9 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
   )
 }
 
-export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete, children }: ShellProps) {
+export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete, children, workspaceId, onWorkspace, fileRevision }: ShellProps) {
+  const projects = useProjects()
+  const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
   const [collapsed, setCollapsed] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
@@ -110,12 +120,14 @@ export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete
       <div className="chat-shell">
         <aside className={collapsed ? "desktop-sidebar collapsed" : "desktop-sidebar"}>
           <Sidebar history={history} activeId={activeId} onHome={onHome} onNew={onNew} onSelect={onSelect} onDelete={deleteSession}
+            picker={<ProjectPicker projects={projects} selected={workspaceId} onSelect={onWorkspace} />}
             collapsed={collapsed} onToggle={() => setCollapsed(value => !value)} />
         </aside>
         <div className="chat-page">
           <header className="masthead">
             <Dialog.Trigger aria-label="打开历史侧栏" className="rail-icon mobile-only"><PanelLeft /></Dialog.Trigger>
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
+            {workspaceId && <FilePanel key={workspaceId} workspaceId={workspaceId} name={projectName} revision={fileRevision} />}
           </header>
           {children}
         </div>
@@ -128,6 +140,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete
         <Dialog.Popup className="history-drawer" aria-describedby={undefined}>
           <Dialog.Title className="sr-only">聊天历史</Dialog.Title>
           <Sidebar history={history} activeId={activeId} mobile onToggle={() => setDrawerOpen(false)}
+            picker={<ProjectPicker projects={projects} selected={workspaceId} onSelect={id => { setDrawerOpen(false); onWorkspace(id) }} />}
             onHome={() => { setDrawerOpen(false); onHome() }}
             onNew={() => { setDrawerOpen(false); onNew() }}
             onDelete={deleteSession}

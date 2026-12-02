@@ -22,7 +22,8 @@ from pydantic_ai_harness.conversation_store import SqliteConversationStore
 
 from .agent import DEFAULT_MODEL
 from .database import database_path
-from .harness import ChatRun
+from .harness import ChatRun, bound_workspace, select_workspace
+from .workspaces.store import Workspaces
 from .models import ModelOption
 
 
@@ -40,6 +41,7 @@ class SessionDeleted(Exception):
 
 class SessionSummary(BaseModel):
     session_id: UUID
+    workspace_id: UUID | None = None
     title: str
     updated_at: datetime
     title_pending: bool
@@ -67,6 +69,7 @@ class SessionDetail(SessionSummary):
 
 
 class MessageInput(BaseModel):
+    workspace_id: UUID | None = None
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
 
@@ -137,11 +140,18 @@ class ChatStore(SqliteConversationStore):
                 if prompt := user_text(entry.message):
                     record = replace(record, title=first_title(prompt))
                     break
+            for entry in reversed(new_entries):
+                if isinstance(entry.message, ModelResponse):
+                    workspace = (entry.message.metadata or {}).get("moegal_workspace_id")
+                    if workspace:
+                        record = replace(record, metadata={**(record.metadata or {}), "workspace_id": workspace})
+                    break
         await super().write_record(record, new_entries=new_entries, expected_revision=expected_revision)
 
 
 class Sessions:
-    def __init__(self, title_agent: Agent[None, str] | None):
+    def __init__(self, title_agent: Agent[None, str] | None, workspaces: Workspaces):
+        self.workspaces = workspaces
         self.store = ChatStore(database=database_path())
         self._title_agent = title_agent
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -185,7 +195,7 @@ class Sessions:
         sent_at = metadata.get("moegal_sent_at")
         waiting = record.head_id is None and any((key, tid) in self._live for tid in metadata.get("moegal_turns", {}))
         updated_at = max(record.updated_at, datetime.fromisoformat(sent_at)) if sent_at else record.updated_at
-        return SessionSummary(session_id=UUID(key), title=record.title or "新对话", updated_at=updated_at,
+        return SessionSummary(session_id=UUID(key), workspace_id=bound_workspace(record), title=record.title or "新对话", updated_at=updated_at,
                               title_pending=waiting or key in self._titles)
 
     async def list(self, owner: str) -> SessionList:
@@ -249,6 +259,8 @@ class Sessions:
                         raise SessionDeleted(key)
                     if not body.create_session:
                         return None
+                files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
+                                               "workspace_id" in body.model_fields_set)
                 detail = await self._detail(record) if record else None
                 existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
                 if existing and body.attempt == existing.attempt:
@@ -265,22 +277,24 @@ class Sessions:
                     choice, model = selection
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
                                 attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC))
-                    return await self._queue_turn(owner, key, record, detail, turn, agent, model)
+                    return await self._queue_turn(ChatRun(agent, owner, key, model, files), record, detail, turn)
             # Model discovery can wait on the upstream. Allow a delete or retry to win during that wait.
             selection = await resolve_model()
 
-    async def _queue_turn(self, owner: str, key: str, record: ConversationRecord | None, detail: SessionDetail | None,
-                          turn: Turn, agent: Agent[None, str], model: OpenAIChatModel | None) -> SessionDetail:
+    async def _queue_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
+                          turn: Turn) -> SessionDetail:
+        key = run.session_id
         metadata = dict(record.metadata or {}) if record else {}
         metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")
         metadata["moegal_sent_at"] = datetime.now(UTC).isoformat()
         if record is None:
-            record = ConversationRecord(conversation_id=key, scope=owner, head_id=None, title=first_title(turn.user), metadata=metadata)
+            if run.files:
+                metadata["workspace_id"] = str(run.files.workspace_id)
+            record = ConversationRecord(conversation_id=key, scope=run.owner, head_id=None, title=first_title(turn.user), metadata=metadata)
             await self.store.write_record(record, expected_revision=None)
         else:
             record = await self.store.update(key, metadata=metadata)
         self._live[key, turn.id] = turn
-        run = ChatRun(agent, owner, key, model)
         self.start_reply(key, self._generate(run, turn, record.title))
         self.notify(key)
         turns = [t for t in detail.turns if t.id != turn.id] if detail else []

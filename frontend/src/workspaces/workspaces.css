@@ -1,0 +1,19 @@
+.project-picker { margin: .6rem 0 .15rem; padding: .25rem; color: var(--sidebar-foreground); font-size: .85rem; }
+.project-select, .project-picker form, .file-path, .project-files header { display: flex; align-items: center; gap: .45rem; }
+.project-select select, .project-picker input { min-width: 0; flex: 1; padding: .45rem; background: #fffefd; border: 1px solid #ded8db; border-radius: .45rem; }
+.project-picker form { margin-top: .45rem; }
+.project-picker form button, .project-picker p { color: var(--plum); }
+.project-picker button:disabled { opacity: .55; }
+.file-trigger { margin-left: auto; }
+.project-files { position: fixed; z-index: 50; inset: 0 0 0 auto; width: min(30rem, 100vw); display: flex; flex-direction: column; background: var(--paper); border-left: 1px solid #dfd9dd; box-shadow: -8px 0 36px #3024391c; }
+.project-files header { padding: 1rem 1.2rem; justify-content: space-between; border-bottom: 1px solid #e6e0e3; }
+.project-files header div, .file-path span { min-width: 0; overflow-wrap: anywhere; }
+.project-files h2 { font-size: 1.12rem; font-weight: 600; }
+.project-files header span, .file-body > p { color: #746c76; font-size: .86rem; }
+.file-path { margin: .65rem 1rem; font-size: .86rem; }
+.file-path span { flex: 1; }
+.file-body { flex: 1; overflow: auto; padding: 0 1rem 1rem; }
+.file-body li button { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .65rem; border-radius: .45rem; overflow-wrap: anywhere; text-align: left; }
+.file-body li button:hover { background: #ede8ef; }
+.file-body svg { flex-shrink: 0; color: var(--plum); }
+.file-body pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: .88rem; line-height: 1.6; }
