@@ -13,7 +13,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ThinkingPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from moegal_factory.agent import create_agent
+from moegal_factory.harness.agent import create_agent
 from moegal_factory.app import app
 
 

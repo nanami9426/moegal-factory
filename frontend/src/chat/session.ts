@@ -1,0 +1,61 @@
+import { isModelOption, type ModelOption } from "@/models/use-model-catalog"
+
+export interface Turn {
+  id: string
+  user: string
+  assistant: string
+  thinking?: string
+  model: ModelOption
+  status?: "streaming" | "completed" | "failed"
+  attempt?: number
+  error?: string | null
+  thinking_started_at?: string | null
+}
+
+export interface SessionSummary {
+  session_id: string
+  workspace_id?: string | null
+  title: string
+  updated_at: string
+  title_pending: boolean
+}
+
+export interface SessionDetail extends SessionSummary {
+  turns: Turn[]
+}
+
+export function isSummary(value: unknown): value is SessionSummary {
+  return !!value && typeof value === "object"
+    && "session_id" in value && typeof value.session_id === "string"
+    && (!("workspace_id" in value) || value.workspace_id == null || typeof value.workspace_id === "string")
+    && "title" in value && typeof value.title === "string"
+    && "updated_at" in value && typeof value.updated_at === "string"
+    && Number.isFinite(Date.parse(value.updated_at))
+    && "title_pending" in value && typeof value.title_pending === "boolean"
+}
+
+export function isTurn(value: unknown): value is Turn {
+  return !!value && typeof value === "object"
+    && "id" in value && typeof value.id === "string"
+    && "user" in value && typeof value.user === "string"
+    && "assistant" in value && typeof value.assistant === "string"
+    && (!("thinking" in value) || typeof value.thinking === "string")
+    && "model" in value && isModelOption(value.model)
+    && (!("status" in value) || ["streaming", "completed", "failed"].includes(String(value.status)))
+    && (!("attempt" in value) || (Number.isInteger(value.attempt) && Number(value.attempt) >= 1))
+    && (!("thinking_started_at" in value) || value.thinking_started_at === null
+      || (typeof value.thinking_started_at === "string" && Number.isFinite(Date.parse(value.thinking_started_at))))
+}
+
+export function isDetail(value: unknown, id: string): value is SessionDetail {
+  return isSummary(value) && value.session_id === id
+    && "turns" in value && Array.isArray(value.turns) && value.turns.every(isTurn)
+}
+
+export function byActivity(rows: SessionSummary[]) {
+  return rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+}
+
+export function sessionPath(id: string) {
+  return "/sessions/" + encodeURIComponent(id)
+}

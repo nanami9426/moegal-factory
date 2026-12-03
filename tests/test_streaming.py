@@ -16,7 +16,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
 
-from moegal_factory.api.model_selection import select_model
+from moegal_factory.models.selection import select_model
 from moegal_factory.app import app
 
 
@@ -231,7 +231,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return await select_model(*args)
 
-        with patch("moegal_factory.api.sessions.select_model", slow_lookup):
+        with patch("moegal_factory.chat.routes.select_model", slow_lookup):
             pending = asyncio.create_task(self.client.put(self.submit, json=self.body))
             try:
                 await asyncio.wait_for(lookup.wait(), 3)

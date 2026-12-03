@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Request
 
 from ..auth.routes import CurrentUser
-from ..models import ModelList
-from .model_selection import available_models, chat_catalog
+from .catalog import ModelList
+from .selection import available_models, chat_catalog
 
 router = APIRouter()
 

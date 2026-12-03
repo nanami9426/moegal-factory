@@ -3,22 +3,39 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 
 from ..auth.http import authenticated_stream
 from ..auth.routes import CurrentUser
-from ..sessions import SessionDetail, SessionList, Sessions, TurnInput
-from .model_selection import chat_catalog, select_model
+from ..models.selection import chat_catalog, select_model, unavailable_model
+from .schemas import ChatRequest, ChatResponse, SessionDetail, SessionList, TurnInput
+from .service import Sessions
 
-router = APIRouter(prefix="/sessions")
+router = APIRouter()
 
 
-@router.get("", summary="按最近活动列出聊天历史")
+@router.post("/chat", summary="发送消息或继续对话")
+async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatResponse:
+    sessions: Sessions = request.app.state.sessions
+    try:
+        result = await sessions.reply(user.id, body, request.app.state.agent,
+                                      lambda: select_model(chat_catalog(request), body.model))
+    except AgentRunError as error:
+        if body.model is not None and isinstance(error, ModelNotFoundError):
+            raise unavailable_model() from None
+        raise HTTPException(status_code=502, detail="DeepSeek 调用失败，请稍后重试。") from None
+    if result is None:
+        raise HTTPException(status_code=404, detail="会话不存在，请重新开始对话。")
+    return result
+
+
+@router.get("/sessions", summary="按最近活动列出聊天历史")
 async def list_sessions(request: Request, user: CurrentUser) -> SessionList:
     sessions: Sessions = request.app.state.sessions
     return await sessions.list(user.id)
 
 
-@router.get("/{session_id}", summary="读取会话中可展示的问答")
+@router.get("/sessions/{session_id}", summary="读取会话中可展示的问答")
 async def session_detail(session_id: UUID, request: Request, user: CurrentUser) -> SessionDetail:
     sessions: Sessions = request.app.state.sessions
     detail = await sessions.detail(session_id, user.id)
@@ -29,7 +46,7 @@ async def session_detail(session_id: UUID, request: Request, user: CurrentUser) 
     return detail
 
 
-@router.put("/{session_id}/turns/{turn_id}", status_code=202, summary="保存提问并开始生成回复")
+@router.put("/sessions/{session_id}/turns/{turn_id}", status_code=202, summary="保存提问并开始生成回复")
 async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request: Request, user: CurrentUser) -> SessionDetail:
     sessions: Sessions = request.app.state.sessions
     detail = await sessions.submit(user.id, str(session_id), str(turn_id), body, request.app.state.agent,
@@ -39,13 +56,13 @@ async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request:
     return detail
 
 
-@router.delete("/{session_id}", status_code=204, summary="删除对话并停止生成")
+@router.delete("/sessions/{session_id}", status_code=204, summary="删除对话并停止生成")
 async def delete_session(session_id: UUID, request: Request, user: CurrentUser) -> Response:
     await request.app.state.sessions.delete(session_id, user.id)
     return Response(status_code=204)
 
 
-@router.get("/{session_id}/events", summary="订阅会话快照和回复增量", response_class=StreamingResponse)
+@router.get("/sessions/{session_id}/events", summary="订阅会话快照和回复增量", response_class=StreamingResponse)
 async def session_events(session_id: UUID, request: Request, user: CurrentUser) -> StreamingResponse:
     sessions: Sessions = request.app.state.sessions
     if await sessions.store.owned_record(str(session_id), user.id) is None:

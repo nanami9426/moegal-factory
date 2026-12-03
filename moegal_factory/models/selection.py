@@ -2,7 +2,7 @@ from fastapi import HTTPException, Request
 from openai import OpenAIError
 from pydantic_ai.models.openai import OpenAIChatModel
 
-from ..models import ModelCatalog, ModelList, ModelOption
+from .catalog import ModelCatalog, ModelList, ModelOption
 
 
 async def available_models(catalog: ModelCatalog, *, refresh: bool) -> ModelList:

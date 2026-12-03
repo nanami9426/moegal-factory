@@ -14,7 +14,7 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
-from moegal_factory.agent import DEFAULT_MODEL
+from moegal_factory.models.catalog import DEFAULT_MODEL
 from moegal_factory.app import app
 
 

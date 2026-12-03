@@ -1,90 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { isModelOption, useModelCatalog, type ModelOption } from "./use-model-catalog"
-import { byActivity, isDetail, useSessions, type SessionDetail, type Turn } from "./use-sessions"
-
-import { useAccount } from "./auth/session"
-import type { useProjects } from "./workspaces/projects"
-
-interface Submission {
-  id: string
-  user: string
-  model: ModelOption
-  create: boolean
-  attempt: number
-  workspaceId?: string | null
-  sentAt: string
-}
-
-interface TabState {
-  sessionId: string | null
-  workspaceId?: string | null
-  drafts: Record<string, string>
-  outbox: Record<string, Submission>
-  modelId?: string | null
-}
+import { useAccount } from "@/auth/session"
+import { useModelCatalog } from "@/models/use-model-catalog"
+import type { useProjects } from "@/workspaces/use-projects"
+import { byActivity, isDetail, sessionPath, type SessionDetail, type Turn } from "./session"
+import { includesSubmission, submitTurn, type Submission } from "./submissions"
+import { homeDraftKey, useTabState } from "./tab-state"
+import { useSessionStream } from "./use-session-stream"
+import { useSessions } from "./use-sessions"
 
 type DetailStatus = "ready" | "loading" | "error" | "missing"
-const homeDraftKey = "home"
-
-function isSubmission(value: unknown): value is Submission {
-  return !!value && typeof value === "object"
-    && "id" in value && typeof value.id === "string" && "user" in value && typeof value.user === "string"
-    && "model" in value && isModelOption(value.model) && "create" in value && typeof value.create === "boolean"
-    && (!("workspaceId" in value) || value.workspaceId == null || typeof value.workspaceId === "string")
-    && "attempt" in value && Number.isInteger(value.attempt) && "sentAt" in value && typeof value.sentAt === "string"
-}
-
-function restoreTab(storageKey: string): TabState {
-  try {
-    const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]
-    const raw = navigation?.type === "navigate" ? null : sessionStorage.getItem(storageKey)
-    if (raw) {
-      const data = JSON.parse(raw)
-      if (data && (data.sessionId === null || typeof data.sessionId === "string")
-        && (data.workspaceId == null || typeof data.workspaceId === "string")
-        && data.drafts && typeof data.drafts === "object" && !Array.isArray(data.drafts)
-        && Object.values(data.drafts).every(value => typeof value === "string")
-        && (data.modelId == null || typeof data.modelId === "string")
-        && (data.outbox === undefined || (data.outbox && typeof data.outbox === "object"
-          && !Array.isArray(data.outbox) && Object.values(data.outbox).every(isSubmission)))) {
-        // Older tabs kept a separate welcome-page draft for each project and one for ordinary chats.
-        if (!(homeDraftKey in data.drafts)) {
-          const legacyKey = !data.sessionId && data.workspaceId ? "project:" + data.workspaceId : ""
-          data.drafts[homeDraftKey] = data.drafts[legacyKey] ?? ""
-          delete data.drafts[legacyKey]
-        }
-        return { ...data, outbox: data.outbox ?? {} }
-      }
-    }
-  } catch { /* Storage can be unavailable in a private tab. */ }
-  return { sessionId: null, drafts: { [homeDraftKey]: "" }, outbox: {} }
-}
 
 function firstTitle(user: string) {
   const chars = Array.from(user.trim().replace(/\s+/gu, " "))
   return chars.slice(0, 24).join("") + (chars.length > 24 ? "…" : "")
 }
 
-function sessionPath(id: string) {
-  return "/sessions/" + encodeURIComponent(id)
-}
-
-function includesSubmission(detail: SessionDetail, pending: Submission) {
-  if (pending.create && (detail.workspace_id ?? null) !== (pending.workspaceId ?? null)) return false
-  return detail.turns.some(turn => turn.id === pending.id && ((turn.attempt ?? 1) > pending.attempt
-    || ((turn.attempt ?? 1) === pending.attempt && turn.user === pending.user && turn.model.id === pending.model.id)))
-}
-
 export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" | "loaded" | "removed">) {
   const { user, request: accountFetch } = useAccount()
-  const storageKey = "moegal.chat.v3." + user.id
-  const [tab, setTab] = useState(() => restoreTab(storageKey))
-  const current = useRef(tab)
+  const { tab, current, save, storageUnavailable } = useTabState(user.id)
   const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [detailStatus, setDetailStatus] = useState<DetailStatus>(tab.sessionId ? "loading" : "ready")
-  const [connection, setConnection] = useState(0)
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [storageUnavailable, setStorageUnavailable] = useState(false)
   const detailRequest = useRef<AbortController | null>(null)
   const sends = useRef(new Map<string, AbortController>())
   const deletions = useRef<BroadcastChannel | null>(null)
@@ -96,18 +32,6 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
   const { upsert, remove, wasRemoved, refresh: refreshHistory } = history
   const models = useModelCatalog()
   const refreshModels = models.refresh
-
-  // The selection and unacknowledged PUT must survive a reload in the very same event loop turn.
-  const save = useCallback((next: TabState) => {
-    current.current = next
-    try {
-      sessionStorage.setItem(storageKey, JSON.stringify(next))
-      setStorageUnavailable(false)
-    } catch {
-      setStorageUnavailable(true)
-    }
-    setTab(next)
-  }, [storageKey])
 
   const forgetSession = useCallback((id: string) => {
     if (wasRemoved(id)) return
@@ -233,25 +157,19 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     sends.current.set(id, controller)
     setErrors(previous => ({ ...previous, [id]: "" }))
     try {
-      const response = await accountFetch(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
-        method: "PUT", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ message: submission.user, model: submission.model.id,
-          create_session: submission.create, workspace_id: submission.create ? submission.workspaceId ?? undefined : undefined,
-          attempt: submission.attempt }),
-      })
-      const data = await response.json().catch(() => null)
+      const receipt = await submitTurn(accountFetch, id, submission, controller.signal)
       if (controller.signal.aborted) return
       const state = current.current
-      if (response.ok && isDetail(data, id) && includesSubmission(data, submission)) {
+      if (receipt.kind === "confirmed") {
         if (state.sessionId === id) detailRequest.current?.abort()
-        applyDetail(data)
-      } else if (response.status === 410) {
+        applyDetail(receipt.detail)
+      } else if (receipt.kind === "deleted") {
         forgetSession(id)
-      } else if ([404, 409, 422].includes(response.status)) {
+      } else {
+        const { status, modelUnavailable: unavailable } = receipt
         const outbox = { ...state.outbox }
         delete outbox[id]
-        const unavailable = response.status === 422 && data?.detail?.code === "model_unavailable"
-        const rejectedNew = submission.create && response.status !== 409
+        const rejectedNew = submission.create && status !== 409
         const rollback = rejectedNew && state.sessionId === id && !state.drafts[homeDraftKey]
         if (rejectedNew && !rollback) outbox[id] = submission
         const target = rollback ? homeDraftKey : id
@@ -263,21 +181,19 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
             setDetail(null)
             setDetailStatus("ready")
           }
-          else if (response.status === 404) setDetailStatus("missing")
-          else if (response.status === 409) void loadDetail(id)
+          else if (status === 404) setDetailStatus("missing")
+          else if (status === 409) void loadDetail(id)
         }
         if (unavailable) void refreshModels()
         if (rejectedNew && !rollback) {
           setErrors(previous => ({ ...previous, [id]: "提问尚未送达，请检查后重试。" }))
-        } else if (rollback && response.status === 404 && submission.workspaceId) {
+        } else if (rollback && status === 404 && submission.workspaceId) {
           setErrors(previous => ({ ...previous, [target]: "项目不可用，请重新选择项目。" }))
-        } else if (!unavailable && response.status !== 404) {
-          const notice = response.status === 409 ? "会话已更新，请核对消息后重试。" : "提问尚未送达，请检查后重试。"
+        } else if (!unavailable && status !== 404) {
+          const notice = status === 409 ? "会话已更新，请核对消息后重试。" : "提问尚未送达，请检查后重试。"
           setErrors(previous => ({ ...previous, [target]: notice }))
         }
         void refreshHistory()
-      } else {
-        throw new Error("Unconfirmed submission")
       }
     } catch {
       if (!controller.signal.aborted) {
@@ -306,42 +222,20 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     return () => detailRequest.current?.abort()
   }, [id, loadDetail])
 
-  useEffect(() => {
-    if (!id || !needsStream) return
-    const source = new EventSource(sessionPath(id) + "/events")
-    let reconnect: number | undefined
-    source.onmessage = message => {
-      if (current.current.sessionId !== id) return
-      const event = JSON.parse(message.data)
-      if (event.type === "deleted" && event.session_id === id) {
-        source.close()
-        forgetSession(id)
-      } else if (event.type === "snapshot" && isDetail(event.session, id)) {
-        detailRequest.current?.abort()
-        applyDetail(event.session)
-      } else if ((event.type === "delta" || event.type === "thinking_delta") && typeof event.text === "string") {
-        const field = event.type === "thinking_delta" ? "thinking" : "assistant"
-        setDetail(previous => previous?.session_id === id ? { ...previous, turns: previous.turns.map(turn =>
-          turn.id === event.turn_id && turn.status === "streaming" ? { ...turn, [field]: (turn[field] ?? "") + event.text } : turn,
-        ) } : previous)
-      }
-    }
-    source.onerror = () => {
-      if (current.current.sessionId !== id) return
-      void loadDetail(id)
-      // EventSource retries a broken connection itself, but stops after an unsuccessful HTTP handshake.
-      if (source.readyState === EventSource.CLOSED) {
-        reconnect = window.setTimeout(() => {
-          setConnection(value => value + 1)
-        }, 1500)
-      }
-    }
-    return () => {
-      window.clearTimeout(reconnect)
-      source.onmessage = source.onerror = null
-      source.close()
-    }
-  }, [id, needsStream, connection, applyDetail, forgetSession, loadDetail])
+  useSessionStream(needsStream ? id : null, {
+    isSelected: sessionId => current.current.sessionId === sessionId,
+    onSnapshot: data => {
+      detailRequest.current?.abort()
+      applyDetail(data)
+    },
+    onDelta: (sessionId, turnId, field, text) => {
+      setDetail(previous => previous?.session_id === sessionId ? { ...previous, turns: previous.turns.map(turn =>
+        turn.id === turnId && turn.status === "streaming" ? { ...turn, [field]: (turn[field] ?? "") + text } : turn,
+      ) } : previous)
+    },
+    onDeleted: forgetSession,
+    onDisconnect: loadDetail,
+  })
 
   const defaultId = models.catalog?.default_model
   const modelId = tab.modelId === undefined ? defaultId : tab.modelId

@@ -1,13 +1,14 @@
 import { useRef } from "react"
 import { MessageCircle, Plus, RotateCcw } from "lucide-react"
 
-import { ChatComposer } from "@/components/chat-composer"
-import { ChatShell } from "@/components/chat-shell"
-import { ChatThread } from "@/components/chat-thread"
-import { ModelSelector } from "@/components/model-selector"
+import { ChatComposer } from "@/chat/chat-composer"
+import { ChatShell } from "@/chat/chat-shell"
+import { ChatThread } from "@/chat/chat-thread"
+import { ModelSelector } from "@/models/model-selector"
 import { Monogram } from "@/components/monogram"
-import { useChat } from "@/use-chat"
-import { ProjectPicker, useProjects } from "@/workspaces/projects"
+import { useChat } from "@/chat/use-chat"
+import { ProjectPicker } from "@/workspaces/projects"
+import { useProjects } from "@/workspaces/use-projects"
 
 export function ChatPage() {
   const projects = useProjects()

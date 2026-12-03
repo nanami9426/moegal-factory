@@ -1,14 +1,16 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import { ChevronRight, Folder, FolderOpen, LogOut, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
-import type { SessionSummary, useSessions } from "@/use-sessions"
+import type { SessionSummary } from "./session"
+import type { useSessions } from "./use-sessions"
 import { useAccount } from "@/auth/session"
-import { CreateProjectDialog, type useProjects } from "@/workspaces/projects"
+import { CreateProjectDialog } from "@/workspaces/projects"
+import type { useProjects } from "@/workspaces/use-projects"
 import { ProjectActions } from "@/workspaces/project-actions"
 import { FilePanel } from "@/workspaces/file-panel"
 import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
-import { Monogram } from "./monogram"
+import { Monogram } from "@/components/monogram"
 
 type History = ReturnType<typeof useSessions>
 

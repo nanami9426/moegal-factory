@@ -4,7 +4,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
-DEFAULT_MODEL = "deepseek-flash"
+from ..models.catalog import DEFAULT_MODEL
 
 
 class MissingProviderKey(RuntimeError):

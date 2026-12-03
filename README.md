@@ -20,6 +20,38 @@ npm run dev
 
 前端开发服务器使用 5173 端口，将聊天、模型和历史请求转发到默认监听 5000 端口的后端。打开[本地聊天界面](http://127.0.0.1:5173/)或[后端接口文档](http://127.0.0.1:5000/docs)。
 
+## 开发导航
+
+后端从 [app.py](moegal_factory/app.py) 组装服务和路由，前端从 [main.tsx](frontend/src/main.tsx) 挂载登录和聊天页面。按要改的功能进入对应目录。
+
+| 要改的功能 | Python 后端 | React 前端 |
+| --- | --- | --- |
+| 发送、重试、删除、历史与流式回复 | [chat](moegal_factory/chat/) | [chat](frontend/src/chat/) |
+| Agent 提示词与每轮工具装配 | [harness](moegal_factory/harness/) | — |
+| 默认模型、模型列表与选择 | [models](moegal_factory/models/) | [models](frontend/src/models/) |
+| 项目、文件与归属校验 | [workspaces](moegal_factory/workspaces/) | [workspaces](frontend/src/workspaces/) |
+| 注册、登录与身份校验 | [auth](moegal_factory/auth/) | [auth](frontend/src/auth/) |
+
+### 从点击发送到显示回复
+
+1. `ChatComposer` 把提交交给 `useChat.send`。它先把提问和轮次 ID 写入当前标签页的待发送记录，再发起 `PUT /sessions/{id}/turns/{turn_id}`。排查刷新后的重送，从这里看。[聊天协调](frontend/src/chat/use-chat.ts) · [标签页保存与恢复](frontend/src/chat/tab-state.ts) · [提交与回执匹配](frontend/src/chat/submissions.ts)
+2. 后端路由把请求交给 `Sessions.submit`。服务保存提问、检查重复提交，并按会话排队调用 `ChatRun.stream`。取消任务和删除会话也由同一个 `Sessions` 实例协调。同步 `POST /chat` 从同一路由文件进入 `Sessions.reply`。[聊天路由](moegal_factory/chat/routes.py) · [会话服务](moegal_factory/chat/service.py) · [Agent 运行入口](moegal_factory/harness/run.py)
+3. WebUI 订阅 `GET /sessions/{id}/events`。连接或重连先恢复快照，随后按轮次追加思考和正文增量，交给 `ChatThread` 展示。历史记录与正在生成的内容在后端合并成快照。[历史组装](moegal_factory/chat/history.py) · [SSE 输出](moegal_factory/chat/events.py) · [浏览器订阅](frontend/src/chat/use-session-stream.ts) · [消息展示](frontend/src/chat/chat-thread.tsx)
+
+### 从 Agent 写文件到面板预览
+
+1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。成功后，`ChatRun.toolsets` 才为本轮装配项目文件工具。[会话绑定](moegal_factory/chat/workspace.py) · [项目归属](moegal_factory/workspaces/store.py) · [工具装配](moegal_factory/harness/run.py)
+2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件工具](moegal_factory/workspaces/tools.py) · [文件网关](moegal_factory/workspaces/files.py)
+3. 文件面板通过项目的 `/files` 和 `/file` 接口列目录、读正文，服务端重新检查项目归属后访问同一网关。[文件面板](frontend/src/workspaces/file-panel.tsx) · [项目路由](moegal_factory/workspaces/routes.py)
+
+后端回归用例在 [tests](tests/)，浏览器用例在 [frontend/tests](frontend/tests/)，按 chat、models、workspaces 和 streaming 查找。在仓库根目录运行以下检查。
+
+```powershell
+uv run --locked python -m unittest discover -s tests
+npm --prefix frontend run build
+npm --prefix frontend run test:e2e
+```
+
 ## 注册和登录
 
 首次打开 WebUI 时选择「创建账号」，输入用户名和至少 8 个字符的密码。注册后直接进入聊天，侧栏底部可以退出。每个账号只能访问自己的会话，登录默认七天有效。

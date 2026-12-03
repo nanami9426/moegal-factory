@@ -2,8 +2,8 @@ import { useRef, useState } from "react"
 import { AlertDialog } from "@base-ui/react/alert-dialog"
 import { Ellipsis, Trash2 } from "lucide-react"
 
-import type { SessionSummary } from "@/use-sessions"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu"
+import type { SessionSummary } from "./session"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" })
 const shortTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })

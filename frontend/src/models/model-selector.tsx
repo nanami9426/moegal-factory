@@ -1,10 +1,10 @@
 import { ChevronDown } from "lucide-react"
-import type { ModelOption } from "@/use-model-catalog"
+import type { ModelOption } from "@/models/use-model-catalog"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
-} from "./ui/dropdown-menu"
-import { InputGroupButton } from "./ui/input-group"
+} from "@/components/ui/dropdown-menu"
+import { InputGroupButton } from "@/components/ui/input-group"
 
 interface ModelSelectorProps {
   options: ModelOption[]

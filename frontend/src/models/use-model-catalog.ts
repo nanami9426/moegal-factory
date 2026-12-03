@@ -1,4 +1,4 @@
-import { useAccount } from "./auth/session"
+import { useAccount } from "@/auth/session"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 export interface ModelOption {

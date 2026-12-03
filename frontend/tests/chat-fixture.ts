@@ -1,0 +1,69 @@
+import { expect, test as base, type Page, type Route } from "@playwright/test"
+import type { SessionSummary, Turn } from "../src/chat/session"
+
+export const sessionId = "362b3f62-52cd-4716-a76d-b1c8185f17ea"
+export const flash = { id: "deepseek-flash", name: "DeepSeek Flash" }
+export const pro = { id: "deepseek-v4-pro", name: "DeepSeek Pro" }
+const catalog = { default_model: flash.id, models: [flash, pro] }
+export const turnRoute = "**/sessions/*/turns/*"
+
+export function sessionFrom(route: Route) {
+  return new URL(route.request().url()).pathname.split("/")[2]
+}
+
+class History {
+  sessions = new Map<string, SessionSummary & { turns: Turn[] }>()
+  save(user: string, assistant: string, model = flash, id: string = this.sessions.size ? crypto.randomUUID() : sessionId,
+       turnId: string = crypto.randomUUID()) {
+    const session = this.sessions.get(id) ?? {
+      session_id: id, title: user, title_pending: false, updated_at: "", turns: [],
+    }
+    if (!session.turns.some(turn => turn.id === turnId)) session.turns.push({ id: turnId, user, assistant, model })
+    session.updated_at = new Date().toISOString()
+    this.sessions.set(id, session)
+    return session
+  }
+  reply(route: Route, answer: string) {
+    const body = route.request().postDataJSON()
+    const tid = new URL(route.request().url()).pathname.split("/").pop()!
+    const session = this.save(body.message, answer, body.model === pro.id ? pro : flash, sessionFrom(route), tid)
+    if (body.create_session) Object.assign(session, { workspace_id: body.workspace_id ?? null })
+    return route.fulfill({ status: 202, json: session })
+  }
+}
+
+export const test = base.extend<{ history: History }>({
+  history: [async ({ context }, use) => {
+    await context.route("**/auth/me", route => route.fulfill({ json: { id: "tester", username: "Tester" } }))
+    await context.route("**/workspaces", route => route.fulfill({ json: [] }))
+    const history = new History()
+    await context.route(turnRoute, route => route.abort())
+    await context.route("**/models", route => route.fulfill({ json: catalog }))
+    await context.route("**/sessions", route => {
+      const sessions = [...history.sessions.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      return route.fulfill({ json: { sessions: sessions.map(({ turns, ...summary }) => summary) } })
+    })
+    await context.route("**/sessions/*", route => {
+      const id = sessionFrom(route)
+      if (route.request().method() === "DELETE") {
+        history.sessions.delete(id)
+        return route.fulfill({ status: 204 })
+      }
+      const session = history.sessions.get(id)
+      return session ? route.fulfill({ json: session })
+        : route.fulfill({ status: 404, json: { detail: "会话不存在" } })
+    })
+    await context.route("**/sessions/*/events", route => {
+      const session = history.sessions.get(sessionFrom(route))
+      return route.fulfill({ contentType: "text/event-stream",
+        body: "data: " + JSON.stringify({ type: "snapshot", session }) + "\n\n" })
+    })
+    await use(history)
+  }, { auto: true }],
+})
+
+export async function chooseModel(page: Page, name: string) {
+  await page.getByRole("button", { name: /^选择模型/ }).click()
+  await page.getByRole("menuitemradio", { name, exact: true }).click()
+  await expect(page.getByRole("button", { name: `选择模型，当前为 ${name}` })).toBeVisible()
+}

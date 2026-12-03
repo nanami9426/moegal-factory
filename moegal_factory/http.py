@@ -5,8 +5,8 @@ from fastapi.responses import JSONResponse
 from pydantic_ai.conversation_store import ConversationConflict
 from starlette.middleware.base import RequestResponseEndpoint
 
-from ..sessions import SessionDeleted, UnknownSession
-from ..workspaces.files import WorkspaceError
+from .chat.store import SessionDeleted, UnknownSession
+from .workspaces.files import WorkspaceError
 
 
 def install_http_handlers(app: FastAPI) -> None:

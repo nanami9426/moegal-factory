@@ -14,7 +14,7 @@ import uvicorn
 from openai import AsyncOpenAI
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
-from moegal_factory.agent import DEFAULT_MODEL
+from moegal_factory.models.catalog import DEFAULT_MODEL
 from moegal_factory.app import app
 
 gates = {name: asyncio.Event() for name in ("thinking", "thinking_more", "first", "code", "more", "reading", "resume", "last", "title")}

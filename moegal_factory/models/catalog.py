@@ -4,7 +4,7 @@ from time import monotonic
 from pydantic import BaseModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
-from .agent import DEFAULT_MODEL
+DEFAULT_MODEL = "deepseek-flash"
 
 
 class ModelOption(BaseModel):

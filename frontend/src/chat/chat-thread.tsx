@@ -1,15 +1,15 @@
 import { lazy, Suspense, useEffect, useId, useState } from "react"
 import { ChevronRight } from "lucide-react"
 
-import type { Turn } from "@/use-sessions"
+import type { Turn } from "./session"
 import { CopyButton } from "./copy-button"
-import { Monogram } from "./monogram"
-import { Bubble, BubbleContent } from "./ui/bubble"
-import { Message, MessageContent } from "./ui/message"
+import { Monogram } from "@/components/monogram"
+import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Message, MessageContent } from "@/components/ui/message"
 import {
   MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerProvider, MessageScrollerViewport,
-} from "./ui/message-scroller"
+} from "@/components/ui/message-scroller"
 
 const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 
