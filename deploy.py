@@ -1,5 +1,6 @@
 """Manage a Moegal checkout with Python 3.11+ (standard library only)."""
 import argparse
+import csv
 import hashlib
 import http.client
 import os
@@ -39,6 +40,13 @@ def executable(name):
 
 def initialize(role):
     path = config_file(role)
+    private_paths = [path]
+    if role == "harness":
+        ssh_dir = LOCAL / "ssh"
+        ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_paths.append(ssh_dir)
+        if (ssh_dir / "id_ed25519").exists():
+            private_paths.append(ssh_dir / "id_ed25519")
     template = path.with_suffix(".example.toml").read_text(encoding="utf-8")
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -46,6 +54,13 @@ def initialize(role):
             stream.write(template.replace("GENERATE_ON_INIT", secrets.token_urlsafe(32)))
     except FileExistsError:
         pass
+    if os.name == "nt":
+        result = run("whoami", "/user", "/fo", "csv", "/nh", capture_output=True)
+        sid = next(csv.reader([result.stdout.decode(errors="replace").strip()]))[-1]
+        for private in private_paths:
+            inherit = "(OI)(CI)" if private.is_dir() else ""
+            run("icacls", private, "/inheritance:r", "/grant:r", f"*{sid}:{inherit}F",
+                f"*S-1-5-18:{inherit}F", stdout=subprocess.DEVNULL)
     print(f"配置文件 {path}")
     for name in (["uv", "node", "npm", "ssh"] if role == "harness" else ["uv"]):
         found = shutil.which(name) or "未找到"
