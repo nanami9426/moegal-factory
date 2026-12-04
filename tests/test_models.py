@@ -1,9 +1,6 @@
 import asyncio
 import json
-import os
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -15,13 +12,13 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
 from moegal_factory.models.catalog import DEFAULT_MODEL
+from tests.services import test_services
 from moegal_factory.app import app
 
 
 class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        db = Path(self.enterContext(TemporaryDirectory())) / "history.sqlite3"
-        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(db)}))
+        await self.enterAsyncContext(test_services())
         title_agent = Agent(FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("角色")])))
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=title_agent))
         self.options = {"deepseek-v4-pro": "DeepSeek Pro", DEFAULT_MODEL: "DeepSeek Flash"}

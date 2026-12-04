@@ -1,7 +1,11 @@
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
+from uuid import UUID
 
+import asyncpg
+import httpx
 from fastapi import FastAPI
 
 from .auth.http import install_auth
@@ -10,7 +14,8 @@ from .auth.store import AuthStore
 from .chat.routes import router as chat_router
 from .chat.service import Sessions
 from .chat.store import ChatStore
-from .database import database_path, migrate_chat_ownership
+from .config import Settings
+from .database import initialize
 from .harness.agent import MissingProviderKey, create_agent, create_provider, create_title_agent
 from .http import install_http_handlers
 from .models.catalog import ModelCatalog
@@ -19,13 +24,39 @@ from .workspaces.routes import router as workspace_router
 from .workspaces.store import Workspaces
 
 
+def filesystem_client(settings):
+    return httpx.AsyncClient(base_url=settings.url, trust_env=False, timeout=5,
+                             headers={"Authorization": "Bearer " + settings.token.get_secret_value()})
+
+
+async def reconcile(sessions):
+    projects = sessions.workspaces
+    while True:
+        try:
+            rows = await projects.pool.fetch("SELECT id,owner_id,state FROM workspaces WHERE state <> 'active'")
+            for row in rows:
+                try:
+                    if row["state"] == "creating":
+                        await projects.finish_creation(row["owner_id"], UUID(row["id"]))
+                    else:
+                        await sessions.delete_workspace(UUID(row["id"]), row["owner_id"])
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("Pending project operation (%s)", type(exc).__name__)
+        except (asyncpg.PostgresError, OSError, TimeoutError) as exc:
+            logging.getLogger(__name__).warning("Project recovery unavailable (%s)", type(exc).__name__)
+        await asyncio.sleep(30)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    path = database_path()
-    await asyncio.to_thread(migrate_chat_ownership, path)
-    app.state.auth = await asyncio.to_thread(AuthStore, path)
-    app.state.workspaces = await asyncio.to_thread(Workspaces, path)
+    settings = Settings.load()
     async with AsyncExitStack() as stack:
+        pool = await stack.enter_async_context(asyncpg.create_pool(
+            settings.database.dsn.get_secret_value(), min_size=1, max_size=5, timeout=5, command_timeout=10))
+        await initialize(pool)
+        client = await stack.enter_async_context(filesystem_client(settings.filesystem))
+        app.state.auth = AuthStore(pool)
+        app.state.workspaces = Workspaces(pool, client)
         try:
             provider = create_provider()
         except MissingProviderKey:
@@ -34,13 +65,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.agent = await stack.enter_async_context(create_agent(provider))
             title_agent = await stack.enter_async_context(create_title_agent(provider))
             app.state.catalog = ModelCatalog(provider)
-        store = ChatStore(database=path)
-        await asyncio.to_thread(store.install_workspace_guard)
+        store = ChatStore(pool)
+        await store.install_guard()
         sessions = Sessions(store, title_agent, app.state.workspaces)
         app.state.sessions = sessions
+        recovery = asyncio.create_task(reconcile(sessions))
         try:
             yield
         finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
             await sessions.close()
 
 

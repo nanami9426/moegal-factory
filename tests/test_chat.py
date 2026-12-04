@@ -1,9 +1,7 @@
 import asyncio
 import os
-import sqlite3
+import asyncpg
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -14,6 +12,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, Thinking
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from moegal_factory.harness.agent import create_agent
+from tests.services import test_services
 from moegal_factory.app import app
 
 
@@ -26,8 +25,7 @@ class AgentConfigTests(unittest.TestCase):
 
 class RestartTests(unittest.IsolatedAsyncioTestCase):
     async def test_reopen_database_with_a_fresh_lifespan(self):
-        db = Path(self.enterContext(TemporaryDirectory())) / "nested" / "history.sqlite3"
-        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(db)}))
+        await self.enterAsyncContext(test_services())
         self.enterContext(patch("moegal_factory.app.create_provider"))
 
         def respond(messages, _info):
@@ -45,7 +43,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
             async with app.router.lifespan_context(app):
                 (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
                 sid = (await client.post("/chat", json={"message": "小夏"})).json()["session_id"]
-            self.assertTrue(db.is_file())
+            self.assertTrue(sid)
             async with app.router.lifespan_context(app):
                 summary, = (await client.get("/sessions")).json()["sessions"]
                 self.assertEqual((summary["title"], summary["title_pending"]), ("小夏", False))
@@ -59,8 +57,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        db = Path(self.enterContext(TemporaryDirectory())) / "history.sqlite3"
-        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(db)}))
+        await self.enterAsyncContext(test_services())
         self.model_unavailable = False
         self.slow_turn_started = asyncio.Event()
         self.resume_turn = asyncio.Event()
@@ -183,13 +180,13 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s["session_id"] for s in await self.settled_history()], [first, second])
 
     async def test_failed_database_write_can_be_retried_without_a_partial_turn(self):
-        with patch.object(app.state.sessions.store, "write_record", side_effect=sqlite3.OperationalError("disk full")):
+        with patch.object(app.state.sessions.store, "write_record", side_effect=asyncpg.PostgresError("disk full")):
             response = await self.send("第一条")
             self.assertEqual(response.status_code, 503)
             self.assertEqual(await self.settled_history(), [])
             self.assertEqual(self.title_calls, 0)
         sid = (await self.send("第一条")).json()["session_id"]
-        with patch.object(app.state.sessions.store, "write_record", side_effect=sqlite3.OperationalError("disk full")):
+        with patch.object(app.state.sessions.store, "write_record", side_effect=asyncpg.PostgresError("disk full")):
             self.assertEqual((await self.send("第二条", sid)).status_code, 503)
         turns = (await self.client.get(f"/sessions/{sid}")).json()["turns"]
         self.assertEqual([t["user"] for t in turns], ["第一条"])
@@ -199,10 +196,10 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         target = (await self.send("要删除的对话")).json()["session_id"]
         other = (await self.send("保留的对话")).json()["session_id"]
         await self.settled_history()
-        with patch("pydantic_ai_harness.conversation_store.SqliteConversationStore._sync_delete_record",
-                   side_effect=sqlite3.OperationalError("disk full")):
+        with patch("pydantic_ai_harness.conversation_store.PostgresConversationStore.delete_record",
+                   side_effect=asyncpg.PostgresError("disk full")):
             self.assertEqual((await self.client.delete(f"/sessions/{target}")).status_code, 503)
-        self.assertFalse(await asyncio.to_thread(app.state.sessions.store.was_deleted, target, self.owner))
+        self.assertFalse(await app.state.sessions.store.was_deleted(target, self.owner))
         self.assertEqual((await self.send("继续", target)).json()["reply"], "要删除的对话 / 继续")
         store = app.state.sessions.store
         record = await store.read_record(target)

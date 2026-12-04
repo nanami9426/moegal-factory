@@ -3,11 +3,10 @@ import json
 import os
 import subprocess
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import httpx
@@ -15,8 +14,9 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from tests.services import test_services
 from moegal_factory.app import app
-from moegal_factory.workspaces.files import MAX_TEXT_BYTES, WorkspaceError
+from filesystem_service.files import MAX_TEXT_BYTES, WorkspaceError
 
 BRIEF = "角色/主角.md"
 
@@ -57,8 +57,7 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.root = self.folder / "project-files"
-        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(self.folder / "history.db"),
-                                                  "MOEGAL_WORKSPACE_ROOT": str(self.root)}))
+        await self.enterAsyncContext(test_services(self.root))
         self.enterContext(patch("moegal_factory.app.create_provider"))
         self.enterContext(patch("moegal_factory.app.create_agent", side_effect=lambda _: Agent(FunctionModel(reply, stream_function=stream))))
         self.enterContext(patch("moegal_factory.app.create_title_agent", side_effect=lambda _: Agent(FunctionModel(
@@ -72,7 +71,7 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.project = (await self.a.post("/workspaces", json={"name": " 夏日车站 "})).json()
         self.id = self.project["id"]
         self.base = "/workspaces/" + self.id
-        self.files = app.state.workspaces.open(self.owner, UUID(self.id))
+        self.files = await app.state.workspaces.open(self.owner, UUID(self.id))
         self.directory = self.root / self.owner / self.id
 
     async def test_model_tools_across_restart_sessions_and_transports(self):
@@ -168,8 +167,8 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.a.get("/sessions")).json()["sessions"], [])
 
     async def test_retry_after_workspace_directory_cleanup_fails(self):
-        self.files.write_file(BRIEF, "内容", None)
-        with patch("moegal_factory.workspaces.store.shutil.rmtree", side_effect=PermissionError):
+        await self.files.write_file(BRIEF, "内容", None)
+        with patch("filesystem_service.app.shutil.rmtree", side_effect=PermissionError):
             self.assertEqual((await self.a.delete(self.base)).status_code, 503)
         self.assertEqual((await self.a.get(self.base + "/files")).status_code, 404)
         self.assertTrue(self.directory.is_dir())
@@ -178,8 +177,10 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.a.delete(self.base)).status_code, 204)
             self.assertFalse(self.directory.exists())
             self.assertEqual((await self.a.get("/workspaces")).json(), [])
+            from moegal_factory.workspaces.client import WorkspaceFiles
+            stale = WorkspaceFiles(app.state.workspaces.client, self.owner, UUID(self.id))
             with self.assertRaises(WorkspaceError):
-                self.files.write_file("late.md", "迟到", None)
+                await stale.write_file("late.md", "迟到", None)
 
     async def test_retry_after_write_preserves_later_edits(self):
         session = "/sessions/" + str(uuid4())
@@ -188,36 +189,50 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.a.put(turn, json=body)).status_code, 202)
         await self.a.get(session + "/events")
         self.assertEqual((await self.a.get(session)).json()["turns"][0]["status"], "failed")
-        initial = self.files.read_file(BRIEF)
-        self.files.write_file(BRIEF, "另一个会话修改过", initial.version)
+        initial = await self.files.read_file(BRIEF)
+        await self.files.write_file(BRIEF, "另一个会话修改过", initial.version)
         retried = await self.a.put(turn, json={"message": body["message"], "attempt": 2})
         self.assertEqual(retried.status_code, 202)
         await self.a.get(session + "/events")
         result = (await self.a.get(session)).json()["turns"][0]
         self.assertEqual(result["assistant"], "已有文件：另一个会话修改过")
-        self.assertEqual(self.files.read_file(BRIEF).content, "另一个会话修改过")
+        self.assertEqual((await self.files.read_file(BRIEF)).content, "另一个会话修改过")
 
-    def test_concurrent_versioned_writes(self):
-        saved = self.files.write_file("说明.md", "旧版本", None)
-        def write(value):
-            files = app.state.workspaces.open(self.owner, UUID(self.id))
+    async def test_create_retries_share_one_project_after_filesystem_recovers(self):
+        headers = {"Idempotency-Key": str(uuid4())}
+        body = {"name": "重试创建"}
+        with patch.object(app.state.workspaces.client, "request",
+                          new=AsyncMock(side_effect=httpx.ConnectError("service offline"))):
+            response = await self.a.post("/workspaces", headers=headers, json=body)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual((await self.a.get("/workspaces")).json(), [self.project])
+        created = await self.a.post("/workspaces", headers=headers, json=body)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual((await self.a.post("/workspaces", headers=headers, json=body)).json(), created.json())
+        self.assertEqual(len((await self.a.get("/workspaces")).json()), 2)
+        self.assertEqual((await self.a.delete("/workspaces/" + created.json()["id"])).status_code, 204)
+        self.assertEqual((await self.a.post("/workspaces", headers=headers, json=body)).status_code, 410)
+
+    async def test_concurrent_versioned_writes(self):
+        saved = await self.files.write_file("说明.md", "旧版本", None)
+        async def write(value):
+            files = await app.state.workspaces.open(self.owner, UUID(self.id))
             try:
-                files.write_file(saved.path, value, saved.version)
+                await files.write_file(saved.path, value, saved.version)
                 return 200
             except WorkspaceError as exc:
                 return exc.status
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertEqual(sorted(pool.map(write, ["新版 A", "新版 B"])), [200, 409])
+        self.assertEqual(sorted(await asyncio.gather(write("新版 A"), write("新版 B"))), [200, 409])
         with self.assertRaises(WorkspaceError):
-            self.files.write_file(saved.path, "覆盖", None)
-        self.assertIn(self.files.read_file(saved.path).content, ["新版 A", "新版 B"])
+            await self.files.write_file(saved.path, "覆盖", None)
+        self.assertIn((await self.files.read_file(saved.path)).content, ["新版 A", "新版 B"])
         with self.assertRaises(WorkspaceError):
-            self.files.write_file("missing", "重新创建", saved.version)
+            await self.files.write_file("missing", "重新创建", saved.version)
 
     async def test_links_paths_binary_and_size_limit(self):
         for path in ("../外部", "/etc/file", "C:/outside", r"..\outside", "safe/file:stream", "aux.txt"):
             with self.subTest(path=path), self.assertRaises(WorkspaceError):
-                self.files.write_file(path, "内容", None)
+                await self.files.write_file(path, "内容", None)
         outside = self.folder / "outside"
         outside.mkdir()
         (outside / "secret").write_text("private", encoding="utf-8")
@@ -231,12 +246,12 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
             link.symlink_to(outside, target_is_directory=True)
         self.assertEqual((await self.a.get(self.base + "/file", params={"path": "link/secret"})).status_code, 403)
         with self.assertRaises(WorkspaceError):
-            self.files.write_file("link/new.txt", "no", None)
+            await self.files.write_file("link/new.txt", "no", None)
         self.assertFalse((outside / "new.txt").exists())
         (self.directory / "model.glb").write_bytes(b"\x00binary")
-        self.assertIn("model.glb", [entry.name for entry in self.files.list_directory()])
+        self.assertIn("model.glb", [entry.name for entry in await self.files.list_directory()])
         self.assertEqual((await self.a.get(self.base + "/file?path=model.glb")).status_code, 415)
-        limit = self.files.write_file("large", "x" * MAX_TEXT_BYTES, None)
+        limit = await self.files.write_file("large", "x" * MAX_TEXT_BYTES, None)
         with self.assertRaises(WorkspaceError):
-            self.files.write_file("large", "x" * (MAX_TEXT_BYTES + 1), limit.version)
-        self.assertEqual(self.files.read_file("large").version, limit.version)
+            await self.files.write_file("large", "x" * (MAX_TEXT_BYTES + 1), limit.version)
+        self.assertEqual((await self.files.read_file("large")).version, limit.version)

@@ -6,7 +6,7 @@ from pydantic_ai import Agent, Conversation
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.toolsets import FunctionToolset
 
-from ..workspaces.files import WorkspaceFiles
+from ..workspaces.client import WorkspaceFiles
 from ..workspaces.tools import file_tools
 
 

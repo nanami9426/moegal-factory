@@ -1,11 +1,8 @@
 import asyncio
 import json
-import os
 import socket
 import unittest
 from contextlib import asynccontextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -17,13 +14,13 @@ from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
 
 from moegal_factory.models.selection import select_model
+from tests.services import test_services
 from moegal_factory.app import app
 
 
 class StreamingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        database = Path(self.enterContext(TemporaryDirectory())) / "chat.sqlite3"
-        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(database)}))
+        await self.enterAsyncContext(test_services())
         self.first_chunk = asyncio.Event()
         self.more_thinking = asyncio.Event()
         self.more_thinking.set()

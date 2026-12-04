@@ -1,0 +1,9 @@
+[database]
+dsn = "postgresql://moegal:CHANGE_ME@127.0.0.1:15432/moegal_app"
+
+[filesystem]
+url = "http://127.0.0.1:15001"
+token = "CHANGE_ME"
+
+[sandbox]
+enabled = false

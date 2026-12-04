@@ -10,6 +10,7 @@ export function useProjects() {
   const [removed, setRemoved] = useState(new Set<string>())
   const [error, setError] = useState(false)
   const active = useRef<AbortController | null>(null)
+  const pendingCreate = useRef<{ name: string; key: string } | null>(null)
   const removals = useRef<BroadcastChannel | null>(null)
   const load = useCallback(async () => {
     active.current?.abort()
@@ -54,10 +55,13 @@ export function useProjects() {
   }
 
   async function create(name: string) {
-    const response = await request("/workspaces", { method: "POST", headers: { "Content-Type": "application/json" },
+    if (pendingCreate.current?.name !== name) pendingCreate.current = { name, key: crypto.randomUUID() }
+    const response = await request("/workspaces", { method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": pendingCreate.current.key },
       body: JSON.stringify({ name }) })
     if (!response.ok) throw new Error()
     const item: Project = await response.json()
+    pendingCreate.current = null
     active.current?.abort()
     setItems(previous => [item, ...previous.filter(p => p.id !== item.id)])
     void load()

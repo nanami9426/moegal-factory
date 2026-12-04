@@ -1,0 +1,1 @@
+"""Moegal integration tests."""

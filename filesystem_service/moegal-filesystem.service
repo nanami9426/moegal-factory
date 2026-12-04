@@ -1,0 +1,17 @@
+[Unit]
+Description=Moegal project filesystem
+After=network.target
+[Service]
+User=moegal-files
+Group=moegal-files
+WorkingDirectory=/opt/moegal-files
+EnvironmentFile=/etc/moegal/filesystem.env
+ExecStart=/opt/moegal-files/.venv/bin/python -m filesystem_service
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/moegal/workspaces
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -1,25 +1,21 @@
 import asyncio
 import os
-import sqlite3
 import unittest
-from contextlib import closing
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 
+from tests.services import test_services
 from moegal_factory.app import app
 from moegal_factory.auth.routes import COOKIE
 from moegal_factory.auth.store import token_digest
-from moegal_factory.database import migrate_chat_ownership
 
 
 class Accounts(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "history.db"
-        self.enterContext(patch.dict(os.environ, {"MOEGAL_DB_PATH": str(self.path), "DEEPSEEK_API_KEY": ""}))
+        await self.enterAsyncContext(test_services())
+        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"))
@@ -39,15 +35,14 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.status_code, 422)
         self.assertNotIn("short", invalid.text)
         token = client.cookies[COOKIE]
-        with closing(sqlite3.connect(self.path)) as db:
-            self.assertTrue(db.execute("SELECT password_hash FROM users").fetchone()[0].startswith("$argon2id$"))
-            self.assertEqual(db.execute("SELECT digest FROM login_sessions").fetchone()[0], token_digest(token))
+        pool = app.state.auth.pool
+        self.assertTrue((await pool.fetchval("SELECT password_hash FROM users")).startswith("$argon2id$"))
+        self.assertEqual(await pool.fetchval("SELECT digest FROM login_sessions"), token_digest(token))
         self.assertEqual((await client.post("/auth/logout")).status_code, 204)
         self.assertEqual((await client.get("/auth/me", headers={"Cookie": f"{COOKIE}={token}"})).status_code, 401)
         login = await client.post("/auth/login", json={**self.credentials, "username": "lARK"})
         self.assertEqual(login.json(), response.json())
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("UPDATE login_sessions SET expires=0")
+        await pool.execute("UPDATE login_sessions SET expires=0")
         self.assertEqual((await client.get("/auth/me")).status_code, 401)
 
     async def test_parallel_registration_and_throttle(self):
@@ -65,26 +60,3 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
         (await self.client.post("/auth/register", json=self.credentials)).raise_for_status()
         self.assertEqual((await self.client.post("/chat", json={"message": "old draft"},
                                                  headers={"X-Moegal-User": str(uuid4())})).status_code, 401)
-
-
-class MigrationTests(unittest.TestCase):
-    def test_only_legacy_history_is_cleared(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "legacy.db"
-            with closing(sqlite3.connect(path)) as db, db:
-                db.execute("CREATE TABLE conversation_messages (sha256 TEXT PRIMARY KEY, message TEXT NOT NULL)")
-                db.execute("INSERT INTO conversation_messages VALUES ('old', 'old prompt')")
-                db.execute("CREATE TABLE moegal_turns (partial TEXT)")
-                db.execute("INSERT INTO moegal_turns VALUES ('old partial reply')")
-                db.execute("CREATE TABLE moegal_deleted_sessions (session_id TEXT PRIMARY KEY)")
-                db.execute("INSERT INTO moegal_deleted_sessions VALUES ('legacy')")
-            migrate_chat_ownership(path)
-            with closing(sqlite3.connect(path)) as db, db:
-                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='moegal_turns'").fetchone())
-                self.assertEqual(db.execute("SELECT * FROM conversation_messages").fetchall(), [])
-                self.assertEqual(db.execute("SELECT * FROM moegal_deleted_sessions").fetchall(), [])
-                db.execute("INSERT INTO conversation_messages VALUES ('new', 'new prompt')")
-            migrate_chat_ownership(path)
-            migrate_chat_ownership(path)
-            with closing(sqlite3.connect(path)) as db:
-                self.assertEqual(db.execute("SELECT message FROM conversation_messages").fetchone(), ("new prompt",))

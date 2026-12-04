@@ -1,43 +1,64 @@
-import sqlite3
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
-from uuid import UUID
 
+import asyncpg
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
 from pydantic_ai.messages import ModelResponse
-from pydantic_ai_harness.conversation_store import SqliteConversationStore
+from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
-from ..workspaces.files import WorkspaceError
+from filesystem_service.contracts import WorkspaceError
 from .history import first_title, user_text
 
 
 class UnknownSession(Exception):
-    """The requested session is unavailable to the caller."""
+    pass
 
 
 class SessionDeleted(Exception):
-    """A client retried a submission to a permanently deleted session."""
+    pass
 
 
-class ChatStore(SqliteConversationStore):
-    def install_workspace_guard(self) -> None:
-        # The same transaction that saves a late first reply must observe the deletion marker.
-        with self._connected() as conn:
-            conn.execute("""
-                CREATE TRIGGER IF NOT EXISTS moegal_block_removed_workspace
-                BEFORE INSERT ON conversation_records
-                WHEN EXISTS (SELECT 1 FROM moegal_deleted_workspaces
-                             WHERE id=json_extract(NEW.metadata, '$.workspace_id'))
+class TransactionPool:
+    """Let the conversation store use the transaction that also writes the deletion marker."""
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.connection
+
+
+class ChatStore(PostgresConversationStore):
+    def __init__(self, pool):
+        super().__init__(pool, table="moegal")
+
+    async def install_guard(self):
+        await self._ensure_schema()
+        async with self._pool.acquire() as db:
+            await db.execute("""
+                CREATE OR REPLACE FUNCTION moegal_check_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$
+                DECLARE project text := NEW.metadata::jsonb ->> 'workspace_id';
                 BEGIN
-                    SELECT RAISE(ABORT, 'workspace_removed');
-                END
+                    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.conversation_id, 1));
+                    IF EXISTS (SELECT 1 FROM moegal_deleted_sessions WHERE session_id=NEW.conversation_id) THEN
+                        RAISE EXCEPTION 'session_deleted' USING ERRCODE='P1001';
+                    END IF;
+                    IF project IS NOT NULL THEN
+                        PERFORM 1 FROM workspaces WHERE id=project AND owner_id=NEW.scope AND state='active' FOR SHARE;
+                        IF NOT FOUND THEN RAISE EXCEPTION 'workspace_removed' USING ERRCODE='P1002'; END IF;
+                    END IF;
+                    RETURN NEW;
+                END $$;
+                CREATE OR REPLACE TRIGGER moegal_check_new_chat BEFORE INSERT ON moegal_conv_records
+                FOR EACH ROW EXECUTE FUNCTION moegal_check_new_chat();
             """)
 
-    def workspace_session_ids(self, owner: str, workspace_id: UUID) -> set[str]:
-        with self._connected() as conn:
-            return {row[0] for row in conn.execute(
-                "SELECT conversation_id FROM conversation_records WHERE scope=? AND json_extract(metadata, '$.workspace_id')=?",
-                (owner, str(workspace_id)))}
+    async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
+        rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records
+            WHERE scope=$1 AND metadata::jsonb ->> 'workspace_id'=$2""", owner, str(workspace_id))
+        return {row[0] for row in rows}
 
     async def owned_record(self, key: str, owner: str) -> ConversationRecord | None:
         record = await self.read_record(key)
@@ -45,24 +66,28 @@ class ChatStore(SqliteConversationStore):
             raise UnknownSession
         return record
 
-    def was_deleted(self, key: str, owner: str) -> bool:
-        with self._connected() as conn:
-            row = conn.execute("SELECT owner FROM moegal_deleted_sessions WHERE session_id = ?", (key,)).fetchone()
-            if row and row[0] != owner:
-                raise UnknownSession
-            return row is not None
+    async def was_deleted(self, key: str, owner: str) -> bool:
+        account = await self._pool.fetchval("SELECT owner FROM moegal_deleted_sessions WHERE session_id=$1", key)
+        if account is not None and account != owner:
+            raise UnknownSession
+        return account is not None
 
-    def delete_session(self, key: str, owner: str) -> None:
-        # The store cleans up shared history through a savepoint on this same connection.
-        with self._connected() as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT revision, scope FROM conversation_records WHERE conversation_id=?", (key,)).fetchone()
-            tombstone = conn.execute("SELECT owner FROM moegal_deleted_sessions WHERE session_id=?", (key,)).fetchone()
-            if (row and row[1] != owner) or (tombstone and tombstone[0] != owner):
+    async def delete_session(self, key: str, owner: str):
+        async with self._pool.acquire() as db, db.transaction():
+            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", key)
+            row = await db.fetchrow("SELECT revision,scope FROM moegal_conv_records WHERE conversation_id=$1 FOR UPDATE", key)
+            marker = await db.fetchval("SELECT owner FROM moegal_deleted_sessions WHERE session_id=$1", key)
+            if (row and row["scope"] != owner) or (marker and marker != owner):
                 raise UnknownSession
-            conn.execute("INSERT OR IGNORE INTO moegal_deleted_sessions VALUES (?, ?)", (key, owner))
+            await db.execute("INSERT INTO moegal_deleted_sessions VALUES ($1,$2) ON CONFLICT DO NOTHING", key, owner)
             if row:
-                SqliteConversationStore(connection=conn)._sync_delete_record(key, row[0])
+                store = PostgresConversationStore(TransactionPool(db), table="moegal")
+                await store.delete_record(key, expected_revision=row["revision"])
+
+    async def _write_record(self, connection, record, new_entries, messages, expected_revision):
+        # Serialize with deletion before the store acquires locks on shared history.
+        await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", record.conversation_id)
+        await super()._write_record(connection, record, new_entries, messages, expected_revision)
 
     async def write_record(
         self, record: ConversationRecord, *, new_entries: Sequence[ConversationEntry] = (),
@@ -82,7 +107,9 @@ class ChatStore(SqliteConversationStore):
                     break
         try:
             await super().write_record(record, new_entries=new_entries, expected_revision=expected_revision)
-        except sqlite3.IntegrityError as exc:
-            if str(exc) == "workspace_removed":
+        except asyncpg.PostgresError as exc:
+            if exc.sqlstate == "P1002":
                 raise WorkspaceError(404, "项目不存在。") from None
+            if exc.sqlstate == "P1001":
+                raise SessionDeleted(record.conversation_id) from None
             raise

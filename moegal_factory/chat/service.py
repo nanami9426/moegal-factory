@@ -51,7 +51,7 @@ class Sessions:
     async def delete(self, session_id: UUID, owner: str) -> None:
         key = str(session_id)
         async with self._edits.setdefault(key, asyncio.Lock()):
-            await asyncio.to_thread(self.store.delete_session, key, owner)
+            await self.store.delete_session(key, owner)
             tasks = [task for task, (session_key, _, _) in self._workers.items() if session_key == key]
             if title := self._titles.pop(key, None):
                 tasks.append(title)
@@ -64,14 +64,14 @@ class Sessions:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def delete_workspace(self, workspace_id: UUID, owner: str) -> None:
-        if not await asyncio.to_thread(self.workspaces.begin_removal, owner, workspace_id):
+        if not await self.workspaces.begin_removal(owner, workspace_id):
             return
-        keys = await asyncio.to_thread(self.store.workspace_session_ids, owner, workspace_id)
+        keys = await self.store.workspace_session_ids(owner, workspace_id)
         # A synchronous /chat request may still be generating its first, as-yet unsaved reply.
         keys.update(key for key, account, project in self._workers.values() if account == owner and project == workspace_id)
         for key in keys:
             await self.delete(UUID(key), owner)
-        await asyncio.to_thread(self.workspaces.finish_removal, owner, workspace_id)
+        await self.workspaces.finish_removal(owner, workspace_id)
 
     def _notify(self, key: str, *, snapshot: bool = True) -> None:
         if channel := self._channels.get(key):
@@ -110,7 +110,7 @@ class Sessions:
         try:
             output = await self._start_reply(key, pending, owner, body.workspace_id if body.session_id is None else None)
         except asyncio.CancelledError:
-            if await asyncio.to_thread(self.store.was_deleted, key, owner):
+            if await self.store.was_deleted(key, owner):
                 raise SessionDeleted(key) from None
             raise
         return ChatResponse(session_id=session_id, reply=output) if output is not None else None
@@ -156,7 +156,7 @@ class Sessions:
             async with edit:
                 record = await self.store.owned_record(key, owner)
                 if record is None:
-                    if await asyncio.to_thread(self.store.was_deleted, key, owner):
+                    if await self.store.was_deleted(key, owner):
                         raise SessionDeleted(key)
                     if not body.create_session:
                         return None

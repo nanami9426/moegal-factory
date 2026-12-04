@@ -8,3 +8,5 @@ frontend/test-results/
 frontend/playwright-report/
 data/*.sqlite3*
 data/workspaces/
+
+/harness.toml

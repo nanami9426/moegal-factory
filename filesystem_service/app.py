@@ -1,0 +1,100 @@
+import os
+import secrets
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Lock
+from uuid import UUID
+from weakref import WeakValueDictionary
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from .contracts import WorkspaceError
+from .files import WorkspaceFiles, file_errors, safe_stat
+
+
+class WriteText(BaseModel):
+    path: str
+    content: str
+    expected_version: str | None
+
+
+def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.root = (root or Path(os.environ["MOEGAL_WORKSPACE_ROOT"])).resolve()
+        app.state.token = token or os.environ["MOEGAL_FILESYSTEM_TOKEN"]
+        if not app.state.token:
+            raise ValueError("Missing filesystem service token")
+        app.state.root.mkdir(parents=True, exist_ok=True)
+        yield
+
+    def authorize(authorization: str = Header(default="")):
+        if not secrets.compare_digest(authorization.encode(), ("Bearer " + api.state.token).encode()):
+            raise HTTPException(401, "Invalid service credential")
+
+    api = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
+    locks: WeakValueDictionary[UUID, Lock] = WeakValueDictionary()
+    registry_lock = Lock()
+
+    @api.exception_handler(WorkspaceError)
+    async def error(_, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    def workspace(owner: UUID, project: UUID):
+        with registry_lock:
+            lock = locks.setdefault(project, Lock())
+        return WorkspaceFiles(api.state.root, str(owner), project, lock)
+
+    base = "/workspaces/{owner}/{project}"
+
+    @api.put(base, status_code=204)
+    def ensure(owner: UUID, project: UUID):
+        files = workspace(owner, project)
+        with files.lock, file_errors():
+            if (files.root / ".removed" / str(owner) / str(project)).exists():
+                raise WorkspaceError(410, "项目已删除。")
+            safe_stat(files.root)
+            parent = files.root / str(owner)
+            parent.mkdir(exist_ok=True)
+            safe_stat(parent)
+            target = parent / str(project)
+            target.mkdir(exist_ok=True)
+            safe_stat(target)
+        return Response(status_code=204)
+
+    @api.delete(base, status_code=204)
+    def remove(owner: UUID, project: UUID):
+        files = workspace(owner, project)
+        with files.lock, file_errors():
+            parent = files.root / str(owner)
+            target = parent / str(project)
+            marker = files.root / ".removed" / str(owner) / str(project)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch(exist_ok=True)
+            try:
+                safe_stat(parent)
+                safe_stat(target)
+            except FileNotFoundError:
+                return Response(status_code=204)
+            shutil.rmtree(target)
+        return Response(status_code=204)
+
+    @api.get(base + "/files")
+    def listing(owner: UUID, project: UUID, path: str = ""):
+        return workspace(owner, project).list_directory(path)
+
+    @api.get(base + "/file")
+    def read(owner: UUID, project: UUID, path: str):
+        return workspace(owner, project).read_file(path)
+
+    @api.put(base + "/file")
+    def write(owner: UUID, project: UUID, body: WriteText):
+        return workspace(owner, project).write_file(body.path, body.content, body.expected_version)
+
+    return api
+
+
+app = create_app()

@@ -1,4 +1,3 @@
-import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -40,7 +39,7 @@ async def session_detail(session_id: UUID, request: Request, user: CurrentUser) 
     sessions: Sessions = request.app.state.sessions
     detail = await sessions.detail(session_id, user.id)
     if detail is None:
-        if await asyncio.to_thread(sessions.store.was_deleted, str(session_id), user.id):
+        if await sessions.store.was_deleted(str(session_id), user.id):
             raise HTTPException(status_code=404, detail={"code": "session_deleted", "message": "这段对话已删除。"})
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail

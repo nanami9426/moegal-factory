@@ -1,4 +1,3 @@
-import asyncio
 import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
@@ -35,6 +34,6 @@ async def authenticated_stream(request: Request, events: AsyncGenerator[str, Non
     async with aclosing(events):
         async for event in events:
             # The source also yields idle heartbeats, so quiet streams discover expiration.
-            if not await asyncio.to_thread(request.app.state.auth.resolve, token):
+            if not await request.app.state.auth.resolve(token):
                 return
             yield event

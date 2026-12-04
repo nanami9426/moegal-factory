@@ -23,9 +23,9 @@ def current_token(request: Request) -> str:
     return request.cookies.get(COOKIE, "")
 
 
-def require_user(request: Request) -> User:
+async def require_user(request: Request) -> User:
     token = current_token(request)
-    user = request.app.state.auth.resolve(token) if token else None
+    user = await request.app.state.auth.resolve(token) if token else None
     if user is None or request.headers.get("X-Moegal-User", user.id) != user.id:
         raise HTTPException(401, "请重新登录。")
     return user
@@ -34,35 +34,35 @@ def require_user(request: Request) -> User:
 CurrentUser = Annotated[User, Depends(require_user)]
 
 
-def set_login(request: Request, response: Response, token: str) -> None:
+async def set_login(request: Request, response: Response, token: str) -> None:
     old = current_token(request)
     if old:
-        request.app.state.auth.revoke(old)
+        await request.app.state.auth.revoke(old)
     response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="lax",
                         secure=request.url.scheme == "https" or os.environ.get("MOEGAL_COOKIE_SECURE") == "1")
 
 
 @router.post("/register", status_code=201)
-def register(body: Registration, request: Request, response: Response) -> User:
+async def register(body: Registration, request: Request, response: Response) -> User:
     try:
-        user, token = request.app.state.auth.register(body.username, body.password)
+        user, token = await request.app.state.auth.register(body.username, body.password)
     except DuplicateUsername:
         raise HTTPException(409, "用户名已被使用。") from None
-    set_login(request, response, token)
+    await set_login(request, response, token)
     return user
 
 
 @router.post("/login")
-def login(body: Credentials, request: Request, response: Response) -> User:
+async def login(body: Credentials, request: Request, response: Response) -> User:
     store: AuthStore = request.app.state.auth
     try:
-        result = store.login(body.username, body.password, request.client.host if request.client else "local")
+        result = await store.login(body.username, body.password, request.client.host if request.client else "local")
     except TooManyAttempts:
         raise HTTPException(429, "登录尝试过多，请五分钟后再试。", headers={"Retry-After": "300"}) from None
     if result is None:
         raise HTTPException(401, "用户名或密码错误。")
     user, token = result
-    set_login(request, response, token)
+    await set_login(request, response, token)
     return user
 
 
@@ -72,8 +72,8 @@ def me(user: CurrentUser) -> User:
 
 
 @router.post("/logout", status_code=204)
-def logout(request: Request, user: CurrentUser) -> Response:
-    request.app.state.auth.revoke(current_token(request))
+async def logout(request: Request, user: CurrentUser) -> Response:
+    await request.app.state.auth.revoke(current_token(request))
     response = Response(status_code=204)
     response.delete_cookie(COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https"
                            or os.environ.get("MOEGAL_COOKIE_SECURE") == "1")

@@ -7,18 +7,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from .contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
 
 MAX_TEXT_BYTES = 256 * 1024
-
-
-class WorkspaceError(Exception):
-    def __init__(self, status: int, detail: str):
-        super().__init__(detail)
-        self.status = status
 
 
 @contextmanager
@@ -31,20 +24,6 @@ def file_errors():
         raise WorkspaceError(409, "路径类型不匹配。") from None
     except OSError:
         raise WorkspaceError(503, "暂时无法访问项目文件。") from None
-
-
-class DirectoryEntry(BaseModel):
-    name: str
-    kind: Literal["directory", "file"]
-
-
-class FileVersion(BaseModel):
-    path: str
-    version: str
-
-
-class TextFile(FileVersion):
-    content: str
 
 
 def safe_stat(path: Path) -> os.stat_result:
@@ -98,6 +77,8 @@ class WorkspaceFiles:
         # Only this service creates entries below root. No tools can create links or rename directories.
         target = self.root
         safe_stat(target)
+        if (target / ".removed" / self.owner / str(self.workspace_id)).exists():
+            raise WorkspaceError(410, "项目已删除。")
         for component in [self.owner, str(self.workspace_id)]:
             target = target / component
             if not stat.S_ISDIR(safe_stat(target).st_mode):

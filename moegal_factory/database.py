@@ -1,28 +1,26 @@
-import os
-import sqlite3
-from contextlib import closing
-from pathlib import Path
+import asyncpg
 
 
-def database_path() -> Path:
-    return Path(os.environ.get("MOEGAL_DB_PATH") or Path(__file__).resolve().parents[1] / "data" / "moegal.sqlite3")
-
-
-def migrate_chat_ownership(path: Path) -> None:
-    """Remove single-user chat data exactly once, before any routes accept traffic."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute("CREATE TABLE IF NOT EXISTS moegal_migrations (version INTEGER PRIMARY KEY)")
-        if conn.execute("SELECT 1 FROM moegal_migrations WHERE version=1").fetchone():
-            return
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        # Early streaming versions kept prompts and partial replies in their own table.
-        conn.execute("DROP TABLE IF EXISTS moegal_turns")
-        for table in ("conversation_branches", "conversation_records", "conversation_entries",
-                      "conversation_messages", "media"):
-            if table in tables:
-                conn.execute(f"DELETE FROM {table}")
-        conn.execute("DROP TABLE IF EXISTS moegal_deleted_sessions")
-        conn.execute("CREATE TABLE moegal_deleted_sessions (session_id TEXT PRIMARY KEY, owner TEXT NOT NULL)")
-        conn.execute("INSERT INTO moegal_migrations VALUES (1)")
+async def initialize(pool: asyncpg.Pool):
+    async with pool.acquire() as conn, conn.transaction():
+        if await conn.fetchval("SHOW server_encoding") != "UTF8":
+            raise ValueError("Harness 需要 UTF-8 编码的 PostgreSQL 数据库")
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id text PRIMARY KEY, username text NOT NULL, name_key text NOT NULL UNIQUE, password_hash text NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS login_sessions (
+                digest text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id), expires bigint NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS login_expiry ON login_sessions(expires);
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                source text PRIMARY KEY, attempts integer NOT NULL, expires bigint NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id), name text NOT NULL,
+                created_at timestamptz NOT NULL, state text NOT NULL CHECK (state IN ('creating','active','removing'))
+            );
+            CREATE INDEX IF NOT EXISTS workspaces_owner ON workspaces(owner_id, created_at);
+            CREATE TABLE IF NOT EXISTS moegal_deleted_workspaces (id text PRIMARY KEY, owner_id text NOT NULL);
+            CREATE TABLE IF NOT EXISTS moegal_deleted_sessions (session_id text PRIMARY KEY, owner text NOT NULL);
+        """)

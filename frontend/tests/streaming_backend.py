@@ -2,11 +2,8 @@
 
 import asyncio
 import json
-import os
 import socket
 import sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
@@ -16,6 +13,7 @@ from pydantic_ai.providers.deepseek import DeepSeekProvider
 
 from moegal_factory.models.catalog import DEFAULT_MODEL
 from moegal_factory.app import app
+from tests.services import test_services
 
 gates = {name: asyncio.Event() for name in ("thinking", "thinking_more", "first", "code", "more", "reading", "resume", "last", "title")}
 calls = 0
@@ -76,13 +74,10 @@ async def upstream(request: httpx.Request):
 
 
 async def main():
-    async with AsyncOpenAI(api_key="offline", base_url="https://offline.test", max_retries=0,
+    async with test_services(), AsyncOpenAI(api_key="offline", base_url="https://offline.test", max_retries=0,
                            http_client=httpx.AsyncClient(transport=httpx.MockTransport(upstream))) as client:
         provider = DeepSeekProvider(openai_client=client)
         with (
-            TemporaryDirectory() as folder,
-            patch.dict(os.environ, {"MOEGAL_DB_PATH": str(Path(folder) / "chat.sqlite3"),
-                                    "MOEGAL_WORKSPACE_ROOT": str(Path(folder) / "workspaces")}),
             patch("moegal_factory.app.create_provider", return_value=provider),
             socket.socket() as sock,
         ):

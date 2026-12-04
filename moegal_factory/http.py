@@ -1,4 +1,4 @@
-import sqlite3
+import asyncpg
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -6,7 +6,7 @@ from pydantic_ai.conversation_store import ConversationConflict
 from starlette.middleware.base import RequestResponseEndpoint
 
 from .chat.store import SessionDeleted, UnknownSession
-from .workspaces.files import WorkspaceError
+from filesystem_service.contracts import WorkspaceError
 
 
 def install_http_handlers(app: FastAPI) -> None:
@@ -18,8 +18,10 @@ def install_http_handlers(app: FastAPI) -> None:
     async def unknown_session(_request: Request, _exc: UnknownSession) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": "会话不存在。"})
 
-    @app.exception_handler(sqlite3.Error)
-    async def storage_error(_request: Request, _exc: sqlite3.Error) -> JSONResponse:
+    @app.exception_handler(TimeoutError)
+    @app.exception_handler(ConnectionError)
+    @app.exception_handler(asyncpg.PostgresError)
+    async def storage_error(_request: Request, _exc: asyncpg.PostgresError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": "暂时无法读写数据库，请重试。"})
 
     @app.exception_handler(ConversationConflict)

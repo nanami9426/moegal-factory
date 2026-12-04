@@ -1,14 +1,21 @@
 # Moegal Factory Agent
 
-使用 Pydantic AI 调用 DeepSeek 的中文多轮对话服务。React 聊天界面位于 `frontend/`，后端用 SQLite 保存会话和每轮使用的模型。
+使用 Pydantic AI 调用 DeepSeek 的中文多轮对话服务。React 聊天界面位于 `frontend/`，后端用 PostgreSQL 保存会话和每轮使用的模型。
 
 ## 启动
 
-在项目根目录运行以下命令。使用聊天和模型列表需要设置 `DEEPSEEK_API_KEY`，账号功能可独立使用。`uv` 会按锁文件准备 Python 依赖。
+Harness 使用 [harness.example.toml](harness.example.toml) 中的数据库 DSN 和文件服务 URL。把实际配置保存在用户私有目录，用 `MOEGAL_CONFIG` 指定绝对路径；省略时读取当前目录的 `harness.toml`。聊天和模型列表还需要 `DEEPSEEK_API_KEY`。在已配置的 Windows 开发机，新终端会继承配置路径；已有 PowerShell 可运行：
 
 ```powershell
+$env:MOEGAL_CONFIG = [Environment]::GetEnvironmentVariable('MOEGAL_CONFIG', 'User')
 uv run --locked --python 3.14 -m moegal_factory
 ```
+
+Filesystem 通过 `MOEGAL_WORKSPACE_ROOT` 和 `MOEGAL_FILESYSTEM_TOKEN` 配置。独立安装使用 [服务依赖和锁文件](filesystem_service/pyproject.toml)，在仓库根目录运行 `uv run --project filesystem_service --locked python -m filesystem_service`，默认绑定 `127.0.0.1:5001`。使用单个 worker，由同一个进程协调项目文件版本和原子替换。Sandbox 目录预留给后续的执行服务。
+
+Linux 单机部署可使用 [systemd 单元](filesystem_service/moegal-filesystem.service)。把文件服务包复制到 `/opt/moegal-files/filesystem_service`，运行 `UV_PROJECT_ENVIRONMENT=/opt/moegal-files/.venv uv sync --project /opt/moegal-files/filesystem_service --locked`。由 `moegal-files` 服务账号独占持久目录，在权限为 0600 的 `/etc/moegal/filesystem.env` 中设置数据根目录和服务令牌。安装单元后运行 `systemctl enable --now moegal-filesystem`。
+
+当前部署在 ECS 上以 `moegal-filesystem.service` 和 `postgresql.service` 运行。Windows 登录任务 `MoegalFactoryTunnel` 用受限 SSH 账号自动转发和重连。本地 `15001` 对应文件服务，`15432` 对应 PostgreSQL。可用 `Get-ScheduledTask -TaskName MoegalFactoryTunnel` 查看隧道状态。更换执行机时配置服务地址和凭证即可。
 
 在另一个终端启动前端。
 
@@ -41,10 +48,10 @@ npm run dev
 ### 从 Agent 写文件到面板预览
 
 1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。成功后，`ChatRun.toolsets` 才为本轮装配项目文件工具。[会话绑定](moegal_factory/chat/workspace.py) · [项目归属](moegal_factory/workspaces/store.py) · [工具装配](moegal_factory/harness/run.py)
-2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件工具](moegal_factory/workspaces/tools.py) · [文件网关](moegal_factory/workspaces/files.py)
+2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件工具](moegal_factory/workspaces/tools.py) · [文件网关](filesystem_service/files.py)
 3. 文件面板通过项目的 `/files` 和 `/file` 接口列目录、读正文，服务端重新检查项目归属后访问同一网关。[文件面板](frontend/src/workspaces/file-panel.tsx) · [项目路由](moegal_factory/workspaces/routes.py)
 
-后端回归用例在 [tests](tests/)，浏览器用例在 [frontend/tests](frontend/tests/)，按 chat、models、workspaces 和 streaming 查找。在仓库根目录运行以下检查。
+后端回归用例在 [tests](tests/)，浏览器用例在 [frontend/tests](frontend/tests/)，按 chat、models、workspaces 和 streaming 查找。使用具有建 schema 权限的独立 PostgreSQL 测试库，设置 `MOEGAL_TEST_DSN`。每个用例创建并清理自己的 schema。浏览器真实后端用例使用相同设置。在仓库根目录运行以下检查。
 
 ```powershell
 uv run --locked python -m unittest discover -s tests
@@ -58,7 +65,7 @@ npm --prefix frontend run test:e2e
 
 认证代码位于 `moegal_factory/auth/`，提供 `POST /auth/register`、`POST /auth/login`、`GET /auth/me` 和 `POST /auth/logout`。注册和登录接收 `{"username":"用户名","password":"密码"}`，成功后返回用户 ID 和用户名，客户端须保存并随请求发送登录 Cookie。退出会撤销当前 Cookie。所有模型和聊天接口都要求登录。
 
-首次启动多用户版本时，会在同一事务中清除旧版单用户聊天历史和删除记录。新账号、登录会话和聊天数据使用 `MOEGAL_DB_PATH` 指定的 SQLite 数据库，迁移完成后的重启会保留数据。HTTPS 部署时设置 `MOEGAL_COOKIE_SECURE=1`。如果反向代理改写 Host，请将 `MOEGAL_PUBLIC_ORIGIN` 设为浏览器中的完整站点来源（协议与主机，可带端口，末尾无斜杠）。
+账号、登录会话以及聊天和项目元数据保存在 Harness 配置指定的 PostgreSQL 数据库。HTTPS 部署时设置 `MOEGAL_COOKIE_SECURE=1`。如果反向代理改写 Host，请将 `MOEGAL_PUBLIC_ORIGIN` 设为浏览器中的完整站点来源（协议与主机，可带端口，末尾无斜杠）。
 
 ## 项目工作区（无沙箱模式）
 
@@ -66,7 +73,7 @@ npm --prefix frontend run test:e2e
 
 在新聊天页，模型左侧可以选择「普通聊天」或具体项目。切换时会保留已经输入的文字，发送第一条消息时确定聊天归属。在项目聊天中，可以让鸽酱「把角色设定保存到 `角色/主角.md`」，再从右上角的文件夹图标查看正文。同一项目的其他对话也可以继续修改这个文件。
 
-项目的所有者与会话绑定保存在 SQLite。文件默认保存在数据库同级的 `workspaces/<用户 UUID>/<项目 UUID>/`。部署时可用 `MOEGAL_WORKSPACE_ROOT` 指向服务专用的持久目录，并同时保存数据库与工作区。删除聊天只清除对话记录。当前实现按单 API worker 运行，由文件网关管理此目录的写入。
+项目所有者、删除标记与会话绑定保存在 PostgreSQL。项目文件归 Filesystem 管理，存放在 `MOEGAL_WORKSPACE_ROOT/<用户 UUID>/<项目 UUID>/`。删除会话只清除聊天记录。项目创建和删除跨服务进行，Harness 保存待完成状态，并在服务可用后重试。网页重试创建时会发送同一 `Idempotency-Key`。
 
 项目会话提供 `list_directory`、`read_file` 和 `write_file` 三个文件工具，使用项目内的相对路径。读写支持最大 256 KiB 的 UTF-8 文本。创建时 `expected_version` 为 null，修改现有文件时必须使用读取时返回的版本。文件写入成功后即可在面板中查看，即使本轮模型随后中断也会保留。
 
@@ -82,7 +89,7 @@ npm --prefix frontend run test:e2e
 
 ## 会话保存
 
-服务启动时会自动创建项目下的 `data/moegal.sqlite3`。在 WebUI 发送首条消息后，会话立即出现在历史侧栏。临时标题取提问开头的 24 个字符。后端先保存提问和所选模型，再开始生成回复。首轮回复完成后，Flash 根据问答生成中文标题，并将新标题推送到侧栏和页头。自动命名失败时保留临时标题。
+Harness 启动时在已配置的 UTF-8 PostgreSQL 数据库中初始化表结构。在 WebUI 发送首条消息后，会话立即出现在历史侧栏。临时标题取提问开头的 24 个字符。后端先保存提问和所选模型，再开始生成回复。首轮回复完成后，Flash 根据问答生成中文标题，并将新标题推送到侧栏和页头。自动命名失败时保留临时标题。
 
 模型开始推理时，WebUI 展开“正在思考”，逐段显示 DeepSeek 返回的思考内容和已用秒数。正文开始输出时默认收起思考区，点击“思考过程”可以展开。手动选择的展开状态会在本轮输出期间保留。刷新时可以接着看，历史对话也可以查看已保存的思考内容。长代码块会跟随新输出滚到底部，在代码块内向上翻阅会暂停跟随，滚回底部后恢复。
 
@@ -92,11 +99,17 @@ npm --prefix frontend run test:e2e
 
 已发送的提问、模型回答和代码块都有复制图标，悬停时显示「复制」。复制回答会保留 Markdown 格式，并排除单独展示的思考内容。点击代码块右上角的图标可单独复制该段代码。流式输出时也可以复制点击时已显示的内容。
 
-会话归属和删除记录均按登录用户校验。后端使用 Pydantic AI 的 SQLite 会话存储保存模型上下文，同一会话的请求依次处理。请以单个 API 工作进程运行。云端单实例部署时，把数据库目录挂载到持久卷，并在启动后端前设置路径。下面是 PowerShell 的写法。
+会话归属和删除记录均按登录用户校验。同一会话依次处理，流式事件和任务由一个 Harness worker 协调。
+
+### 迁移已有数据
+
+停止旧 Harness 的写入，用 SQLite 在线备份 API 或 `.backup` 生成一致快照，同时备份原工作区目录。创建 UTF-8 PostgreSQL 数据库（15 或以上），配置连接后执行：
 
 ```powershell
-$env:MOEGAL_DB_PATH = 'D:\moegal-data\moegal.sqlite3'
+uv run --locked python -m moegal_factory.migrate <SQLite快照路径>
 ```
+
+迁移工具以只读方式打开多用户版本的快照，把账号、会话、文件归属和删除记录在一个事务中导入空目标数据库。会话条目将重建 PostgreSQL 所需的历史根引用。按原布局把工作区复制到文件服务的持久目录并核对目录清单和 SHA-256。启动 Harness 前核对表行数和登录、聊天、项目读写。在切换后同时备份 PostgreSQL 和持久目录；回退时先停写，单独保存并核对切换后新增的数据。
 
 ## HTTP 接口
 

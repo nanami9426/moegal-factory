@@ -1,11 +1,11 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel, StringConstraints
 
 from ..auth.routes import CurrentUser
-from .files import DirectoryEntry, TextFile
+from filesystem_service.contracts import DirectoryEntry, TextFile
 from .store import Workspace
 
 router = APIRouter(prefix="/workspaces", tags=["项目"])
@@ -16,13 +16,14 @@ class CreateWorkspace(BaseModel):
 
 
 @router.get("")
-def list_workspaces(request: Request, user: CurrentUser) -> list[Workspace]:
-    return request.app.state.workspaces.list(user.id)
+async def list_workspaces(request: Request, user: CurrentUser) -> list[Workspace]:
+    return await request.app.state.workspaces.list(user.id)
 
 
 @router.post("", status_code=201)
-def create_workspace(body: CreateWorkspace, request: Request, user: CurrentUser) -> Workspace:
-    return request.app.state.workspaces.create(user.id, body.name)
+async def create_workspace(body: CreateWorkspace, request: Request, user: CurrentUser,
+                           idempotency_key: Annotated[UUID | None, Header()] = None) -> Workspace:
+    return await request.app.state.workspaces.create(user.id, body.name, idempotency_key)
 
 
 @router.delete("/{workspace_id}", status_code=204, summary="永久删除项目及其聊天和文件")
@@ -32,10 +33,12 @@ async def remove_workspace(workspace_id: UUID, request: Request, user: CurrentUs
 
 
 @router.get("/{workspace_id}/files")
-def list_directory(workspace_id: UUID, request: Request, user: CurrentUser, path: str = "") -> list[DirectoryEntry]:
-    return request.app.state.workspaces.open(user.id, workspace_id).list_directory(path)
+async def list_directory(workspace_id: UUID, request: Request, user: CurrentUser, path: str = "") -> list[DirectoryEntry]:
+    files = await request.app.state.workspaces.open(user.id, workspace_id)
+    return await files.list_directory(path)
 
 
 @router.get("/{workspace_id}/file")
-def read_file(workspace_id: UUID, path: str, request: Request, user: CurrentUser) -> TextFile:
-    return request.app.state.workspaces.open(user.id, workspace_id).read_file(path)
+async def read_file(workspace_id: UUID, path: str, request: Request, user: CurrentUser) -> TextFile:
+    files = await request.app.state.workspaces.open(user.id, workspace_id)
+    return await files.read_file(path)
