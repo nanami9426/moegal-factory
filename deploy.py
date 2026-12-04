@@ -209,6 +209,7 @@ Wants=network-online.target
 User={account}
 Group={account}
 WorkingDirectory={unit_path(ROOT)}
+Environment="HOME={unit_path(PROJECTS[role] / '.local')}"
 ExecStart="{unit_path(python)}" -m {module}
 Restart=on-failure
 RestartSec=3
