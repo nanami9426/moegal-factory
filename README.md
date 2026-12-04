@@ -4,7 +4,7 @@
 
 ## 新机部署
 
-克隆仓库后，在仓库根目录运行 `python deploy.py <服务> <命令>`。Windows 使用 Python 3.11+，Linux 可将命令中的 `python` 换成 `python3`。启动 Harness 需要 Git、uv、Node.js 22.12+ 和 npm，SSH 模式还需要 OpenSSH 客户端。后端使用 uv 按锁文件安装 Python 3.14 环境。安装 Filesystem 只需 Git、Python 3.11+ 和 uv。Linux 常驻服务需要 systemd。
+克隆仓库后，在仓库根目录运行 `python deploy.py <服务> <命令>`。Windows 使用 Python 3.11+，Linux 可将命令中的 `python` 换成 `python3`。启动 Harness 需要 Git、uv、Node.js 22.12+ 和 npm，SSH 模式还需要 OpenSSH 客户端。部署工具用 uv 按锁文件安装依赖，优先复用启动工具的 Python 3.11–3.14，其他版本使用 uv 提供的 3.14。安装 Filesystem 只需 Git、Python 3.11+ 和 uv。Linux 常驻服务需要 systemd。
 
 ```sh
 git clone https://github.com/nanami9426/moegal-factory.git

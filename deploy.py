@@ -89,11 +89,12 @@ def build_web():
         built.write_text(digest.hexdigest())
 
 
-def prepare(role):
+def prepare(role, system_service=False):
     directory = PROJECTS[role]
-    env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(directory / ".venv"),
-               UV_PYTHON_INSTALL_DIR=str(directory / ".local/python"))
-    version = "3.14" if role == "harness" else sys.executable
+    env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(directory / ".venv"))
+    if system_service:
+        env["UV_PYTHON_INSTALL_DIR"] = str(directory / ".local/python")
+    version = sys.executable if (3, 11) <= sys.version_info[:2] <= (3, 14) else "3.14"
     run(executable("uv"), "sync", "--locked", "--project", directory, "--python", version, env=env)
     if role == "harness":
         build_web()
@@ -250,7 +251,7 @@ def main():
         return status(role, config)
     if action == "install" and (sys.platform != "linux" or os.getuid() != 0):
         raise ValueError("install 需要在 Linux systemd 主机上以 root 运行")
-    python = prepare(role)
+    python = prepare(role, system_service=action == "install")
     module = "moegal_factory" if role == "harness" else "filesystem_service"
     if action == "install":
         install(role, config, python, module)
