@@ -7,6 +7,7 @@ from uuid import UUID
 import asyncpg
 import httpx
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from .auth.http import install_auth
 from .auth.routes import router as auth_router
@@ -14,7 +15,8 @@ from .auth.store import AuthStore
 from .chat.routes import router as chat_router
 from .chat.service import Sessions
 from .chat.store import ChatStore
-from .config import Settings
+from .config import ROOT, Settings
+from .tunnel import open_tunnel
 from .database import initialize
 from .harness.agent import MissingProviderKey, create_agent, create_provider, create_title_agent
 from .http import install_http_handlers
@@ -50,7 +52,14 @@ async def reconcile(sessions):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = Settings.load()
+    app.state.server = settings.server
+    web = ROOT / "frontend" / "dist"
+    if (web / "index.html").is_file() and not getattr(app.state, "web_mounted", False):
+        app.mount("/", StaticFiles(directory=web, html=True), name="web")
+        app.state.web_mounted = True
     async with AsyncExitStack() as stack:
+        if settings.ssh.enabled:
+            await stack.enter_async_context(open_tunnel(settings))
         pool = await stack.enter_async_context(asyncpg.create_pool(
             settings.database.dsn.get_secret_value(), min_size=1, max_size=5, timeout=5, command_timeout=10))
         await initialize(pool)
@@ -58,7 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.auth = AuthStore(pool)
         app.state.workspaces = Workspaces(pool, client)
         try:
-            provider = create_provider()
+            provider = create_provider(settings.model.api_key.get_secret_value())
         except MissingProviderKey:
             app.state.agent = app.state.catalog = title_agent = None
         else:

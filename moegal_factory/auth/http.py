@@ -1,4 +1,3 @@
-import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 
@@ -16,7 +15,7 @@ def install_auth(app: FastAPI) -> None:
     async def same_origin_writes(request: Request, call_next: RequestResponseEndpoint):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
-            allowed = os.environ.get("MOEGAL_PUBLIC_ORIGIN") or str(request.base_url).rstrip("/")
+            allowed = request.app.state.server.public_origin or str(request.base_url).rstrip("/")
             if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin != allowed):
                 return JSONResponse(status_code=403, content={"detail": "请求来源无效。"})
         return await call_next(request)

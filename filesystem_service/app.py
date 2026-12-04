@@ -1,4 +1,3 @@
-import os
 import secrets
 import shutil
 from contextlib import asynccontextmanager
@@ -12,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .contracts import WorkspaceError
+from .config import Settings
 from .files import WorkspaceFiles, file_errors, safe_stat
 
 
@@ -24,8 +24,13 @@ class WriteText(BaseModel):
 def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.root = (root or Path(os.environ["MOEGAL_WORKSPACE_ROOT"])).resolve()
-        app.state.token = token or os.environ["MOEGAL_FILESYSTEM_TOKEN"]
+        if root is None or token is None:
+            settings = Settings.load()
+            app.state.root = settings.workspace_root
+            app.state.token = settings.token
+        else:
+            app.state.root = root.resolve()
+            app.state.token = token
         if not app.state.token:
             raise ValueError("Missing filesystem service token")
         app.state.root.mkdir(parents=True, exist_ok=True)
@@ -36,6 +41,11 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             raise HTTPException(401, "Invalid service credential")
 
     api = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
+
+    @api.get("/health")
+    def health():
+        return {"service": "filesystem"}
+
     locks: WeakValueDictionary[UUID, Lock] = WeakValueDictionary()
     registry_lock = Lock()
 

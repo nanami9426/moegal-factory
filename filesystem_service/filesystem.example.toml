@@ -1,0 +1,7 @@
+[server]
+host = "127.0.0.1"
+port = 5001
+
+[filesystem]
+workspace_root = "/srv/moegal/workspaces"
+token = "GENERATE_ON_INIT"

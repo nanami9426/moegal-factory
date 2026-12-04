@@ -1,5 +1,4 @@
 import asyncio
-import os
 import asyncpg
 import unittest
 from unittest.mock import patch
@@ -11,16 +10,15 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ThinkingPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from moegal_factory.harness.agent import create_agent
+from moegal_factory.harness.agent import create_provider
 from tests.services import test_services
 from moegal_factory.app import app
 
 
 class AgentConfigTests(unittest.TestCase):
     def test_missing_key(self):
-        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}):
-            with self.assertRaisesRegex(RuntimeError, "DEEPSEEK_API_KEY"):
-                create_agent()
+        with self.assertRaisesRegex(RuntimeError, "model.api_key"):
+            create_provider("")
 
 
 class RestartTests(unittest.IsolatedAsyncioTestCase):

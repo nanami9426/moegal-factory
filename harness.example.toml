@@ -1,9 +1,27 @@
+[server]
+host = "127.0.0.1"
+port = 5000
+public_origin = ""
+secure_cookie = false
+
 [database]
-dsn = "postgresql://moegal:CHANGE_ME@127.0.0.1:15432/moegal_app"
+dsn = "postgresql://moegal:CHANGE_ME@127.0.0.1:5432/moegal_app"
+test_dsn = ""
 
 [filesystem]
-url = "http://127.0.0.1:15001"
+url = "http://127.0.0.1:5001"
 token = "CHANGE_ME"
+
+[model]
+api_key = ""
+
+[ssh]
+enabled = false
+host = ""
+user = "moegal-forward"
+port = 22
+database_port = 5432
+filesystem_port = 5001
 
 [sandbox]
 enabled = false

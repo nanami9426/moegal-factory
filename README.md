@@ -2,30 +2,68 @@
 
 使用 Pydantic AI 调用 DeepSeek 的中文多轮对话服务。React 聊天界面位于 `frontend/`，后端用 PostgreSQL 保存会话和每轮使用的模型。
 
-## 启动
+## 新机部署
 
-Harness 使用 [harness.example.toml](harness.example.toml) 中的数据库 DSN 和文件服务 URL。把实际配置保存在用户私有目录，用 `MOEGAL_CONFIG` 指定绝对路径；省略时读取当前目录的 `harness.toml`。聊天和模型列表还需要 `DEEPSEEK_API_KEY`。在已配置的 Windows 开发机，新终端会继承配置路径；已有 PowerShell 可运行：
+克隆仓库后，在仓库根目录运行 `python deploy.py <服务> <命令>`。Windows 使用 Python 3.11+，Linux 可将命令中的 `python` 换成 `python3`。启动 Harness 需要 Git、uv、Node.js 22.12+ 和 npm，SSH 模式还需要 OpenSSH 客户端。后端使用 uv 按锁文件安装 Python 3.14 环境。安装 Filesystem 只需 Git、Python 3.11+ 和 uv。Linux 常驻服务需要 systemd。
 
-```powershell
-$env:MOEGAL_CONFIG = [Environment]::GetEnvironmentVariable('MOEGAL_CONFIG', 'User')
-uv run --locked --python 3.14 -m moegal_factory
+```sh
+git clone https://github.com/nanami9426/moegal-factory.git
+cd moegal-factory
 ```
 
-Filesystem 通过 `MOEGAL_WORKSPACE_ROOT` 和 `MOEGAL_FILESYSTEM_TOKEN` 配置。独立安装使用 [服务依赖和锁文件](filesystem_service/pyproject.toml)，在仓库根目录运行 `uv run --project filesystem_service --locked python -m filesystem_service`，默认绑定 `127.0.0.1:5001`。使用单个 worker，由同一个进程协调项目文件版本和原子替换。Sandbox 目录预留给后续的执行服务。
+### Windows 或 Linux 本地启动 Harness
 
-Linux 单机部署可使用 [systemd 单元](filesystem_service/moegal-filesystem.service)。把文件服务包复制到 `/opt/moegal-files/filesystem_service`，运行 `UV_PROJECT_ENVIRONMENT=/opt/moegal-files/.venv uv sync --project /opt/moegal-files/filesystem_service --locked`。由 `moegal-files` 服务账号独占持久目录，在权限为 0600 的 `/etc/moegal/filesystem.env` 中设置数据根目录和服务令牌。安装单元后运行 `systemctl enable --now moegal-filesystem`。
+1. 运行 `python deploy.py harness init`，编辑仓库根目录生成的 `harness.toml`。
+2. 填入 Filesystem 地址与服务端令牌、已创建的 UTF-8 PostgreSQL 15+ 数据库连接串。数据库账号需要能在目标库创建表。要使用聊天，填写模型密钥。远程服务仅监听回环地址时，先按下文配置 SSH。
+3. 运行 `python deploy.py harness start`。首次会安装依赖并构建前端。打开 [网页](http://127.0.0.1:5000/) 或 [后端接口文档](http://127.0.0.1:5000/docs)。按 Ctrl+C 同时关闭 Harness 和它启动的 SSH 隧道。
+4. 在另一个终端运行 `python deploy.py harness status` 检查后端、数据库端口和 Filesystem 鉴权。登录已有账号，打开一个项目文件，可验证完整访问链路。
 
-当前部署在 ECS 上以 `moegal-filesystem.service` 和 `postgresql.service` 运行。Windows 登录任务 `MoegalFactoryTunnel` 用受限 SSH 账号自动转发和重连。本地 `15001` 对应文件服务，`15432` 对应 PostgreSQL。可用 `Get-ScheduledTask -TaskName MoegalFactoryTunnel` 查看隧道状态。更换执行机时配置服务地址和凭证即可。
+### Linux 上线 Harness
 
-在另一个终端启动前端。
+将仓库克隆在专用系统账号可以遍历的路径，例如 `/opt/moegal_factory`。用管理员账号初始化并填写同一份配置，然后运行：
 
-```powershell
-cd frontend
-npm ci
-npm run dev
+```sh
+sudo python3 deploy.py harness install
+sudo python3 deploy.py harness status
+journalctl -u moegal-harness -n 50
 ```
 
-前端开发服务器使用 5173 端口，将聊天、模型和历史请求转发到默认监听 5000 端口的后端。打开[本地聊天界面](http://127.0.0.1:5173/)或[后端接口文档](http://127.0.0.1:5000/docs)。
+工具会创建 `moegal-harness` 运行账号、构建网页、安装 systemd 单元并启用开机启动。网页和 API 共用 `server.port`。对外提供 HTTPS 时，让已有反向代理将站点流量（包括 SSE 流）转给该端口，填写 `public_origin` 并启用 `secure_cookie`。修改配置后执行 `sudo systemctl restart moegal-harness`。更新代码使用 `git pull --ff-only` 后重新执行 `install`。
+
+### 项目配置
+
+真实配置和私钥保存在当前克隆中，Git 只跟踪模板。重复执行 `init` 会保留已有配置。部署目录和虚拟环境随各服务独立管理。
+
+| 配置位置 | 用途 |
+|---|---|
+| `harness.toml` 的 `[server]` | 网页与 API 的监听主机、端口，外部站点来源和 HTTPS Cookie 设置。 |
+| `[database]` | `dsn` 连接正式库，`test_dsn` 仅在运行测试时填写，使用独立数据库。连接串中的密码按 URL 规则编码。 |
+| `[filesystem]` | `url` 是 Harness 能访问的网关地址，`token` 取自服务器的 `filesystem.toml`。 |
+| `[model]` 与 `[sandbox]` | `api_key` 用于 DeepSeek 聊天和模型列表；`sandbox.enabled` 当前设为 `false`。 |
+| `[ssh]` 和 `.local/ssh/` | 可选隧道的 ECS 主机、登录用户、SSH 端口、两个远端服务端口，以及私钥和主机公钥。 |
+| `filesystem_service/filesystem.toml` | 文件服务部署机的监听地址、服务令牌、外部工作区绝对路径。 |
+
+模板见 [Harness 配置](harness.example.toml)。配置的查找位置由代码所在目录决定。全新安装需要提供实际凭证；更新项目代码会保留本机的真实配置。
+
+### 连接仅监听本机的 ECS 服务
+
+Harness 在 ECS 宿主机运行或可通过私网直接访问时，设置 `ssh.enabled = false` 并填可达的 DSN 和 URL。要从 Windows 或另一台 Linux 主机使用 SSH 转发，设置以下字段：
+
+| 字段 | 当前部署的值 |
+|---|---|
+| `database.dsn` 的主机和端口 | `127.0.0.1:15432` |
+| `filesystem.url` | `http://127.0.0.1:15001` |
+| `ssh.enabled`、`ssh.host`、`ssh.user` | `true`、ECS 的 SSH 主机名或 IP、`moegal-forward` |
+| `ssh.port`、`ssh.database_port`、`ssh.filesystem_port` | `22`、`5432`、`5001` |
+
+首次接入时，在项目内创建 `.local/ssh/`，执行 `ssh-keygen -t ed25519 -f .local/ssh/id_ed25519`。无人值守服务使用专用密钥，私钥只给运行账号读取。由 ECS 管理员将公钥加入专用转发账号的 `authorized_keys`，限制为这两个目的端口，例如公钥行前缀 `restrict,port-forwarding,permitopen="127.0.0.1:5432",permitopen="127.0.0.1:5001"`。管理员还应将该账号限制为仅可本地转发并禁用交互会话。
+
+从已信任的管理连接取得服务器的 SSH 主机公钥（如 `/etc/ssh/ssh_host_ed25519_key.pub`），在项目内的 `.local/ssh/known_hosts` 写入一行 `主机名 ssh-ed25519 公钥内容`。非默认 SSH 端口使用 `[主机名]:端口`。启动 Harness 会建立隧道；运行中断线会重连。端口已占用、主机指纹或认证失败会显示原因。
+
+### Filesystem 和 Sandbox
+
+- [Filesystem 新机部署、配置字段和接口验证](filesystem_service/README.md)
+- [Sandbox 部署入口与实现状态](sandbox_service/README.md)
 
 ## 开发导航
 
@@ -51,7 +89,7 @@ npm run dev
 2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件工具](moegal_factory/workspaces/tools.py) · [文件网关](filesystem_service/files.py)
 3. 文件面板通过项目的 `/files` 和 `/file` 接口列目录、读正文，服务端重新检查项目归属后访问同一网关。[文件面板](frontend/src/workspaces/file-panel.tsx) · [项目路由](moegal_factory/workspaces/routes.py)
 
-后端回归用例在 [tests](tests/)，浏览器用例在 [frontend/tests](frontend/tests/)，按 chat、models、workspaces 和 streaming 查找。使用具有建 schema 权限的独立 PostgreSQL 测试库，设置 `MOEGAL_TEST_DSN`。每个用例创建并清理自己的 schema。浏览器真实后端用例使用相同设置。在仓库根目录运行以下检查。
+后端回归用例在 [tests](tests/)，浏览器用例在 [frontend/tests](frontend/tests/)，按 chat、models、workspaces 和 streaming 查找。使用具有建 schema 权限的独立 PostgreSQL 测试库，填写 `harness.toml` 的 `database.test_dsn`；启用 SSH 时先保持 Harness 运行以提供转发端口。每个用例创建并清理自己的 schema。浏览器真实后端用例使用相同设置。在仓库根目录运行以下检查。
 
 ```powershell
 uv run --locked python -m unittest discover -s tests
@@ -65,7 +103,7 @@ npm --prefix frontend run test:e2e
 
 认证代码位于 `moegal_factory/auth/`，提供 `POST /auth/register`、`POST /auth/login`、`GET /auth/me` 和 `POST /auth/logout`。注册和登录接收 `{"username":"用户名","password":"密码"}`，成功后返回用户 ID 和用户名，客户端须保存并随请求发送登录 Cookie。退出会撤销当前 Cookie。所有模型和聊天接口都要求登录。
 
-账号、登录会话以及聊天和项目元数据保存在 Harness 配置指定的 PostgreSQL 数据库。HTTPS 部署时设置 `MOEGAL_COOKIE_SECURE=1`。如果反向代理改写 Host，请将 `MOEGAL_PUBLIC_ORIGIN` 设为浏览器中的完整站点来源（协议与主机，可带端口，末尾无斜杠）。
+账号、登录会话以及聊天和项目元数据保存在 Harness 配置指定的 PostgreSQL 数据库。HTTPS 部署时设置 `server.secure_cookie = true`。如果反向代理改写 Host，请将 `server.public_origin` 设为浏览器中的完整站点来源（协议与主机，可带端口，末尾无斜杠）。
 
 ## 项目工作区（无沙箱模式）
 
@@ -73,7 +111,7 @@ npm --prefix frontend run test:e2e
 
 在新聊天页，模型左侧可以选择「普通聊天」或具体项目。切换时会保留已经输入的文字，发送第一条消息时确定聊天归属。在项目聊天中，可以让鸽酱「把角色设定保存到 `角色/主角.md`」，再从右上角的文件夹图标查看正文。同一项目的其他对话也可以继续修改这个文件。
 
-项目所有者、删除标记与会话绑定保存在 PostgreSQL。项目文件归 Filesystem 管理，存放在 `MOEGAL_WORKSPACE_ROOT/<用户 UUID>/<项目 UUID>/`。删除会话只清除聊天记录。项目创建和删除跨服务进行，Harness 保存待完成状态，并在服务可用后重试。网页重试创建时会发送同一 `Idempotency-Key`。
+项目所有者、删除标记与会话绑定保存在 PostgreSQL。项目文件归 Filesystem 管理，存放在 `<workspace_root>/<用户 UUID>/<项目 UUID>/`。删除会话只清除聊天记录。项目创建和删除跨服务进行，Harness 保存待完成状态，并在服务可用后重试。网页重试创建时会发送同一 `Idempotency-Key`。
 
 项目会话提供 `list_directory`、`read_file` 和 `write_file` 三个文件工具，使用项目内的相对路径。读写支持最大 256 KiB 的 UTF-8 文本。创建时 `expected_version` 为 null，修改现有文件时必须使用读取时返回的版本。文件写入成功后即可在面板中查看，即使本轮模型随后中断也会保留。
 
@@ -100,16 +138,6 @@ Harness 启动时在已配置的 UTF-8 PostgreSQL 数据库中初始化表结构
 已发送的提问、模型回答和代码块都有复制图标，悬停时显示「复制」。复制回答会保留 Markdown 格式，并排除单独展示的思考内容。点击代码块右上角的图标可单独复制该段代码。流式输出时也可以复制点击时已显示的内容。
 
 会话归属和删除记录均按登录用户校验。同一会话依次处理，流式事件和任务由一个 Harness worker 协调。
-
-### 迁移已有数据
-
-停止旧 Harness 的写入，用 SQLite 在线备份 API 或 `.backup` 生成一致快照，同时备份原工作区目录。创建 UTF-8 PostgreSQL 数据库（15 或以上），配置连接后执行：
-
-```powershell
-uv run --locked python -m moegal_factory.migrate <SQLite快照路径>
-```
-
-迁移工具以只读方式打开多用户版本的快照，把账号、会话、文件归属和删除记录在一个事务中导入空目标数据库。会话条目将重建 PostgreSQL 所需的历史根引用。按原布局把工作区复制到文件服务的持久目录并核对目录清单和 SHA-256。启动 Harness 前核对表行数和登录、聊天、项目读写。在切换后同时备份 PostgreSQL 和持久目录；回退时先停写，单独保存并核对切换后新增的数据。
 
 ## HTTP 接口
 

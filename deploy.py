@@ -1,0 +1,273 @@
+"""Manage a Moegal checkout with Python 3.11+ (standard library only)."""
+import argparse
+import hashlib
+import http.client
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+FS = ROOT / "filesystem_service"
+WEB = ROOT / "frontend"
+LOCAL = ROOT / ".local"
+PROJECTS = {"harness": ROOT, "filesystem": FS}
+ACCOUNTS = {"harness": "moegal-harness", "filesystem": "moegal-files"}
+
+
+def config_file(role):
+    return PROJECTS[role] / f"{role}.toml"
+
+
+def run(*args, cwd=ROOT, **kwargs):
+    return subprocess.run(args, cwd=cwd, check=True, **kwargs)
+
+
+def executable(name):
+    path = shutil.which(name)
+    if not path:
+        raise ValueError(f"缺少 {name}，请按 README 安装后重试")
+    return path
+
+
+def initialize(role):
+    path = config_file(role)
+    template = path.with_suffix(".example.toml").read_text(encoding="utf-8")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(template.replace("GENERATE_ON_INIT", secrets.token_urlsafe(32)))
+    except FileExistsError:
+        pass
+    print(f"配置文件 {path}")
+    for name in (["uv", "node", "npm", "ssh"] if role == "harness" else ["uv"]):
+        found = shutil.which(name) or "未找到"
+        print(f"{name}: {found}")
+
+
+def read_config(role):
+    path = config_file(role)
+    if not path.is_file():
+        raise ValueError(f"请先运行 python deploy.py {role} init，填写 {path}")
+    with path.open("rb") as stream:
+        config = tomllib.load(stream)
+    if role == "filesystem":
+        from filesystem_service.config import Settings
+        Settings.load()
+    elif "CHANGE_ME" in config["database"]["dsn"] or config["filesystem"]["token"] in ("", "CHANGE_ME"):
+        raise ValueError(f"请在 {path} 填入真实数据库连接串和 Filesystem 令牌")
+    return config
+
+
+def build_web():
+    npm = executable("npm.cmd" if os.name == "nt" else "npm")
+    LOCAL.mkdir(exist_ok=True)
+    lock = (WEB / "package-lock.json").read_bytes()
+    dependencies = hashlib.sha256(lock + (WEB / "package.json").read_bytes())
+    installed = LOCAL / "npm.sha256"
+    if not (WEB / "node_modules").is_dir() or not installed.exists() or installed.read_text() != dependencies.hexdigest():
+        run(npm, "ci", "--include=dev", cwd=WEB)
+        installed.write_text(dependencies.hexdigest())
+    digest = dependencies.copy()
+    inputs = [item for item in WEB.iterdir() if item.is_file()]
+    for directory in ("src", "public"):
+        inputs.extend((WEB / directory).rglob("*"))
+    for item in sorted(inputs):
+        if item.is_file():
+            digest.update(str(item.relative_to(WEB)).encode())
+            digest.update(item.read_bytes())
+    built = LOCAL / "web.sha256"
+    if not (WEB / "dist/index.html").is_file() or not built.exists() or built.read_text() != digest.hexdigest():
+        run(npm, "run", "build", cwd=WEB)
+        built.write_text(digest.hexdigest())
+
+
+def prepare(role):
+    directory = PROJECTS[role]
+    env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(directory / ".venv"),
+               UV_PYTHON_INSTALL_DIR=str(directory / ".local/python"))
+    version = "3.14" if role == "harness" else sys.executable
+    run(executable("uv"), "sync", "--locked", "--project", directory, "--python", version, env=env)
+    if role == "harness":
+        build_web()
+    return directory / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def http_status(host, port, route, token="", https=False):
+    connection = (http.client.HTTPSConnection if https else http.client.HTTPConnection)(host, port, timeout=3)
+    try:
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        connection.request("GET", route, headers=headers)
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+def local_health(role, config):
+    server = config["server"]
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(server["host"], server["host"])
+    if role == "filesystem":
+        return http_status(host, server["port"], "/health", config["filesystem"]["token"])
+    return http_status(host, server["port"], "/openapi.json")
+
+
+def status(role, config):
+    server = config["server"]
+    print(f"配置 {config_file(role)}\n服务 {server['host']}:{server['port']}")
+    if role == "filesystem":
+        print("工作区", config["filesystem"]["workspace_root"])
+    good = True
+    try:
+        code = local_health(role, config)
+        print("服务 HTTP", code)
+        good = code == 200
+    except OSError:
+        print("服务未连通")
+        good = False
+    if role == "harness":
+        db = urlsplit(config["database"]["dsn"])
+        fs = urlsplit(config["filesystem"]["url"])
+        try:
+            with socket.create_connection((db.hostname, db.port or 5432), timeout=3):
+                print(f"PostgreSQL {db.hostname}:{db.port or 5432} TCP 已连接")
+        except OSError:
+            print("PostgreSQL 未连通")
+            good = False
+        try:
+            code = http_status(fs.hostname, fs.port, fs.path.rstrip("/") + "/health",
+                               config["filesystem"]["token"], fs.scheme == "https")
+            print(f"Filesystem {fs.hostname} HTTP {code}")
+            good = good and code == 200
+        except OSError:
+            print("Filesystem 未连通")
+            good = False
+    return 0 if good else 1
+
+
+def install(role, config, python, module):
+    import pwd
+
+    account = ACCOUNTS[role]
+    try:
+        user = pwd.getpwnam(account)
+    except KeyError:
+        run("useradd", "--system", "--user-group", "--no-create-home", "--shell", executable("nologin"), account)
+        user = pwd.getpwnam(account)
+
+    path = config_file(role)
+    os.chown(path, 0, user.pw_gid)
+    path.chmod(0o640)
+    writable = ""
+    if role == "filesystem":
+        from filesystem_service.config import Settings
+        workspace = Settings.load().workspace_root
+        if workspace.exists() and workspace.stat().st_uid != user.pw_uid and any(workspace.iterdir()):
+            raise ValueError("现有非空工作区必须已由 moegal-files 持有，请核对路径与属主")
+        workspace.mkdir(parents=True, exist_ok=True)
+        os.chown(workspace, user.pw_uid, user.pw_gid)
+        workspace.chmod(0o700)
+        writable = f'ReadWritePaths="{unit_path(workspace)}"'
+    elif config.get("ssh", {}).get("enabled"):
+        ssh_dir = LOCAL / "ssh"
+        for item, mode in [(ssh_dir, 0o750), (ssh_dir / "id_ed25519", 0o640), (ssh_dir / "known_hosts", 0o640)]:
+            os.chown(item, 0, user.pw_gid)
+            item.chmod(mode)
+
+    # Verify that the installed interpreter and private config are accessible to the service account.
+    run("runuser", "-u", account, "--", python, "-c", f"from {module}.config import Settings; Settings.load()")
+    name = f"moegal-{role}.service"
+    unit = Path("/etc/systemd/system") / name
+    content = f"""[Unit]
+Description=Moegal {role}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={account}
+Group={account}
+WorkingDirectory={unit_path(ROOT)}
+ExecStart="{unit_path(python)}" -m {module}
+Restart=on-failure
+RestartSec=3
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+UMask=0077
+{writable}
+
+[Install]
+WantedBy=multi-user.target
+"""
+    with tempfile.NamedTemporaryFile(mode="w", dir=unit.parent, delete=False) as stream:
+        stream.write(content)
+    temporary = Path(stream.name)
+    try:
+        temporary.chmod(0o644)
+        temporary.replace(unit)
+    finally:
+        temporary.unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", name)
+    run("systemctl", "restart", name)
+    for _ in range(60):
+        try:
+            if local_health(role, config) == 200:
+                print(f"{name} 已启动")
+                return
+        except OSError:
+            pass
+        time.sleep(.5)
+    raise ValueError(f"服务未就绪，请运行 journalctl -u {name} -n 50")
+
+
+def unit_path(path):
+    value = str(path)
+    if any(c in value for c in '\n\r"\\'):
+        raise ValueError(f"systemd 路径包含不支持的字符: {path}")
+    return value.replace("%", "%%").replace("$", "$$")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role", choices=[*PROJECTS, "sandbox"])
+    parser.add_argument("action", choices=["init", "start", "install", "status"])
+    args = parser.parse_args()
+    role, action = args.role, args.action
+    if role == "sandbox":
+        raise ValueError("Sandbox 尚未实现，见 sandbox_service/README.md")
+    if action == "init":
+        initialize(role)
+        return 0
+    config = read_config(role)
+    if action == "status":
+        return status(role, config)
+    if action == "install" and (sys.platform != "linux" or os.getuid() != 0):
+        raise ValueError("install 需要在 Linux systemd 主机上以 root 运行")
+    python = prepare(role)
+    module = "moegal_factory" if role == "harness" else "filesystem_service"
+    if action == "install":
+        install(role, config, python, module)
+        return 0
+    os.chdir(ROOT)
+    args = [str(python), "-m", module]
+    if os.name != "nt":
+        os.execv(python, args)
+    child = subprocess.Popen(args)
+    try:
+        return child.wait()
+    except KeyboardInterrupt:
+        return child.wait(timeout=20)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

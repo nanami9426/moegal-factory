@@ -1,4 +1,3 @@
-import os
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -39,7 +38,7 @@ async def set_login(request: Request, response: Response, token: str) -> None:
     if old:
         await request.app.state.auth.revoke(old)
     response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="lax",
-                        secure=request.url.scheme == "https" or os.environ.get("MOEGAL_COOKIE_SECURE") == "1")
+                        secure=request.url.scheme == "https" or request.app.state.server.secure_cookie)
 
 
 @router.post("/register", status_code=201)
@@ -76,5 +75,5 @@ async def logout(request: Request, user: CurrentUser) -> Response:
     await request.app.state.auth.revoke(current_token(request))
     response = Response(status_code=204)
     response.delete_cookie(COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https"
-                           or os.environ.get("MOEGAL_COOKIE_SECURE") == "1")
+                           or request.app.state.server.secure_cookie)
     return response

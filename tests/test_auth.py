@@ -1,7 +1,5 @@
 import asyncio
-import os
 import unittest
-from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -15,7 +13,6 @@ from moegal_factory.auth.store import token_digest
 class Accounts(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await self.enterAsyncContext(test_services())
-        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"))

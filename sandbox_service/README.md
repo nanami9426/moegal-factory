@@ -1,3 +1,5 @@
-# Sandbox 服务
+# Sandbox 沙箱服务
 
-此目录预留给独立执行服务。后续由 Harness 按需申请隔离实例并执行工具，项目输入与产物通过 Filesystem 服务传输。本版配置为 `enabled = false`。
+本目录预留给后续的执行服务。当前 Harness 支持直接使用 Filesystem，`harness.toml` 中保持 `[sandbox]` 的 `enabled = false`。
+
+在仓库根目录使用统一入口 `python deploy.py sandbox status`。当前 `init`、`start`、`install` 和 `status` 都会提示“Sandbox 尚未实现”并返回非零退出码。

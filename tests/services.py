@@ -1,4 +1,3 @@
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +15,10 @@ from moegal_factory.config import Settings
 @asynccontextmanager
 async def test_services(root: Path | None = None):
     # Each test gets its own schema, including browser fixtures in concurrent processes.
-    dsn = os.environ["MOEGAL_TEST_DSN"]
+    config = Settings.load()
+    dsn = config.database.test_dsn.get_secret_value()
+    if not dsn or urlsplit(dsn).path == urlsplit(config.database.dsn.get_secret_value()).path:
+        raise ValueError("请在 harness.toml 中配置独立测试库 database.test_dsn")
     schema = "test_" + uuid4().hex
     admin = await asyncpg.connect(dsn, timeout=5)
     try:
