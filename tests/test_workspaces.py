@@ -100,6 +100,33 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(preview.json()["content"], "小夏：动画师")
             self.assertEqual((await self.a.get(self.base + "/files")).json(), [{"name": "角色", "kind": "directory"}])
 
+    async def test_tools_seen_by_the_model_in_both_chat_transports(self):
+        sandbox = AsyncMock(spec=httpx.AsyncClient)
+        file_names = {"list_directory", "read_file", "write_file"}
+        cases = (
+            (None, None, set()),
+            (self.id, None, file_names),
+            (None, sandbox, {"run_command"}),
+            (self.id, sandbox, file_names | {"run_command"}),
+        )
+        for project, client, expected in cases:
+            with self.subTest(project=project, sandbox=client is not None):
+                app.state.sessions.sandbox = client
+                body = {"message": "工具", "workspace_id": project}
+                reply = await self.a.post("/chat", json=body)
+                reply.raise_for_status()
+
+                session = "/sessions/" + str(uuid4())
+                submitted = await self.a.put(session + "/turns/" + str(uuid4()), json={**body, "create_session": True})
+                submitted.raise_for_status()
+                (await self.a.get(session + "/events")).raise_for_status()
+                detail = (await self.a.get(session)).json()
+                for answer in (reply.json()["reply"], detail["turns"][0]["assistant"]):
+                    self.assertCountEqual(answer.split(",") if answer != "普通聊天" else [], expected)
+
+        sandbox.put.assert_not_called()
+        sandbox.delete.assert_not_called()
+
     async def test_authorization_binding_and_plain_chat(self):
         self.assertEqual((await self.b.get("/workspaces")).json(), [])
         for path in ("/files", "/file?path=brief.md"):

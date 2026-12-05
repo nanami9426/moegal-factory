@@ -1,4 +1,5 @@
 """Exercise both public chat transports. Opt in to a deployed runtime with MOEGAL_TEST_LIVE_SANDBOX=1."""
+import asyncio
 import json
 import os
 import unittest
@@ -6,13 +7,15 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
-from pydantic_ai import Agent
+from pydantic_ai import Agent, Conversation
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from moegal_factory.app import app, filesystem_client
 from moegal_factory.config import Settings
-from moegal_factory.harness.shell import Execution, ShellTurn
+from moegal_factory.harness.run import ChatRun
+from moegal_factory.harness.shell import Execution
+from moegal_factory.harness.tools import prepare_tools
 from tests.services import test_services
 
 
@@ -37,13 +40,45 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_preserves_previous_command_without_contacting_the_service(self):
         previous = Execution(id=str(uuid4()), command="echo 1 >> result", status="completed", exit_code=0)
         client = AsyncMock()
-        turn = ShellTurn(client, str(uuid4()), None, [previous], AsyncMock())
-        tool = turn.tools().tools["run_command"].function
-        self.assertEqual((await tool(previous.command))["exit_code"], 0)
-        self.assertEqual((await tool("other command"))["status"], "interrupted")
-        await turn.close()
+        async with prepare_tools(files=None, sandbox=client, owner=str(uuid4()), executions=[previous]) as toolsets:
+            tool = toolsets[0].tools["run_command"].function
+            self.assertEqual((await tool(previous.command))["exit_code"], 0)
+            self.assertEqual((await tool("other command"))["status"], "interrupted")
         client.put.assert_not_called()
         client.delete.assert_not_called()
+
+    async def test_cancelled_reply_releases_the_started_sandbox(self):
+        async def consume_stream(run):
+            async with run.stream("run", Conversation(), str(uuid4())) as events:
+                async for _ in events:
+                    pass
+
+        for streaming in (False, True):
+            with self.subTest(streaming=streaming):
+                started = asyncio.Event()
+                requests = []
+
+                async def sandbox(request):
+                    requests.append(request)
+                    if request.method == "PUT":
+                        started.set()
+                        await asyncio.Event().wait()
+                    return httpx.Response(204)
+
+                async with httpx.AsyncClient(base_url="http://sandbox.test", transport=httpx.MockTransport(sandbox)) as client:
+                    owner = str(uuid4())
+                    tools = prepare_tools(files=None, sandbox=client, owner=owner, executions=[])
+                    agent = Agent(FunctionModel(reply, stream_function=stream))
+                    run = ChatRun(agent, owner, str(uuid4()), None, None, tools)
+                    task = asyncio.create_task(consume_stream(run) if streaming else run.reply("run", Conversation()))
+                    try:
+                        await asyncio.wait_for(started.wait(), timeout=5)
+                    finally:
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await asyncio.wait_for(task, timeout=5)
+                self.assertEqual([r.method for r in requests], ["PUT", "DELETE"])
+                self.assertEqual(requests[1].url.path, requests[0].url.path.split("/commands/")[0])
 
     async def test_authenticated_chat_and_stream_history(self):
         live = Settings.load() if os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1" else None

@@ -16,7 +16,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 
 from filesystem_service.contracts import WorkspaceError
 from ..harness.run import ChatRun
-from ..harness.shell import ShellTurn
+from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..workspaces.store import Workspaces
 from .events import SessionChanges
@@ -150,11 +150,8 @@ class Sessions:
             choice, model = await resolve_model()
 
             executions = []
-            async def changed():
-                pass
-            shell = ShellTurn(self.sandbox, owner, str(files.workspace_id) if files else None,
-                              executions, changed) if self.sandbox else None
-            run = ChatRun(agent, owner, key, model, files, shell)
+            tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions)
+            run = ChatRun(agent, owner, key, model, files, tools)
             result = await run.reply(body.message, conversation)
 
             result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
@@ -208,9 +205,9 @@ class Sessions:
                             if tid in pending and pending[tid]["attempt"] == turn.attempt:
                                 pending[tid] = turn.model_dump(mode="json")
                                 await self.store.update(key, metadata=metadata)
-                    shell = ShellTurn(self.sandbox, owner, str(files.workspace_id) if files else None,
-                                      turn.executions, changed) if self.sandbox else None
-                    return await self._queue_turn(ChatRun(agent, owner, key, model, files, shell), record, detail, turn)
+                    tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
+                                          executions=turn.executions, on_change=changed)
+                    return await self._queue_turn(ChatRun(agent, owner, key, model, files, tools), record, detail, turn)
             # Model discovery can wait on the upstream. Allow a delete or retry to win during that wait.
             selection = await resolve_model()
 

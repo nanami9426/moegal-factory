@@ -74,7 +74,8 @@ Harness 在 ECS 宿主机运行或可通过私网直接访问时，设置 `ssh.e
 | 要改的功能 | Python 后端 | React 前端 |
 | --- | --- | --- |
 | 发送、重试、删除、历史与流式回复 | [chat](moegal_factory/chat/) | [chat](frontend/src/chat/) |
-| Agent 提示词与每轮工具装配 | [harness](moegal_factory/harness/) | — |
+| 修改 Agent 提示词 | [agent.py](moegal_factory/harness/agent.py) | — |
+| 查看或新增模型工具、调整启用条件 | [tools.py 中的 prepare_tools](moegal_factory/harness/tools.py) | — |
 | 默认模型、模型列表与选择 | [models](moegal_factory/models/) | [models](frontend/src/models/) |
 | 项目、文件与归属校验 | [workspaces](moegal_factory/workspaces/) | [workspaces](frontend/src/workspaces/) |
 | 注册、登录与身份校验 | [auth](moegal_factory/auth/) | [auth](frontend/src/auth/) |
@@ -87,8 +88,8 @@ Harness 在 ECS 宿主机运行或可通过私网直接访问时，设置 `ssh.e
 
 ### 从 Agent 写文件到面板预览
 
-1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。成功后，`ChatRun.toolsets` 才为本轮装配项目文件工具。[会话绑定](moegal_factory/chat/workspace.py) · [项目归属](moegal_factory/workspaces/store.py) · [工具装配](moegal_factory/harness/run.py)
-2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件工具](moegal_factory/workspaces/tools.py) · [文件网关](filesystem_service/files.py)
+1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。普通回复与流式回复都调用 `prepare_tools()`，为已获授权的项目注册文件工具。沙箱启用时，它也为本轮注册 `run_command`。[会话绑定](moegal_factory/chat/workspace.py) · [项目归属](moegal_factory/workspaces/store.py) · [工具装配](moegal_factory/harness/tools.py)
+2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件客户端](moegal_factory/workspaces/client.py) · [文件网关](filesystem_service/files.py)
 3. 文件面板通过项目的 `/files` 和 `/file` 接口列目录、读正文，服务端重新检查项目归属后访问同一网关。[文件面板](frontend/src/workspaces/file-panel.tsx) · [项目路由](moegal_factory/workspaces/routes.py)
 
 后端回归用例在 [tests](tests/)，浏览器用例在 [frontend/tests](frontend/tests/)，按 chat、models、workspaces 和 streaming 查找。使用具有建 schema 权限的独立 PostgreSQL 测试库，填写 `harness.toml` 的 `database.test_dsn`；启用 SSH 时先保持 Harness 运行以提供转发端口。每个用例创建并清理自己的 schema。浏览器真实后端用例使用相同设置。在仓库根目录运行以下检查。
