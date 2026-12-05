@@ -3,10 +3,13 @@ import { test, chooseModel, flash, pro, turnRoute } from "./chat-fixture"
 
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
   const requests: unknown[] = []
+  let acceptSwitch!: () => void
+  const delayed = new Promise<void>(resolve => { acceptSwitch = resolve })
   const middle = { id: "model-b", name: "模型 B" }
   await page.route("**/models", route => route.fulfill({ json: { default_model: flash.id, models: [flash, middle, pro] } }))
   await page.route(turnRoute, async route => {
     requests.push(route.request().postDataJSON())
+    if (requests.length === 2) await delayed
     await history.reply(route, "**小夏**")
   })
   await page.goto("/")
@@ -38,26 +41,34 @@ test("switches models in a restored conversation and remembers the choice for ne
   const changes = page.locator(".model-change")
   await expect(changes).toHaveCount(0)
   await chooseModel(page, middle.name)
-  const toast = page.getByRole("status").filter({ hasText: "切换到" })
-  await expect(toast).toHaveText(`已从 ${flash.name} 切换到 ${middle.name}`)
-  await chooseModel(page, pro.name)
-  await expect(toast).toHaveText(`已从 ${middle.name} 切换到 ${pro.name}`)
+  await expect(changes).toHaveText([`模型已从 ${flash.name} 切换到 ${middle.name}`])
+  await chooseModel(page, flash.name)
   await expect(changes).toHaveCount(0)
+  await chooseModel(page, middle.name)
+  await chooseModel(page, pro.name)
+  const netSwitch = `模型已从 ${flash.name} 切换到 ${pro.name}`
+  await expect(changes).toHaveText([netSwitch])
   expect(requests).toHaveLength(1)
   await input.fill("名字是？")
   await input.press("Enter")
+  try {
+    await expect(page.locator(".turn").last().locator(".model-change + .user-message")).toContainText("名字是？")
+    await expect(changes).toHaveText([netSwitch])
+    await expect(boldNames).toHaveCount(1)
+  } finally {
+    acceptSwitch()
+  }
   await expect(boldNames).toHaveCount(2)
   await expect(page.locator(".reply-model")).toHaveText([flash.name, pro.name])
-  const netSwitch = `模型已从 ${flash.name} 切换到 ${pro.name}`
   await expect(changes).toHaveText([netSwitch])
   await expect(firstPrompt).toBeInViewport()
   await page.reload()
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${pro.name}` })).toBeVisible()
   await expect(page.locator(".reply-model")).toHaveText([flash.name, pro.name])
   await expect(changes).toHaveText([netSwitch])
-  await expect(toast).toHaveCount(0)
   await chooseModel(page, middle.name)
   await chooseModel(page, pro.name)
+  await expect(changes).toHaveText([netSwitch])
   await input.fill("继续")
   await input.press("Enter")
   await expect(boldNames).toHaveCount(3)
@@ -75,6 +86,32 @@ test("switches models in a restored conversation and remembers the choice for ne
     { message: "名字是？", model: pro.id, create_session: false, attempt: 1 },
     { message: "继续", model: pro.id, create_session: false, attempt: 1 },
     { message: "新的开始", model: pro.id, create_session: true, attempt: 1 },
+  ])
+})
+
+test("keeps the switch above the question when reloading before the first token", async ({ page, history }) => {
+  const session = history.save("上一条提问", "上一条回复")
+  Object.assign(session, { last_reply_model: flash })
+  const next = history.save("现在是什么模型", "", pro, session.session_id)
+  next.turns[1].status = "streaming"
+  await page.goto("/c/" + session.session_id)
+  await expect(page.locator(".turn").last().locator(".model-change + .user-message")).toContainText("现在是什么模型")
+  await page.reload()
+  await expect(page.locator(".model-change")).toHaveText([`模型已从 ${flash.name} 切换到 ${pro.name}`])
+  await expect(page.locator(".turn").last()).toContainText("正在回复")
+})
+
+test("uses the last successful reply when an older question was retried last", async ({ page, history }) => {
+  const session = history.save("较早的提问", "重新生成的回复", pro)
+  history.save("较晚的提问", "先完成的回复", flash, session.session_id)
+  Object.assign(session, { last_reply_model: pro })
+  Object.assign(session.turns[0], { attempt: 2, switched_from: flash })
+  session.turns[1].switched_from = null
+  await page.goto("/c/" + session.session_id)
+  await expect(page.getByRole("button", { name: `选择模型，当前为 ${pro.name}` })).toBeVisible()
+  await chooseModel(page, flash.name)
+  await expect(page.locator(".model-change")).toHaveText([
+    `模型已从 ${flash.name} 切换到 ${pro.name}`, `模型已从 ${pro.name} 切换到 ${flash.name}`,
   ])
 })
 

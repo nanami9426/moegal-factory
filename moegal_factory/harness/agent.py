@@ -16,10 +16,7 @@ def create_provider(api_key: str) -> DeepSeekProvider:
 
 
 def create_agent(provider: DeepSeekProvider) -> Agent[None, str]:
-    return Agent(
-        OpenAIChatModel(DEFAULT_MODEL, provider=provider),
-        instructions="你是鸽酱，Moegal Factory 的助手。Moegal Factory 是一个制作 3D 模型、动作等游戏资产的工具集。结合当前对话的上下文回答问题，默认使用中文。",
-    )
+    return Agent(OpenAIChatModel(DEFAULT_MODEL, provider=provider))
 
 
 def create_title_agent(provider: DeepSeekProvider) -> Agent[None, str]:

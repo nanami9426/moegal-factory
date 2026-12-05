@@ -30,27 +30,39 @@ class ChatRun:
     tools: AbstractAsyncContextManager[list[FunctionToolset]]
     jobs: "RunJobs | None" = None
     stop_context: AbstractCapability | None = None
-    task_update: bool = False
+    switched_from: ModelOption | None = None
 
     @property
     def capabilities(self):
         return [capability for capability in (self.jobs, self.stop_context) if capability is not None]
 
-    def instructions(self, conversation: Conversation) -> str:
-        return model_instructions(self.choice, conversation.messages, task_update=self.task_update)
+    def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:
+        parts = [UserPromptPart(prompt)]
+        if self.switched_from:
+            parts.append(UserPromptPart(f"模型已从 {self.switched_from.name} 切换到 {self.choice.name}。"))
+        return ModelRequest(parts=parts, run_id=turn_id)
+
+    def _prepare_prompt(self, prompt: str, conversation: Conversation) -> tuple[str | None, Conversation]:
+        if self.switched_from is None:
+            return prompt, conversation
+        # Each part becomes its own upstream user message. Keeping them in one request preserves
+        # the turn ID and the original question when the SDK normalizes history for a tool retry.
+        return None, replace(conversation, messages=[*conversation.messages, self._user_request(prompt)])
 
     async def reply(self, prompt: str, conversation: Conversation):
+        user_prompt, conversation = self._prepare_prompt(prompt, conversation)
         async with self.tools as toolsets:
-            return await self.agent.run(prompt, conversation=conversation, model=self.model, toolsets=toolsets,
+            return await self.agent.run(user_prompt, conversation=conversation, model=self.model, toolsets=toolsets,
                                         run_id=self.jobs.tid if self.jobs else None, capabilities=self.capabilities,
-                                        instructions=self.instructions(conversation))
+                                        instructions=model_instructions(self.choice))
 
     @asynccontextmanager
     async def stream(self, prompt: str, conversation: Conversation, turn_id: str):
+        user_prompt, conversation = self._prepare_prompt(prompt, conversation)
         async with self.tools as toolsets:
-            async with self.agent.run_stream_events(prompt, conversation=conversation, model=self.model, run_id=turn_id,
+            async with self.agent.run_stream_events(user_prompt, conversation=conversation, model=self.model, run_id=turn_id,
                                                     toolsets=toolsets, capabilities=self.capabilities,
-                                                    instructions=self.instructions(conversation)) as events:
+                                                    instructions=model_instructions(self.choice)) as events:
                 yield events
 
     async def answer_from_commands(self, prompt: str, conversation: Conversation, turn_id: str,
@@ -64,7 +76,7 @@ class ChatRun:
                 break
         else:
             # After a reload only the persisted command records are available.
-            history = [*conversation.messages, ModelRequest(parts=[UserPromptPart(prompt)], run_id=turn_id)]
+            history = [*conversation.messages, self._user_request(prompt, turn_id)]
             for card in executions:
                 call = ToolCallPart("run_command", {"command": card.command}, tool_call_id=card.id)
                 parts = [TextPart(card.preamble), call] if card.preamble else [call]
@@ -73,5 +85,5 @@ class ChatRun:
                                                                   tool_call_id=card.id)], run_id=turn_id))
         return await self.agent.run(None, conversation=replace(conversation, messages=history), model=self.model,
                                     capabilities=self.capabilities,
-                                    instructions=[self.instructions(conversation),
+                                    instructions=[model_instructions(self.choice),
                                                   "根据本轮已有工具结果直接回答用户。如果证据不足，说明还不能确定什么。"])

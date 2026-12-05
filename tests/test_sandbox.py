@@ -43,7 +43,13 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_finishes_from_saved_output_without_running_the_command_twice(self):
         intro = "我先查看工作区里的内容。"
         answer = "工作区里有 README.md。"
+        notice = "模型已从 模型 A 切换到 deepseek-flash。"
+        def check_inputs(messages):
+            prompts = [part.content for message in messages for part in message.parts if isinstance(part, UserPromptPart)]
+            self.assertEqual(prompts, ["你好", "列出文件", notice])
+
         async def broken_stream(messages, _info):
+            check_inputs(messages)
             if isinstance(messages[-1].parts[-1], ToolReturnPart):
                 raise UnexpectedModelBehavior("invalid upstream stream")
             yield intro
@@ -52,8 +58,11 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
 
         allow_answer = False
         def finish(messages, info):
+            if messages[-1].parts[-1].content == "你好":
+                return ModelResponse(parts=[TextPart("你好")])
+            check_inputs(messages)
             self.assertFalse(info.function_tools)
-            self.assertIn("本轮上游模型是 deepseek-flash", info.instructions)
+            self.assertIn("你是 deepseek-flash。", info.instructions)
             self.assertIn("根据本轮已有工具结果直接回答用户", info.instructions)
             part = messages[-1].parts[-1]
             self.assertIsInstance(part, ToolReturnPart)
@@ -81,19 +90,22 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
         client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app)))
         (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
         for manual_retry in (False, True):
-            path, tid = "/sessions/" + str(uuid4()), str(uuid4())
+            with patch("moegal_factory.chat.routes.select_model", return_value=(ModelOption(id="a", name="模型 A"), None)):
+                first = (await client.post("/chat", json={"message": "你好", "model": "a"})).raise_for_status()
+            path, tid = "/sessions/" + first.json()["session_id"], str(uuid4())
             endpoint = path + "/turns/" + tid
             allow_answer = not manual_retry
-            (await client.put(endpoint, json={"message": "列出文件", "create_session": True})).raise_for_status()
+            (await client.put(endpoint, json={"message": "列出文件"})).raise_for_status()
             await client.get(path + "/events")
             if manual_retry:
-                failed, = (await client.get(path)).json()["turns"]
+                failed = (await client.get(path)).json()["turns"][-1]
                 self.assertEqual(failed["status"], "failed")
                 self.assertEqual(failed["executions"][0]["preamble"], intro)
                 allow_answer = True
                 (await client.put(endpoint, json={"message": "列出文件", "attempt": 2})).raise_for_status()
                 await client.get(path + "/events")
-            turn, = (await client.get(path)).json()["turns"]
+            turn = (await client.get(path)).json()["turns"][-1]
+            self.assertEqual(turn["switched_from"]["id"], "a")
             self.assertEqual((turn["id"], turn["user"], turn["assistant"], turn["status"]), (tid, "列出文件", answer, "completed"))
             card, = turn["executions"]
             self.assertEqual((card["preamble"], card["description"], card["stdout"]), (intro, "查看工作区文件", "README.md\n"))

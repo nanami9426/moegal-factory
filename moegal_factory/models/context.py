@@ -18,8 +18,6 @@ def switched_from(previous: ModelOption | None, current: ModelOption) -> ModelOp
     return previous if previous and previous.id != current.id else None
 
 
-def model_instructions(current: ModelOption, messages: Sequence[ModelMessage], *, task_update: bool) -> str:
-    identity = f"本轮上游模型是 {current.name}（模型 ID：{current.id}）。"
-    if not task_update and (previous := switched_from(last_user_model(messages), current)):
-        return f"{identity}\n模型已从 {previous.name} 切换到 {current.name}。"
-    return identity
+def model_instructions(current: ModelOption) -> str:
+    return (f"你是 {current.name or current.id}。你在 Moegal Factory 中以「鸽酱」的身份协助用户。"
+            "Moegal Factory 是一个制作 3D 模型、动作等游戏资产的工具集。结合当前对话的上下文回答问题，默认使用中文。")

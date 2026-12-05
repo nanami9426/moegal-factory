@@ -6,6 +6,7 @@ interface TabState {
   drafts: Record<string, string>
   outbox: Record<string, Submission>
   modelId?: string | null
+  modelPreview?: boolean
 }
 
 export const homeDraftKey = "home"
@@ -33,7 +34,8 @@ function restoreTab(storageKey: string): TabState {
         && (data.modelSessionId == null || typeof data.modelSessionId === "string")
         && data.outbox && typeof data.outbox === "object" && !Array.isArray(data.outbox)
         && Object.values(data.outbox).every(isSubmission)) {
-        return { drafts: data.drafts, outbox: data.outbox, modelId: data.modelId, modelSessionId: data.modelSessionId }
+        return { drafts: data.drafts, outbox: data.outbox, modelId: data.modelId,
+          modelSessionId: data.modelSessionId, modelPreview: data.modelPreview === true }
       }
     }
   } catch { /* 浏览器可能限制标签页存储。 */ }

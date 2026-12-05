@@ -74,6 +74,7 @@ export function isStopReceipt(value: unknown): value is StopReceipt {
 }
 
 export interface SessionDetail extends SessionSummary {
+  last_reply_model?: ModelOption | null
   last_stop?: StopReceipt | null
   queued_messages?: QueuedMessage[]
   unattached_tasks?: BackgroundTask[]
@@ -113,6 +114,7 @@ export function isTurn(value: unknown): value is Turn {
 
 export function isDetail(value: unknown, id: string): value is SessionDetail {
   return isSummary(value) && value.session_id === id
+    && (!("last_reply_model" in value) || value.last_reply_model === null || isModelOption(value.last_reply_model))
     && (!("last_stop" in value) || value.last_stop == null || isStopReceipt(value.last_stop))
     && (!("queued_messages" in value) || (Array.isArray(value.queued_messages) && value.queued_messages.every(
       item => item && typeof item.id === "string" && typeof item.user === "string" && isModelOption(item.model))))

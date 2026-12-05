@@ -5,6 +5,7 @@ export interface Submission {
   id: string
   user: string
   model: ModelOption
+  switched_from?: ModelOption | null
   create: boolean
   attempt: number
   workspaceId?: string | null
@@ -17,6 +18,7 @@ export function isSubmission(value: unknown): value is Submission {
   return !!value && typeof value === "object"
     && "id" in value && typeof value.id === "string" && "user" in value && typeof value.user === "string"
     && "model" in value && isModelOption(value.model) && "create" in value && typeof value.create === "boolean"
+    && (!("switched_from" in value) || value.switched_from === null || isModelOption(value.switched_from))
     && (!("workspaceId" in value) || value.workspaceId == null || typeof value.workspaceId === "string")
     && "attempt" in value && Number.isInteger(value.attempt) && "sentAt" in value && typeof value.sentAt === "string"
 }

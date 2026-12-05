@@ -133,10 +133,11 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     const last = data.turns.filter(turn => !turn.task_update).at(-1)
     const chosen = state.modelSessionId === id ? state.modelId : undefined
     if (last?.error === "model_unavailable" && (chosen === undefined || chosen === last.model.id)) {
-      save({ ...state, modelSessionId: id, modelId: null })
+      save({ ...state, modelSessionId: id, modelId: null, modelPreview: false })
       void refreshModels()
     } else if (chosen === undefined && last) {
-      save({ ...state, modelSessionId: id, modelId: last.model.id })
+      const model = !last.status || last.status === "completed" ? data.last_reply_model ?? last.model : last.model
+      save({ ...state, modelSessionId: id, modelId: model.id, modelPreview: false })
     }
   }, [upsert, save, refreshModels, wasRemoved])
 
@@ -274,6 +275,11 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
   const error = errors[key] ?? ""
   const pending = id ? tab.outbox[id] : undefined
   const unconfirmed = pending && (pending.workspaceId ?? null) === workspaceId ? pending : undefined
+  const lastReply = visible?.last_reply_model === undefined
+    ? visible?.turns.filter(turn => !turn.task_update && (!turn.status || turn.status === "completed")).at(-1)?.model
+    : visible.last_reply_model
+  const modelPreview = tab.modelPreview && tab.modelSessionId === id && lastReply && selectedModel && lastReply.id !== selectedModel.id
+    ? { from: lastReply, to: selectedModel } : undefined
   const turns = [...(visible?.turns ?? [])]
   if (unconfirmed && !error && !unconfirmed.queueExpected) {
     const optimistic: Turn = { ...unconfirmed, created_at: unconfirmed.sentAt, status: "streaming", assistant: "" }
@@ -337,7 +343,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     const state = current.current
     const drafts = { ...state.drafts }
     if (!keepDraft) drafts[homeDraftKey] = ""
-    save({ ...state, drafts, modelSessionId: null, modelId: chosen })
+    save({ ...state, drafts, modelSessionId: null, modelId: chosen, modelPreview: false })
     goTo(workspaceId, null)
     setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
   }
@@ -355,6 +361,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
       || (detailStatus !== "ready" && !saved)) return
     const submission: Submission = {
       id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, model: selectedModel,
+      switched_from: lastReply && lastReply.id !== selectedModel.id ? lastReply : null,
       create: saved?.create ?? !id, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
       workspaceId: saved ? saved.workspaceId : workspaceId,
       queueExpected: saved?.queueExpected ?? (busy && !retry),
@@ -365,7 +372,8 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
       if (id) delete drafts[id]
       else drafts[homeDraftKey] = ""
     }
-    save({ ...state, modelSessionId: sessionId, modelId: selectedModel.id, drafts, outbox: { ...state.outbox, [sessionId]: submission } })
+    save({ ...state, modelSessionId: sessionId, modelId: selectedModel.id, modelPreview: false, drafts,
+      outbox: { ...state.outbox, [sessionId]: submission } })
     if (!id) goTo(workspaceId, sessionId)
     void put(sessionId, submission)
   }
@@ -383,8 +391,8 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     hasLiveReply: visible?.turns.some(turn => turn.status === "streaming"),
     setDraft, newChat, selectWorkspace, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
-    models, selectedModel, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
-    selectModel: (modelId: string) => save({ ...current.current, modelSessionId: id, modelId }),
+    models, selectedModel, modelPreview, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
+    selectModel: (modelId: string) => save({ ...current.current, modelSessionId: id, modelId, modelPreview: true }),
     reloadDetail: async () => { if (id && route.current.id === id) await loadDetail(id) },
   }
 }

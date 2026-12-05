@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ from filesystem_service.contracts import WorkspaceError
 from ..harness.run import ChatRun
 from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
+from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
 from .events import SessionChanges
 from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
@@ -224,7 +226,9 @@ class Sessions:
                     pass
             tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs, on_change=command_changed,
                                   active_shells=self._active_shells, session_id=key)
-            run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)))
+            previous = switched_from(last_user_model(conversation.messages), choice)
+            run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)),
+                          switched_from=previous)
             result = await run.reply(body.message, conversation)
 
             result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
@@ -438,12 +442,15 @@ class Sessions:
                               active_shells=self._active_shells, session_id=key)
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
-        return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context, task_update=turn.task_update)
+        return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context)
 
     async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
                           turn: Turn) -> SessionDetail:
         key = run.session_id
         metadata = dict(record.metadata or {}) if record else {}
+        last_reply_model = detail.last_reply_model if detail else None
+        if not turn.task_update:
+            turn.switched_from = switched_from(last_reply_model, turn.model)
         if detail and detail.queued_messages and detail.queued_messages[0].id == turn.id:
             # Persist admission and its removal from the queue together.
             detail.queued_messages.pop(0)
@@ -467,7 +474,7 @@ class Sessions:
         previous = next((t for t in detail.turns if t.id == turn.id), None) if detail else None
         view = turn.model_copy(update={"tasks": previous.tasks}) if previous else turn.model_copy()
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
-                             last_stop=metadata.get("moegal_stop"),
+                             last_reply_model=last_reply_model, last_stop=metadata.get("moegal_stop"),
                              queued_messages=detail.queued_messages if detail else [],
                              tasks_pending=bool(detail and detail.tasks_pending),
                              unattached_tasks=detail.unattached_tasks if detail else [],
@@ -509,6 +516,14 @@ class Sessions:
                 conversation = await self.store.load(key, scope=run.owner)
                 assert conversation is not None
                 first = not conversation.messages
+                if not turn.task_update:
+                    # A synchronous reply can commit between admission and acquisition of the generation lock.
+                    previous = switched_from(last_user_model(conversation.messages), turn.model)
+                    if turn.switched_from != previous:
+                        turn.switched_from = previous
+                        self._notify(key)
+                    if previous:
+                        run = replace(run, switched_from=previous)
                 self._running[key] = turn
                 try:
                     result = await self._generate_turn(run, turn, conversation)

@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useId, useState } from "react"
 import { CircleAlert, CircleCheck, ChevronRight } from "lucide-react"
 
 import type { BackgroundTask, TaskNotice, Turn } from "./session"
+import type { ModelOption } from "@/models/use-model-catalog"
 import { CommandActivity } from "./command-activity"
 import { TaskActivity, taskLabel, taskTone } from "./task-activity"
 import { CopyButton } from "./copy-button"
@@ -17,6 +18,7 @@ const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 
 interface ThreadProps {
   turns: Turn[]
+  preview?: { from: ModelOption; to: ModelOption }
   tasks: BackgroundTask[]
   onShowTask: (id: string) => void
   onRetry: (turn: Turn) => void
@@ -140,7 +142,11 @@ function TurnContent({ turn, notices, onShow }: {
   )
 }
 
-export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
+  return <p className="model-change">模型已从 {from.name} 切换到 {to.name}</p>
+}
+
+export function ChatThread({ turns, preview, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
   const notices = tasks.filter((task): task is NoticeTask => !!task.notice)
     .sort((a, b) => Date.parse(a.notice.at) - Date.parse(b.notice.at))
   const inline = new Map<string, NoticeTask[]>()
@@ -165,9 +171,7 @@ export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry }: Thre
             {turns.map(turn => <Fragment key={turn.id}>
               {notesBefore(turn.id)}
               <MessageScrollerItem messageId={turn.id} className="turn">
-                {turn.switched_from && <p className="model-change">
-                  模型已从 {turn.switched_from.name} 切换到 {turn.model.name}
-                </p>}
+                {turn.switched_from && <ModelChange from={turn.switched_from} to={turn.model} />}
                 {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
                   <Bubble variant="tinted" align="end" className="user-bubble">
                     <BubbleContent>{turn.user}</BubbleContent>
@@ -196,6 +200,7 @@ export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry }: Thre
               </MessageScrollerItem>
             </Fragment>)}
             {notesBefore()}
+            {preview && <MessageScrollerItem messageId="model-preview"><ModelChange {...preview} /></MessageScrollerItem>}
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton size="sm" className="scroll-latest" aria-label="跳到最新消息">

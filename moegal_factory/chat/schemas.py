@@ -81,6 +81,7 @@ class StopReceipt(BaseModel):
 
 
 class SessionDetail(SessionSummary):
+    last_reply_model: ModelOption | None = None
     last_stop: StopReceipt | None = None
     queued_messages: list[QueuedMessage] = Field(default_factory=list)
     unattached_tasks: list[BackgroundTask] = Field(default_factory=list)
