@@ -14,7 +14,7 @@ def lease_paths(root, owner, project):
 
 
 @contextmanager
-def gateway_lock(root: Path, owner, project, thread_lock, shared_storage):
+def gateway_lock(root: Path, owner, project, thread_lock, shared_storage, removing=False):
     with thread_lock:
         if not shared_storage:
             yield
@@ -28,6 +28,6 @@ def gateway_lock(root: Path, owner, project, thread_lock, shared_storage):
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise WorkspaceError(409, "当前项目沙箱正在使用工作区。") from None
-            if busy.exists():
+            if busy.exists() or (removing and any(lock.parent.glob(lock.name + '.job.*'))):
                 raise WorkspaceError(409, "当前项目沙箱正在使用工作区。")
             yield

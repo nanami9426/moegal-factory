@@ -106,8 +106,8 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             (None, None, set()),
             (self.id, None, file_names),
-            (None, sandbox, {"run_command"}),
-            (self.id, sandbox, file_names | {"run_command"}),
+            (None, sandbox, {"run_command", "submit_command", "list_tasks"}),
+            (self.id, sandbox, file_names | {"run_command", "submit_command", "list_tasks"}),
         )
         for project, client, expected in cases:
             with self.subTest(project=project, sandbox=client is not None):

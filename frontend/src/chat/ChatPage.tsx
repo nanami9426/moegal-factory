@@ -39,7 +39,8 @@ export function ChatPage() {
   }
 
   const lastTurn = chat.turns.at(-1)
-  const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status].join("/")
+  const taskStates = chat.turns.flatMap(turn => turn.tasks?.map(task => task.id + task.state) ?? [])
+  const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
 
   return (
     <ChatShell workspaceId={chat.workspaceId} projects={projects} composerRef={inputRef} onCreated={projectCreated}
@@ -47,7 +48,7 @@ export function ChatPage() {
       onSelect={chat.openSession} onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread turns={chat.turns} onRetry={chat.retryTurn}
+          <ChatThread sessionId={chat.sessionId} turns={chat.turns} onRetry={chat.retryTurn}
             canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
           <section className="welcome" aria-labelledby="welcome-title">

@@ -9,6 +9,7 @@ from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 from filesystem_service.contracts import WorkspaceError
 from .history import first_title, user_text
+from .jobs import TaskEvent
 
 
 class UnknownSession(Exception):
@@ -57,7 +58,8 @@ class ChatStore(PostgresConversationStore):
 
     async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
         rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records
-            WHERE scope=$1 AND metadata::jsonb ->> 'workspace_id'=$2""", owner, str(workspace_id))
+            WHERE scope=$1 AND metadata::jsonb ->> 'workspace_id'=$2
+            UNION SELECT session_id FROM moegal_jobs WHERE owner=$1 AND project=$2""", owner, str(workspace_id))
         return {row[0] for row in rows}
 
     async def owned_record(self, key: str, owner: str) -> ConversationRecord | None:
@@ -80,6 +82,8 @@ class ChatStore(PostgresConversationStore):
             if (row and row["scope"] != owner) or (marker and marker != owner):
                 raise UnknownSession
             await db.execute("INSERT INTO moegal_deleted_sessions VALUES ($1,$2) ON CONFLICT DO NOTHING", key, owner)
+            await db.execute("""UPDATE moegal_jobs SET discarded=true, cancel_requested=true
+                                WHERE session_id=$1 AND owner=$2""", key, owner)
             if row:
                 store = PostgresConversationStore(TransactionPool(db), table="moegal")
                 await store.delete_record(key, expected_revision=row["revision"])
@@ -88,6 +92,11 @@ class ChatStore(PostgresConversationStore):
         # Serialize with deletion before the store acquires locks on shared history.
         await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", record.conversation_id)
         await super()._write_record(connection, record, new_entries, messages, expected_revision)
+        for entry in new_entries:
+            for part in entry.message.parts:
+                if isinstance(part, TaskEvent):
+                    await connection.execute("""UPDATE moegal_jobs SET delivered=GREATEST(delivered,$1)
+                                                WHERE id=$2 AND session_id=$3""", part.stage, part.job_id, record.conversation_id)
 
     async def write_record(
         self, record: ConversationRecord, *, new_entries: Sequence[ConversationEntry] = (),

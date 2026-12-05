@@ -12,7 +12,23 @@ export interface Execution {
   truncated: boolean
 }
 
+export interface BackgroundTask {
+  id: string
+  description: string
+  command: string
+  state: "submitting" | "queued" | "starting" | "running" | "completed" | "failed" | "timed_out" | "interrupted" | "cancelled"
+  created: number
+  queued: boolean
+  admitted: number | null
+  started: number | null
+  cancel_requested: boolean
+  result: { stdout?: string; stderr?: string; exit_code?: number | null; truncated?: boolean; phase?: string } | null
+}
+
 export interface Turn {
+  activity?: { kind: "command" | "task"; id: string; preamble: string }[]
+  task_update?: boolean
+  tasks?: BackgroundTask[]
   executions?: Execution[]
   id: string
   user: string
@@ -34,6 +50,7 @@ export interface SessionSummary {
 }
 
 export interface SessionDetail extends SessionSummary {
+  tasks_pending?: boolean
   turns: Turn[]
 }
 

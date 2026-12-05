@@ -20,8 +20,9 @@ from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..workspaces.store import Workspaces
 from .events import SessionChanges
+from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
 from .history import first_title, session_detail, session_summary
-from .schemas import ChatRequest, ChatResponse, SessionDetail, SessionList, Turn, TurnInput
+from .schemas import BackgroundTask, ChatRequest, ChatResponse, SessionDetail, SessionList, ToolActivity, Turn, TurnInput
 from .store import ChatStore, SessionDeleted, UnknownSession
 from .workspace import select_workspace
 
@@ -35,6 +36,7 @@ class Sessions:
         self.sandbox = sandbox
         self.workspaces = workspaces
         self.store = store
+        self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify)
         self._title_agent = title_agent
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -66,11 +68,22 @@ class Sessions:
             self._notify(key)
         # Cancelled generators finish under the edit lock, so join them after releasing it.
         await asyncio.gather(*tasks, return_exceptions=True)
+        rows = await self.jobs.pool.fetch("SELECT id FROM moegal_jobs WHERE session_id=$1 AND owner=$2 AND discarded", key, owner)
+        await asyncio.gather(*(self.jobs.sync(row["id"]) for row in rows))
 
     async def delete_workspace(self, workspace_id: UUID, owner: str) -> None:
         if not await self.workspaces.begin_removal(owner, workspace_id):
             return
         keys = await self.store.workspace_session_ids(owner, workspace_id)
+        if self.sandbox and await self.jobs.pool.fetchval("""SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2
+                AND state=ANY($3::text[]) LIMIT 1""", owner, str(workspace_id), list(ACTIVE)):
+            await self.jobs.pool.execute("UPDATE moegal_jobs SET discarded=true,cancel_requested=true WHERE owner=$1 AND project=$2",
+                                         owner, str(workspace_id))
+            try:
+                response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
+                response.raise_for_status()
+            except httpx.HTTPError:
+                logger.warning("Project task cancellation pending for %s", workspace_id)
         # A synchronous /chat request may still be generating its first, as-yet unsaved reply.
         keys.update(key for key, account, project in self._workers.values() if account == owner and project == workspace_id)
         for key in keys:
@@ -106,7 +119,15 @@ class Sessions:
     async def _detail(self, record: ConversationRecord) -> SessionDetail:
         entries = await self.store.read_history(record.head_id)
         summary = session_summary(record, self._live, self._titles)
-        return session_detail(record, entries, summary, self._live)
+        detail = session_detail(record, entries, summary, self._live)
+        turns = {turn.id: turn for turn in detail.turns}
+        for row in await self.jobs.rows(record.scope, record.conversation_id):
+            if origin := turns.get(row["turn_id"]):
+                origin.tasks = [*origin.tasks, BackgroundTask.model_validate(task_view(row))]
+            wake = turns.get(wake_id(row["id"]))
+            if row["state"] in ACTIVE or (row["delivered"] < 2 and not wake):
+                detail.tasks_pending = True
+        return detail
 
     async def detail(self, session_id: UUID, owner: str) -> SessionDetail | None:
         key = str(session_id)
@@ -150,8 +171,9 @@ class Sessions:
             choice, model = await resolve_model()
 
             executions = []
-            tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions)
-            run = ChatRun(agent, owner, key, model, files, tools)
+            jobs = RunJobs(self.jobs, owner, key, str(uuid4()), files, choice.id, body.message) if self.sandbox else None
+            tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs)
+            run = ChatRun(agent, owner, key, model, files, tools, jobs)
             result = await run.reply(body.message, conversation)
 
             result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
@@ -166,7 +188,7 @@ class Sessions:
             return result.output
 
     async def submit(self, owner: str, key: str, tid: str, body: TurnInput, agent: Agent[None, str],
-                     resolve_model: ModelResolver) -> SessionDetail | None:
+                     resolve_model: ModelResolver, *, wake_job: str | None = None, stage: int = 2) -> SessionDetail | None:
         edit = self._edits.setdefault(key, asyncio.Lock())
         selection = None
         while True:
@@ -176,6 +198,10 @@ class Sessions:
                     if await self.store.was_deleted(key, owner):
                         raise SessionDeleted(key)
                     if not body.create_session:
+                        return None
+                if wake_job:
+                    job = await self.jobs.scoped(owner, key, wake_job)
+                    if job["delivered"] >= stage or self._lock_for(key).locked() or any(k == key for k, _ in self._live):
                         return None
                 files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
                                                "workspace_id" in body.model_fields_set)
@@ -194,12 +220,10 @@ class Sessions:
                 if selection is not None:
                     choice, model = selection
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
+                                task_update=bool(wake_job) or bool(existing and existing.task_update),
                                 attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC),
-                                executions=existing.executions if existing else [])
-                    async def changed():
-                        card = turn.executions[-1]
-                        if card.status == "running" and card.preamble is None:
-                            card.preamble, turn.assistant = turn.assistant, ""
+                                executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
+                    async def persist_activity():
                         self._notify(key)
                         async with self._edits.setdefault(key, asyncio.Lock()):
                             current = await self.store.owned_record(key, owner)
@@ -208,9 +232,23 @@ class Sessions:
                             if tid in pending and pending[tid]["attempt"] == turn.attempt:
                                 pending[tid] = turn.model_dump(mode="json")
                                 await self.store.update(key, metadata=metadata)
+                    async def task_registered(job_id):
+                        if not any(item.id == job_id for item in turn.activity):
+                            turn.activity.append(ToolActivity(kind="task", id=job_id, preamble=turn.assistant))
+                            turn.assistant = ""
+                            await persist_activity()
+
+                    async def changed():
+                        card = turn.executions[-1]
+                        if card.status == "running" and card.preamble is None:
+                            card.preamble, turn.assistant = turn.assistant, ""
+                            turn.activity.append(ToolActivity(kind="command", id=card.id, preamble=card.preamble))
+                        await persist_activity()
+
+                    jobs = RunJobs(self.jobs, owner, key, tid, files, choice.id, body.message, task_registered) if self.sandbox else None
                     tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
-                                          executions=turn.executions, on_change=changed)
-                    return await self._queue_turn(ChatRun(agent, owner, key, model, files, tools), record, detail, turn)
+                                          executions=turn.executions, on_change=changed, jobs=jobs)
+                    return await self._queue_turn(ChatRun(agent, owner, key, model, files, tools, jobs), record, detail, turn)
             # Model discovery can wait on the upstream. Allow a delete or retry to win during that wait.
             selection = await resolve_model()
 
@@ -232,6 +270,7 @@ class Sessions:
         self._notify(key)
         turns = [t for t in detail.turns if t.id != turn.id] if detail else []
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
+                             tasks_pending=bool(detail and detail.tasks_pending),
                              turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
 
     async def _generate_turn(self, run: ChatRun, turn: Turn, conversation: Conversation):
@@ -277,10 +316,11 @@ class Sessions:
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
                     "moegal_executions": [card.model_dump() for card in turn.executions],
                     "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
+                    "moegal_task_update": turn.task_update, "moegal_activity": [item.model_dump() for item in turn.activity],
                 }
                 await self.store.save(result)
                 turn.assistant, turn.status = result.output, "completed"
-                if first:
+                if first and not turn.task_update:
                     self._start_title(key, turn.user, result.output, expected_title=expected_title)
         except asyncio.CancelledError:
             turn.error = "interrupted"
@@ -346,6 +386,55 @@ class Sessions:
         finally:
             self._titles.pop(session_id, None)
             self._notify(session_id)
+
+    async def poll_jobs(self, agent, catalog):
+        if not self.sandbox:
+            return
+        await self.jobs.poll()
+        if not agent or not catalog:
+            return
+        rows = await self.jobs.pool.fetch("""SELECT * FROM moegal_jobs WHERE NOT discarded AND
+            ((delivered<2 AND wake_failed<2 AND state = ANY($1::text[])) OR
+             (delivered=0 AND wake_failed=0 AND (confirm_later OR snapshot->>'queued'='true')
+              AND snapshot->>'admitted' IS NOT NULL))
+            ORDER BY created""",
+                                          list(TERMINAL))
+        for row in rows:
+            key, owner, model_id = row["session_id"], row["owner"], row["model"]
+            if self._lock_for(key).locked() or any(k == key for k, _ in self._live):
+                continue
+            try:
+                detail = await self.detail(UUID(key), owner)
+                if detail is None:
+                    # A synchronous first turn may have submitted a job before its reply was committed.
+                    origin = Turn(id=row["turn_id"], user=row["prompt"], assistant="", status="failed", error="interrupted",
+                                  model=ModelOption(id=model_id, name=model_id), created_at=row["created"])
+                    metadata = {"moegal_turns": {origin.id: origin.model_dump(mode="json")}}
+                    if row["project"]:
+                        metadata["workspace_id"] = row["project"]
+                    await self.store.write_record(ConversationRecord(conversation_id=key, scope=owner, head_id=None,
+                                                  title=first_title(origin.user), metadata=metadata), expected_revision=None)
+                stage = 2 if row["state"] in TERMINAL else 1
+                tid = wake_id(row["id"], stage)
+                existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
+                if existing and existing.error != "interrupted":
+                    if existing.status == "failed":
+                        await self.jobs.pool.execute("UPDATE moegal_jobs SET wake_failed=GREATEST(wake_failed,$1) WHERE id=$2",
+                                                     stage, row["id"])
+                    continue
+                origin_turn = next((t for t in detail.turns if t.id == row["turn_id"]), None) if detail else None
+                choice = origin_turn.model if origin_turn else ModelOption(id=model_id, name=model_id)
+                async def resolve():
+                    model = None if model_id == DEFAULT_MODEL else OpenAIChatModel(model_id, provider=catalog.provider)
+                    return choice, model
+                prompt = "根据后台任务结果继续处理原来的请求。" if stage == 2 else "简短告知用户已从队列提交的任务。"
+                body = TurnInput(message=prompt, model=model_id,
+                                 attempt=existing.attempt + 1 if existing else 1)
+                await self.submit(owner, key, tid, body, agent, resolve, wake_job=row["id"], stage=stage)
+            except (UnknownSession, SessionDeleted, ConversationConflict):
+                continue
+            except Exception:
+                logger.exception("Could not resume background job %s", row["id"])
 
     async def close(self) -> None:
         workers = list(self._workers)

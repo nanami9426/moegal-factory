@@ -1,0 +1,356 @@
+import asyncio
+import json
+import sqlite3
+import unittest
+from types import SimpleNamespace
+from xml.etree.ElementTree import fromstring
+from unittest.mock import patch
+from uuid import uuid4
+
+import asyncpg
+import httpx
+from fastapi import HTTPException
+from pydantic_ai import Agent, Conversation
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+from moegal_factory.app import app
+from moegal_factory.chat.history import session_detail, session_summary
+from moegal_factory.chat.jobs import JobQueue, RunJobs, TaskEvent
+from moegal_factory.chat.store import ChatStore
+from moegal_factory.database import initialize
+from moegal_factory.harness.run import ChatRun
+from moegal_factory.harness.tools import prepare_tools
+from sandbox_service.app import app as node_app
+from sandbox_service.config import Settings as NodeSettings
+from sandbox_service.jobs import BackgroundJobs
+from tests.services import test_services
+
+
+class Runtime:
+    def __init__(self):
+        self.config = SimpleNamespace(background_slots=1, background_seconds=3600)
+        self.containers_by_job = {}
+        self.service = self
+        self.release = asyncio.Event()
+
+    async def create(self, job, _directory, _seconds):
+        self.containers_by_job[job] = [job]
+        return job
+
+    def containers(self, job):
+        return self.containers_by_job.get(job, [])
+
+    def inspect(self, job, *_):
+        return job
+
+    async def execute(self, container, command, seconds, on_log):
+        on_log("stdout", "进行到第二步\n")
+        await self.release.wait()
+        return dict(status="completed", exit_code=0, stdout="完成", stderr="", truncated=False)
+
+    async def kill_sandbox(self, job):
+        self.containers_by_job.pop(job, None)
+
+
+class NodeJobs(unittest.IsolatedAsyncioTestCase):
+    async def test_node_api_capacity_is_shared_and_timeout_releases_a_slot(self):
+        class TimedRuntime(Runtime):
+            async def execute(self, container, command, seconds, on_log):
+                if command == "slow":
+                    on_log("stderr", "正在处理")
+                    await self.release.wait()
+                    raise TimeoutError
+                return await super().execute(container, command, seconds, on_log)
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.row_factory = sqlite3.Row
+        self.addCleanup(db.close)
+        runtime = TimedRuntime()
+        runtime.config.background_slots = NodeSettings.background_slots
+        jobs = BackgroundJobs(SimpleNamespace(db=db, runtime=runtime))
+        self.addAsyncCleanup(jobs.shutdown)
+        self.enterContext(patch.object(node_app.state, "manager", SimpleNamespace(jobs=jobs), create=True))
+        self.enterContext(patch.object(node_app.state, "token", "node-test", create=True))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://node", transport=httpx.ASGITransport(node_app)))
+        first_owner, second_owner = str(uuid4()), str(uuid4())
+        session = str(uuid4())
+        command = {"description": "耗时任务", "command": "slow", "session": session}
+        paths = [f"/jobs/{first_owner}/{uuid4()}" for _ in range(10)] + [f"/jobs/{second_owner}/{uuid4()}"]
+        self.assertEqual((await client.put(paths[0], json=command)).status_code, 401)
+        client.headers["Authorization"] = "Bearer node-test"
+        for index, path in enumerate(paths):
+            receipt = await client.put(path, json=command)
+            receipt.raise_for_status()
+            self.assertEqual(receipt.json()["queued"], index >= 10)
+        await asyncio.sleep(0)
+        logs = (await client.get(paths[0] + "/logs")).json()
+        self.assertEqual(logs["entries"][0]["stream"], "stderr")
+        self.assertEqual((await client.get(paths[0].replace(first_owner, second_owner))).status_code, 404)
+        runtime.release.set()
+        while jobs.workers:
+            await asyncio.gather(*list(jobs.workers.values()))
+            await asyncio.sleep(0)
+        for path in paths:
+            status = (await client.get(path)).json()
+            self.assertEqual((status["state"], status["result"]["stderr"]), ("timed_out", "正在处理"))
+        self.assertIsNotNone((await client.get(paths[-1])).json()["admitted"])
+
+    async def test_fifo_idempotent_receipts_log_cursor_cancel_and_recovery(self):
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        runtime = Runtime()
+        jobs = BackgroundJobs(SimpleNamespace(db=db, runtime=runtime))
+        self.addAsyncCleanup(jobs.shutdown)
+        def submit(key):
+            return jobs.submit("owner", "session", key, None, "echo " + key, key)
+        self.assertFalse(submit("a")["queued"])
+        self.assertTrue(submit("b")["queued"])
+        self.assertTrue(submit("c")["queued"])
+        self.assertTrue(submit("d")["queued"])
+        await asyncio.sleep(0)
+        self.assertEqual(submit("a")["state"], "running")
+        with self.assertRaises(HTTPException):
+            jobs.status("another owner", "a")
+        for i in range(130):
+            jobs.append_log("a", "stderr", str(i))
+        logs = jobs.logs("owner", "a", 0)
+        self.assertTrue(logs["truncated"])
+        self.assertEqual(len(logs["entries"]), 128)
+        self.assertEqual(jobs.logs("owner", "a", 130)["entries"][0]["content"], "129")
+        self.assertEqual((await jobs.cancel("owner", "b"))["state"], "cancelled")
+        await jobs.cancel("owner", "a")
+        await asyncio.sleep(0)
+        self.assertEqual(submit("c")["state"], "running")
+        self.assertTrue(submit("c")["queued"])
+        await jobs.shutdown()
+        restarted = BackgroundJobs(SimpleNamespace(db=db, runtime=runtime))
+        self.addAsyncCleanup(restarted.shutdown)
+        await restarted.collect(recover=True)
+        self.assertEqual(restarted.status("owner", "c")["state"], "interrupted")
+        runtime.release.set()
+        await asyncio.gather(*restarted.workers.values())
+        self.assertEqual(restarted.status("owner", "d")["result"]["exit_code"], 0)
+        await restarted.discard("owner", "d", "session")
+        with self.assertRaises(HTTPException):
+            restarted.submit("owner", "session", "late", None, "echo late", "late")
+        with self.assertRaises(HTTPException):
+            restarted.submit("owner", "session", "d", None, "echo d", "d")
+
+
+class BackgroundChat(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_call_order_during_stream_and_after_save(self):
+        await self.enterAsyncContext(test_services())
+        command_started, release = asyncio.Event(), asyncio.Event()
+        async def node(request):
+            if request.url.path.startswith("/jobs/"):
+                return httpx.Response(404, json={"detail": "Not Found"})
+            if request.method == "PUT":
+                command_started.set()
+                await release.wait()
+                return httpx.Response(200, json={"status": "completed", "stdout": "ok", "exit_code": 0})
+            return httpx.Response(204)
+
+        requests = 0
+        receipts = []
+        async def stream(messages, info):
+            nonlocal requests
+            requests += 1
+            if requests == 1:
+                yield "先提交后台任务。"
+                yield {i: DeltaToolCall(name="submit_command", tool_call_id=f"job-{i}",
+                       json_args=json.dumps({"description": f"后台 {i}", "command": f"echo {i}"})) for i in (0, 1)}
+            elif requests == 2:
+                receipts.extend(p.content for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
+                yield "改用前台。"
+                yield {0: DeltaToolCall(name="run_command", tool_call_id="fg", json_args='{"command": "echo ok"}')}
+            else:
+                yield "最终答复。"
+
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(stream_function=stream))))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
+            lambda *_: ModelResponse(parts=[TextPart("测试任务")])))))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        manager = app.state.sessions
+        manager.sandbox = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://node", transport=httpx.MockTransport(node)))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app)))
+        (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+        path = "/sessions/" + str(uuid4())
+        (await client.put(path + "/turns/" + str(uuid4()), json={"message": "测试", "create_session": True})).raise_for_status()
+        try:
+            await asyncio.wait_for(command_started.wait(), timeout=30)
+            live, = (await client.get(path)).json()["turns"]
+        finally:
+            release.set()
+        await asyncio.gather(*manager._workers)
+        saved, = (await client.get(path)).json()["turns"]
+        self.assertEqual(live["status"], "streaming")
+        self.assertEqual(saved["assistant"], "最终答复。")
+        self.assertEqual(len(receipts), 2)
+        for receipt in receipts:
+            self.assertIn("后台任务提交接口", receipt["error"])
+            self.assertIn("404", receipt["error"])
+        # Replay a pre-fix turn, whose foreground metadata contained all preceding text.
+        key = path.split("/")[-1]
+        record = await manager.store.read_record(key)
+        entries = await manager.store.read_history(record.head_id)
+        for entry in entries:
+            if isinstance(entry.message, ModelResponse) and entry.message.metadata and "moegal_activity" in entry.message.metadata:
+                entry.message.metadata.pop("moegal_activity")
+                entry.message.metadata["moegal_executions"][0]["preamble"] = "先提交后台任务。改用前台。"
+        legacy, = session_detail(record, entries, session_summary(record, {}, []), {}).turns
+        self.assertEqual([item.model_dump() for item in legacy.activity], saved["activity"])
+        for turn in (live, saved):
+            items = turn["activity"]
+            self.assertEqual([(a["kind"], a["preamble"]) for a in items],
+                             [("task", "先提交后台任务。"), ("task", ""), ("command", "改用前台。")])
+            self.assertEqual([a["id"] for a in items], [r["id"] for r in receipts] + [turn["executions"][0]["id"]])
+            self.assertTrue(all(t["result"]["phase"] == "submit" for t in turn["tasks"]))
+
+    async def test_lost_receipt_retries_same_job_and_fast_result_reaches_next_model_request(self):
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
+        await initialize(pool)
+        store = ChatStore(pool)
+        await store.install_guard()
+        ids = []
+        def node(req):
+            if req.method == "PUT":
+                ids.append(req.url.path)
+                if len(ids) == 1:
+                    raise httpx.ReadTimeout("lost reply")
+            done = req.method == "GET"
+            return httpx.Response(200, json=dict(id=req.url.path.split("/")[-1], state="completed" if done else "starting",
+                queued=False, admitted=1, started=2 if done else None, result={"stdout": "verified"} if done else None))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://sandbox", transport=httpx.MockTransport(node)))
+        owner, key, tid = (str(uuid4()) for _ in range(3))
+        jobs = RunJobs(JobQueue(pool, lambda: client, lambda _: None), owner, key, tid, None, "model", "开始")
+        receipts = []
+        def respond(messages, _):
+            for part in messages[-1].parts:
+                if isinstance(part, ToolReturnPart):
+                    receipts.append(part.content)
+                    self.assertIn("verified", repr(messages[-1].parts))
+                    return ModelResponse(parts=[TextPart("已完成")])
+            return ModelResponse(parts=[ToolCallPart("submit_command", {"command": "build", "description": "构建"})])
+        agent = Agent(FunctionModel(respond))
+        tools = prepare_tools(files=None, sandbox=client, owner=owner, executions=[], jobs=jobs)
+        result = await ChatRun(agent, owner, key, None, None, tools, jobs).reply("开始", Conversation(conversation_id=key))
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(ids[0], ids[1])
+        self.assertEqual(receipts, [{"id": ids[0].split("/")[-1], "message": "已提交"}])
+        self.assertEqual([p.stage for m in result.new_messages() for p in m.parts if isinstance(p, TaskEvent)], [2])
+        await store.save(result, scope=owner)
+        self.assertEqual(await pool.fetchval("SELECT delivered FROM moegal_jobs"), 2)
+
+    async def test_queue_progress_promotion_and_idle_result_without_browser(self):
+        await self.enterAsyncContext(test_services())
+        state = "queued"
+        job_ids, projects, receipts, events, progress = [], [], [], [], []
+        def node(req):
+            nonlocal state
+            job = req.url.path.split("/")[-1]
+            if job == "logs":
+                return httpx.Response(200, json={"entries": [dict(seq=1, at=1, stream="stdout", content="step two")],
+                                                 "truncated": False})
+            if req.method == "PUT":
+                job_ids.append(job)
+                projects.append(json.loads(req.content)["project"])
+            if req.method == "DELETE":
+                state = "cancelled"
+            return httpx.Response(200, json=dict(id=job, state=state, queued=True, created=1,
+                admitted=None if state == "queued" else 2, started=None if state == "queued" else 3,
+                result={"stdout": "render finished", "exit_code": 0} if state == "completed" else None))
+
+        def respond(messages, info):
+            current = messages[-1].parts
+            updates = []
+            for part in current:
+                content = getattr(part, "content", None)
+                if isinstance(content, list) and content[0].content.startswith("<background_task "):
+                    frame = fromstring("".join(item.content for item in content))
+                    updates.append((frame.attrib["job_id"], int(frame.attrib["stage"]), json.loads(frame.text)))
+            if updates:
+                events.extend(updates)
+                return ModelResponse(parts=[TextPart("已提交" if updates[-1][1] == 1 else "处理完毕")])
+            part = current[-1]
+            if isinstance(part, ToolReturnPart):
+                if part.tool_name == "submit_command":
+                    receipts.append(part.content)
+                    return ModelResponse(parts=[TextPart(part.content["message"])])
+                progress.append(part.content)
+                return ModelResponse(parts=[TextPart("已查进度")])
+            self.assertIsInstance(part, UserPromptPart)
+            tool = ToolCallPart("submit_command", {"command": "render", "description": "渲染"}) if part.content == "开始" else ToolCallPart("list_tasks", {})
+            return ModelResponse(parts=[tool])
+
+        async def stream(messages, info):
+            for part in respond(messages, info).parts:
+                if isinstance(part, ToolCallPart):
+                    yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args), tool_call_id=part.tool_call_id)}
+                else:
+                    yield part.content
+
+        agent = Agent(FunctionModel(respond, stream_function=stream))
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
+            lambda messages, info: ModelResponse(parts=[TextPart("渲染任务")])))))
+        async def pause_monitor(app):
+            await asyncio.Event().wait()
+        self.enterContext(patch("moegal_factory.app.monitor_jobs", pause_monitor))
+        sandbox = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://sandbox", transport=httpx.MockTransport(node)))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app)))
+        session_id, tid = str(uuid4()), str(uuid4())
+        path = "/sessions/" + session_id
+        async with app.router.lifespan_context(app):
+            app.state.sessions.sandbox = sandbox
+            (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+            (await client.put(path + "/turns/" + tid, json={"message": "开始", "create_session": True})).raise_for_status()
+            await asyncio.gather(*app.state.sessions._workers)
+            self.assertEqual(receipts, [{"id": job_ids[0], "message": "正在排队"}])
+            detail = (await client.get(path)).json()
+            self.assertEqual(detail["turns"][0]["tasks"][0]["state"], "queued")
+            self.assertTrue(detail["tasks_pending"])
+            (await client.post("/chat", json={"session_id": session_id, "message": "进度"})).raise_for_status()
+            self.assertEqual(progress[-1]["排队中"][0]["id"], job_ids[0])
+            state = "running"
+            # The next model request must see promotion, even before the periodic monitor runs.
+            (await client.post("/chat", json={"session_id": session_id, "message": "看看"})).raise_for_status()
+            self.assertEqual([stage for _, stage, _ in events], [1])
+            (await client.post("/chat", json={"session_id": session_id, "message": "进度"})).raise_for_status()
+            self.assertEqual(progress[-1]["执行中"][0]["recent_output"][0]["content"], "step two")
+        state = "completed"
+        async with app.router.lifespan_context(app):
+            manager = app.state.sessions
+            manager.sandbox = sandbox
+            await manager.poll_jobs(app.state.agent, app.state.catalog)
+            await asyncio.gather(*manager._workers)
+            await manager.poll_jobs(app.state.agent, app.state.catalog)
+            self.assertFalse(manager._workers)
+            detail = (await client.get(path)).json()
+            self.assertFalse(detail["tasks_pending"])
+            self.assertEqual([(t["assistant"], t["task_update"]) for t in detail["turns"][-1:]], [("处理完毕", True)])
+            self.assertEqual([stage for _, stage, _ in events], [1, 2])
+            self.assertEqual(events[-1][2]["result"]["stdout"], "render finished")
+            self.assertEqual(len(job_ids), 1)
+            other_path = "/sessions/" + str(uuid4()) + "/tasks/" + job_ids[0]
+            self.assertEqual((await client.delete(other_path)).status_code, 404)
+            self.assertEqual((await client.get(other_path + "/logs")).status_code, 404)
+            (await client.delete(path)).raise_for_status()
+            self.assertFalse(await manager.jobs.pool.fetch("SELECT id FROM moegal_jobs"))
+            state = "queued"
+            project = (await client.post("/workspaces", json={"name": "预览"})).json()["id"]
+            project_path = "/sessions/" + str(uuid4())
+            (await client.put(project_path + "/turns/" + str(uuid4()), json={
+                "message": "开始", "create_session": True, "workspace_id": project})).raise_for_status()
+            await asyncio.gather(*manager._workers)
+            self.assertEqual(projects, [None, project])
+            (await client.delete("/workspaces/" + project)).raise_for_status()
+            await manager.poll_jobs(app.state.agent, app.state.catalog)
+            self.assertEqual(state, "cancelled")
+            self.assertFalse(manager._workers)
+            self.assertFalse(await manager.jobs.pool.fetch("SELECT id FROM moegal_jobs"))
+            self.assertEqual((await client.get(project_path)).status_code, 404)
+

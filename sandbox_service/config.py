@@ -14,6 +14,8 @@ class Settings:
     image: str
     account: str
     token: str = field(repr=False)
+    background_slots: int = 10
+    background_seconds: int = 3600
 
     @classmethod
     def load(cls):
@@ -25,5 +27,9 @@ class Settings:
         root = Path(sandbox["workspace_root"])
         if not root.is_absolute() or root.resolve() != root or root == Path("/") or root.is_relative_to(DIRECTORY.parent):
             raise ValueError("workspace_root must be a dedicated absolute path outside the checkout")
+        slots = sandbox.get("background_slots", 10)
+        seconds = sandbox.get("background_seconds", 3600)
+        if type(slots) is not int or type(seconds) is not int or min(slots, seconds) < 1:
+            raise ValueError("Background slots and execution time must be positive integers")
         return cls(server["host"], server["port"], sandbox["control_port"], root,
-                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"])
+                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds)

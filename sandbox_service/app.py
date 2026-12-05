@@ -1,5 +1,4 @@
 import asyncio
-import fcntl
 import json
 import hashlib
 import logging
@@ -14,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import STATE, Settings
-from .runtime import control, output
+from .jobs import BackgroundJobs
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +22,11 @@ class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project: UUID | None = None
     command: str = Field(min_length=1, max_length=8192)
+
+
+class BackgroundCommand(Command):
+    session: UUID
+    description: str = Field(min_length=1, max_length=64)
 
 
 class Coordinator:
@@ -47,6 +51,7 @@ class Coordinator:
         directory.mkdir(mode=0o700, exist_ok=True)
         os.chown(directory, runtime.uid, runtime.gid)
         self.leases = directory
+        self.jobs = BackgroundJobs(self)
 
     def row(self, turn):
         return self.db.execute("SELECT * FROM turns WHERE turn=?", (turn,)).fetchone()
@@ -54,7 +59,11 @@ class Coordinator:
     def lease(self, owner, project):
         return self.leases / f"{owner}.{project}"
 
-    def acquire(self, owner, project, turn):
+    def job_marker(self, owner, project, job):
+        return self.leases / f"{owner}.{project}.job.{job}"
+
+    def acquire(self, owner, project, turn, *, background=False):
+        import fcntl
         path = self.lease(owner, project)
         with path.open("a+b") as lock:
             os.fchown(lock.fileno(), self.runtime.uid, self.runtime.gid)
@@ -63,7 +72,7 @@ class Coordinator:
             except BlockingIOError:
                 raise HTTPException(409, "工作区正在使用。") from None
             self.runtime.project(owner, project)
-            marker = path.with_name(path.name + ".busy")
+            marker = self.job_marker(owner, project, turn) if background else path.with_name(path.name + ".busy")
             try:
                 with marker.open("x") as stream:
                     stream.write(turn)
@@ -86,6 +95,7 @@ class Coordinator:
                 await self.runtime.service.kill_sandbox(row["sid"])
         ids = self.runtime.containers(turn)
         if ids:
+            from .runtime import output
             output("docker", "rm", "-f", *ids)
         if self.runtime.containers(turn):
             raise RuntimeError("Container removal incomplete")
@@ -176,15 +186,18 @@ class Coordinator:
 
 @asynccontextmanager
 async def lifespan(api):
+    from .runtime import control
     config = Settings.load()
     async with control(config) as runtime:
         manager = Coordinator(runtime)
         api.state.manager, api.state.token = manager, config.token
         await manager.reap(recovery=True)
+        await manager.jobs.collect(recover=True)
         async def collect():
             while True:
                 await asyncio.sleep(3)
                 try:
+                    await manager.jobs.collect()
                     await manager.reap()
                 except Exception:
                     log.exception("Sandbox cleanup will be retried")
@@ -194,6 +207,7 @@ async def lifespan(api):
         finally:
             collector.cancel()
             await asyncio.gather(collector, return_exceptions=True)
+            await manager.jobs.shutdown()
             await manager.reap(recovery=True)
             manager.db.close()
             manager.quota_db.close()
@@ -218,7 +232,7 @@ def health():
         app.state.manager.runtime.check()
     except Exception:
         raise HTTPException(503, "沙箱运行环境不可用。") from None
-    return {"service": "sandbox"}
+    return {"service": "sandbox", "capabilities": ["background_jobs"]}
 
 
 @app.put("/quota/{owner}/{project}")
@@ -241,9 +255,37 @@ async def close(owner: UUID, turn: UUID):
     await app.state.manager.close(str(owner), str(turn))
     return Response(status_code=204)
 
+@app.put("/jobs/{owner}/{job}")
+async def submit_job(owner: UUID, job: UUID, body: BackgroundCommand):
+    try:
+        return app.state.manager.jobs.submit(str(owner), str(body.session), str(job), str(body.project) if body.project else None,
+                                             body.command, body.description)
+    except FileNotFoundError:
+        raise HTTPException(404, "工作区不可用。") from None
+
+
+@app.get("/jobs/{owner}/{job}")
+async def job_status(owner: UUID, job: UUID):
+    return app.state.manager.jobs.status(str(owner), str(job))
+
+
+@app.get("/jobs/{owner}/{job}/logs")
+async def job_logs(owner: UUID, job: UUID, after: int = 0, recent: bool = False):
+    return app.state.manager.jobs.logs(str(owner), str(job), max(0, after), recent)
+
+
+@app.delete("/jobs/{owner}/{job}")
+async def cancel_job(owner: UUID, job: UUID, discard: bool = False, session: UUID | None = None):
+    jobs = app.state.manager.jobs
+    if discard:
+        return await jobs.discard(str(owner), str(job), str(session) if session else None)
+    return await jobs.cancel(str(owner), str(job))
+
+
 @app.delete("/projects/{owner}/{project}/sandboxes")
 async def close_project(owner: UUID, project: UUID):
     manager = app.state.manager
+    await manager.jobs.cancel_project(str(owner), str(project))
     rows = manager.db.execute("SELECT turn FROM turns WHERE owner=? AND project=? AND closed<>1",
                               (str(owner), str(project))).fetchall()
     for row in rows:

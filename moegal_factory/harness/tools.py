@@ -29,7 +29,7 @@ def _file_errors():
 @asynccontextmanager
 async def prepare_tools(
     *, files: WorkspaceFiles | None, sandbox: httpx.AsyncClient | None, owner: str,
-    executions: list[Execution], on_change: Callable[[], Awaitable[None]] = _ignore_changes,
+    executions: list[Execution], on_change: Callable[[], Awaitable[None]] = _ignore_changes, jobs=None,
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
     toolsets: list[FunctionToolset] = []
@@ -64,9 +64,12 @@ async def prepare_tools(
         project = str(files.workspace_id) if files is not None else None
         shell = ShellTurn(sandbox, owner, project, executions, on_change)
         command_tools = FunctionToolset(sequential=True, instructions=(
-            "需要真实运行命令时使用 run_command。命令离线执行，每次从 /workspace 启动，最长 60 秒。"
-            + ("工作区的增删改实时保存。首次执行后本轮使用命令访问项目文件。"
-               if project else "这是临时环境，本次回复结束后所有文件都会清除。")
+            "命令在离线沙箱的 /workspace 执行。短命令使用 run_command，最长 60 秒。"
+            + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
+               "只有需要查询进度时才调用 list_tasks。按工具给出的中文回执告知用户。"
+               if jobs is not None else "")
+            + ("项目文件由前后台任务共享。前台命令首次执行后，本轮使用命令访问项目文件。"
+               if project else "前台沙箱在本轮结束后回收，每个后台任务的临时沙箱在任务结束后回收。")
         ))
 
         @command_tools.tool_plain
@@ -79,6 +82,20 @@ async def prepare_tools(
                 description: 用简短中文说明本次操作，例如“查看工作区文件”，包括重要的写入或删除操作。
             """
             return await shell.execute(command, description)
+
+        if jobs is not None:
+            @command_tools.tool_plain
+            async def submit_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
+                                     description: Annotated[str, Field(min_length=1, max_length=64)]) -> dict:
+                """将耗时的 Bash 命令提交到独立的后台沙箱，立即返回任务编号和回执。description 用简短中文说明任务。
+                项目任务共享当前项目文件，普通对话的每个后台任务使用独立临时目录。
+                提交后可处理其他事情或结束本轮，Harness 会送达排队转提交的提醒和最终结果。"""
+                return await jobs.submit(command, description)
+
+            @command_tools.tool_plain
+            async def list_tasks() -> dict:
+                """用户询问进度时，查询本会话执行中和排队中的后台任务以及最近的输出。"""
+                return await jobs.list_tasks()
 
         toolsets.append(command_tools)
 

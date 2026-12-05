@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import http.client
+import json
 import os
 import secrets
 import shutil
@@ -119,12 +120,17 @@ def prepare(role, system_service=False):
     return directory / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def http_status(host, port, route, token="", https=False):
+def http_status(host, port, route, token="", https=False, *, check_jobs=False):
     connection = (http.client.HTTPSConnection if https else http.client.HTTPConnection)(host, port, timeout=3)
     try:
         headers = {"Authorization": "Bearer " + token} if token else {}
         connection.request("GET", route, headers=headers)
-        return connection.getresponse().status
+        response = connection.getresponse()
+        if check_jobs and response.status == 200:
+            health = json.load(response)
+            if not isinstance(health, dict) or "background_jobs" not in health.get("capabilities", []):
+                raise ValueError("Sandbox 已连通，但节点未声明后台任务接口，请更新 Sandbox 服务。")
+        return response.status
     finally:
         connection.close()
 
@@ -133,7 +139,7 @@ def local_health(role, config):
     server = config["server"]
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(server["host"], server["host"])
     if role in {"sandbox", "filesystem"}:
-        return http_status(host, server["port"], "/health", config[role]["token"])
+        return http_status(host, server["port"], "/health", config[role]["token"], check_jobs=role == "sandbox")
     return http_status(host, server["port"], "/openapi.json")
 
 
@@ -171,7 +177,7 @@ def status(role, config):
             sb = urlsplit(config["sandbox"]["url"])
             try:
                 code = http_status(sb.hostname, sb.port, sb.path.rstrip("/") + "/health",
-                                   config["sandbox"]["token"], sb.scheme == "https")
+                                   config["sandbox"]["token"], sb.scheme == "https", check_jobs=True)
                 print(f"Sandbox {sb.hostname} HTTP {code}")
                 good = good and code == 200
             except OSError:

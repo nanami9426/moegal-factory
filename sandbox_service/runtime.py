@@ -1,5 +1,6 @@
 """OpenSandbox owns instance lifecycle. An offline instance only receives commands over Docker exec."""
 import asyncio
+import codecs
 import json
 import os
 import pwd
@@ -80,11 +81,11 @@ class Runtime:
             if not any(len(fields := line.split()) >= 4 and fields[3] == str(hard) for line in report):
                 raise RuntimeError("Project quota limits are unavailable")
 
-    async def create(self, turn, directory):
+    async def create(self, turn, directory, lifetime=300):
         mounts = [Volume(name="project", host=Host(path=str(directory)), mount_path="/workspace")] if directory else []
         result = await self.service.create_sandbox(
             spec=SandboxImageSpec(image=self.config.image), entrypoint=["sleep", "infinity"],
-            env={}, metadata={"moegal.turn": turn}, timeout=timedelta(minutes=5),
+            env={}, metadata={"moegal.turn": turn}, timeout=timedelta(seconds=lifetime),
             resource={"cpu": "500m", "memory": "512Mi", "disk": "128Mi"},
             network_policy=None, extensions={}, volumes=mounts,
         )
@@ -113,28 +114,40 @@ class Runtime:
             raise RuntimeError("Sandbox failed runtime isolation checks")
         return ids[0]
 
-    async def execute(self, container, command, seconds):
+    async def execute(self, container, command, seconds, on_log=None):
         proc = await asyncio.create_subprocess_exec(
             "docker", "exec", "--user", self.identity, "--workdir", "/workspace", container,
             "/bin/bash", "-c", command, stdin=subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        async def capture(stream):
+        async def capture(stream, name):
             data = bytearray()
             truncated = False
-            while chunk := await stream.read(16384):
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            while chunk := await stream.read(8192):
+                if on_log and (text := decoder.decode(chunk)):
+                    on_log(name, text.replace("\x00", "\ufffd"))
                 available = 8192 - len(data)
                 data.extend(chunk[:available])
                 truncated |= len(chunk) > available
+            if on_log and (tail := decoder.decode(b"", final=True)):
+                on_log(name, tail)
             return data.decode("utf-8", "replace").replace("\x00", "\ufffd"), truncated
         try:
             async with asyncio.timeout(seconds):
-                stdout, stderr, code = await asyncio.gather(capture(proc.stdout), capture(proc.stderr), proc.wait())
+                stdout, stderr, code = await asyncio.gather(capture(proc.stdout, "stdout"), capture(proc.stderr, "stderr"), proc.wait())
             return dict(status="completed", stdout=stdout[0], stderr=stderr[0], exit_code=code,
                         truncated=stdout[1] or stderr[1])
         finally:
             if proc.returncode is None:
-                proc.kill()
-                await asyncio.gather(proc.stdout.read(65536), proc.stderr.read(65536), return_exceptions=True)
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+
+                async def drain(stream):
+                    while await stream.read(65536):
+                        pass
+                await asyncio.gather(drain(proc.stdout), drain(proc.stderr), return_exceptions=True)
                 await proc.wait()
 
 

@@ -19,6 +19,7 @@ def main():
     owner, other, project, foreign = (str(uuid4()) for _ in range(4))
     paths = [config.root / owner / project, config.root / other / foreign]
     turns = []
+    background = f"/jobs/{owner}/{uuid4()}"
     def new(who):
         path = f"/turns/{who}/{uuid4()}"
         turns.append(path)
@@ -72,6 +73,23 @@ PY""", project).json()
         again = new(owner)
         assert execute(again, "cat result; rm result", project).json()["stdout"] == "saved\n"
         close(again)
+        body = {"session": str(uuid4()), "command": "echo started; while [ ! -e release ]; do sleep 0.1; done; cat release",
+                "description": "验证共享目录", "project": project}
+        receipt = client.put(background, json=body)
+        receipt.raise_for_status()
+        assert receipt.json()["queued"] is False, receipt.text
+        deadline = time.monotonic() + 45
+        while not client.get(background + "/logs").json()["entries"]:
+            assert time.monotonic() < deadline, "Missing live output"
+            time.sleep(.2)
+        foreground = new(owner)
+        assert execute(foreground, "echo released > release", project).json()["exit_code"] == 0
+        close(foreground)
+        while (job := client.get(background).json())["state"] in {"starting", "running"}:
+            assert time.monotonic() < deadline, job
+            time.sleep(.2)
+        assert job["state"] == "completed" and job["result"]["stdout"] == "started\nreleased\n", job
+        assert client.put(background, json=body).json() == job
         active = new(owner)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(execute, active, "touch running; sleep 45; touch finished", project)
@@ -86,11 +104,13 @@ PY""", project).json()
         print("PASS  authentication, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
               "quota enforcement, idempotency, offline network, output bound, cleanup")
     finally:
+        client.delete(background, params={"discard": True}).raise_for_status()
         for turn in turns:
             close(turn)
         for path in paths:
             marker = config.root / ".leases" / (".".join(path.parts[-2:]) + ".busy")
-            if not marker.exists() and path.is_dir():
+            leases = marker.parent.glob(".".join(path.parts[-2:]) + ".job.*")
+            if not marker.exists() and not any(leases) and path.is_dir():
                 shutil.rmtree(path)
                 path.parent.rmdir()
         client.close()

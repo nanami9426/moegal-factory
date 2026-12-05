@@ -23,4 +23,16 @@ async def initialize(pool: asyncpg.Pool):
             CREATE INDEX IF NOT EXISTS workspaces_owner ON workspaces(owner_id, created_at);
             CREATE TABLE IF NOT EXISTS moegal_deleted_workspaces (id text PRIMARY KEY, owner_id text NOT NULL);
             CREATE TABLE IF NOT EXISTS moegal_deleted_sessions (session_id text PRIMARY KEY, owner text NOT NULL);
+            CREATE TABLE IF NOT EXISTS moegal_jobs (
+                id text PRIMARY KEY, owner text NOT NULL, session_id text NOT NULL, turn_id text NOT NULL,
+                project text, model text NOT NULL, prompt text NOT NULL, command text NOT NULL, description text NOT NULL,
+                created timestamptz NOT NULL DEFAULT now(), state text NOT NULL DEFAULT 'submitting',
+                snapshot jsonb NOT NULL DEFAULT '{}', delivered integer NOT NULL DEFAULT 0, wake_failed integer NOT NULL DEFAULT 0,
+                cancel_requested boolean NOT NULL DEFAULT false, discarded boolean NOT NULL DEFAULT false,
+                confirm_later boolean NOT NULL DEFAULT false
+            );
+            CREATE INDEX IF NOT EXISTS moegal_jobs_session ON moegal_jobs(owner,session_id,created);
+            CREATE INDEX IF NOT EXISTS moegal_jobs_pending ON moegal_jobs(created) WHERE delivered < 2;
+            CREATE INDEX IF NOT EXISTS moegal_jobs_poll ON moegal_jobs(created)
+                WHERE state IN ('submitting','queued','starting','running') OR cancel_requested;
         """)

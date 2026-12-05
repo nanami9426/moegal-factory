@@ -49,6 +49,15 @@ async def reconcile(sessions):
         await asyncio.sleep(30)
 
 
+async def monitor_jobs(app):
+    while True:
+        try:
+            await app.state.sessions.poll_jobs(app.state.agent, app.state.catalog)
+        except Exception:
+            logging.getLogger(__name__).exception("Background job reconciliation will retry")
+        await asyncio.sleep(1)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = Settings.load()
@@ -80,11 +89,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         sessions = Sessions(store, title_agent, app.state.workspaces, sandbox)
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))
+        jobs = asyncio.create_task(monitor_jobs(app))
         try:
             yield
         finally:
             recovery.cancel()
-            await asyncio.gather(recovery, return_exceptions=True)
+            jobs.cancel()
+            await asyncio.gather(recovery, jobs, return_exceptions=True)
             await sessions.close()
 
 

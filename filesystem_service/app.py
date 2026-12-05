@@ -94,7 +94,7 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     @api.delete(base, status_code=204)
     def remove(owner: UUID, project: UUID):
         files = workspace(owner, project)
-        with files.locked(), file_errors():
+        with files.locked(removing=True), file_errors():
             parent = files.root / str(owner)
             target = parent / str(project)
             marker = files.root / ".removed" / str(owner) / str(project)

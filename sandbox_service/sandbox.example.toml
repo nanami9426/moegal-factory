@@ -8,3 +8,5 @@ workspace_root = "/srv/moegal/workspaces"
 filesystem_account = "moegal-files"
 control_port = 5003
 image = "moegal-sandbox:python311"
+background_slots = 10
+background_seconds = 3600

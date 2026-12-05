@@ -68,4 +68,4 @@ PY
 
 ## 与沙箱共享工作区
 
-启用项目沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。文件操作与沙箱使用同一个独占租约，沙箱释放后，文件面板可读取命令写入的内容。部署步骤和存量工作区切换见 [Sandbox README](../sandbox_service/README.md)。
+启用项目沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。前台命令持有项目独占标记，后台命令与文件面板可同时访问项目。删除项目时会等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)

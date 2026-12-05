@@ -88,7 +88,7 @@ Harness 在 ECS 宿主机运行或可通过私网直接访问时，设置 `ssh.e
 
 ### 从 Agent 写文件到面板预览
 
-1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。普通回复与流式回复都调用 `prepare_tools()`，为已获授权的项目注册文件工具。沙箱启用时，它也为本轮注册 `run_command`。[会话绑定](moegal_factory/chat/workspace.py) · [项目归属](moegal_factory/workspaces/store.py) · [工具装配](moegal_factory/harness/tools.py)
+1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。普通回复与流式回复都调用 `prepare_tools()`，为已获授权的项目注册文件工具。启用沙箱后，Agent 可通过 `run_command` 执行短命令，通过 `submit_command` 提交后台任务，并用 `list_tasks` 查询本会话的进度。任务结束后，Harness 会在原会话中继续处理结果。[工具装配](moegal_factory/harness/tools.py) · [沙箱和队列配置](sandbox_service/README.md)
 2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件客户端](moegal_factory/workspaces/client.py) · [文件网关](filesystem_service/files.py)
 3. 文件面板通过项目的 `/files` 和 `/file` 接口列目录、读正文，服务端重新检查项目归属后访问同一网关。[文件面板](frontend/src/workspaces/file-panel.tsx) · [项目路由](moegal_factory/workspaces/routes.py)
 

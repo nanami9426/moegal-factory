@@ -3,9 +3,9 @@ from datetime import datetime
 from uuid import UUID
 
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
-from .schemas import SessionDetail, SessionSummary, Turn
+from .schemas import SessionDetail, SessionSummary, ToolActivity, Turn
 from .workspace import bound_workspace
 
 
@@ -33,17 +33,51 @@ def session_summary(record: ConversationRecord, live_turns: Mapping[tuple[str, s
                           title_pending=waiting or key in titles)
 
 
+def history_activity(turn: Turn, responses: Sequence[ModelResponse], task_ids: Mapping[str, str]) -> list[ToolActivity]:
+    """Pair persisted calls with their actual cards, keeping the model's part order."""
+    remaining = list(turn.executions)
+    activity = []
+    text = []
+    for response in responses:
+        for part in response.parts:
+            if isinstance(part, TextPart):
+                text.append(part.content)
+            elif isinstance(part, ToolCallPart):
+                if part.tool_name == "run_command":
+                    command = part.args_as_dict().get("command")
+                    card = next((c for c in remaining if c.command == command), None)
+                    if card is None:
+                        continue
+                    remaining.remove(card)
+                    kind, card_id = "command", card.id
+                    if card.preamble is None:
+                        card.preamble = "\n\n".join(text)
+                elif part.tool_name == "submit_command" and part.tool_call_id in task_ids:
+                    kind, card_id = "task", task_ids[part.tool_call_id]
+                else:
+                    continue
+                activity.append(ToolActivity(kind=kind, id=card_id, preamble="\n\n".join(text)))
+                text.clear()
+    return activity
+
+
 def session_detail(record: ConversationRecord, entries: Sequence[ConversationEntry], summary: SessionSummary,
                    live_turns: Mapping[tuple[str, str], Turn]) -> SessionDetail:
     prompts: dict[str, str] = {}
-    command_intros: dict[str, list[str]] = {}
+    responses: dict[str, list[ModelResponse]] = {}
+    task_ids: dict[str, dict[str, str]] = {}
     turns: dict[str, Turn] = {}
     for entry in entries:
         message = entry.message
         if not message.run_id:
             continue
-        if prompt := user_text(message):
-            prompts[message.run_id] = prompt
+        if isinstance(message, ModelRequest):
+            if prompt := user_text(message):
+                prompts[message.run_id] = prompt
+            for part in message.parts:
+                if (isinstance(part, ToolReturnPart) and part.tool_name == "submit_command"
+                        and isinstance(part.content, dict) and isinstance(part.content.get("id"), str)):
+                    task_ids.setdefault(message.run_id, {})[part.tool_call_id] = part.content["id"]
         elif isinstance(message, ModelResponse):
             metadata = message.metadata or {}
             tid = metadata.get("moegal_turn_id", message.run_id)
@@ -51,24 +85,19 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 continue
             model = metadata.get("moegal_model")
             if model is None:
-                intro = message.text or ""
-                for part in message.parts:
-                    if isinstance(part, ToolCallPart) and part.tool_name == "run_command":
-                        command_intros.setdefault(tid, []).append(intro)
-                        intro = ""
+                responses.setdefault(tid, []).append(message)
             else:
                 turn = turns[tid] = Turn(
-                    id=tid, user=prompts.pop(tid),
+                    id=tid, user=prompts.pop(tid), task_update=metadata.get("moegal_task_update", False),
                     assistant=message.text or "", thinking=message.thinking or "",
-                    executions=metadata.get("moegal_executions", []),
+                    executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
                     created_at=metadata.get("moegal_sent_at", message.timestamp),
                 )
-                intros = command_intros.pop(tid, [])
-                if len(intros) == len(turn.executions):
-                    for card, intro in zip(turn.executions, intros):
-                        if card.preamble is None:
-                            card.preamble = intro
+                steps = responses.pop(tid, [])
+                ids = task_ids.pop(tid, {})
+                if not turn.activity:
+                    turn.activity = history_activity(turn, steps, ids)
     for tid, value in (record.metadata or {}).get("moegal_turns", {}).items():
         if tid in turns:
             continue  # The result was committed before its pending entry was cleaned up.

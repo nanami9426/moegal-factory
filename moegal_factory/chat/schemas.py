@@ -20,7 +20,29 @@ class SessionList(BaseModel):
     sessions: list[SessionSummary]
 
 
+class BackgroundTask(BaseModel):
+    id: str
+    command: str
+    description: str
+    state: Literal["submitting", "queued", "starting", "running", "completed", "failed", "interrupted", "timed_out", "cancelled"]
+    created: float
+    queued: bool
+    admitted: float | None
+    started: float | None
+    cancel_requested: bool
+    result: dict | None
+
+
+class ToolActivity(BaseModel):
+    kind: Literal["command", "task"]
+    id: str
+    preamble: str = ""
+
+
 class Turn(BaseModel):
+    activity: list[ToolActivity] = Field(default_factory=list)
+    task_update: bool = False
+    tasks: list[BackgroundTask] = Field(default_factory=list)
     id: str
     user: str
     assistant: str
@@ -35,6 +57,7 @@ class Turn(BaseModel):
 
 
 class SessionDetail(SessionSummary):
+    tasks_pending: bool = False
     turns: list[Turn]
 
 

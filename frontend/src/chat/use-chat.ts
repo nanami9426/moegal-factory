@@ -27,7 +27,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
   const id = tab.sessionId
   const visible = detail?.session_id === id ? detail : null
   const needsStream = !!visible && detailStatus !== "missing"
-    && (visible.title_pending || visible.turns.some(turn => turn.status === "streaming"))
+    && (visible.title_pending || visible.tasks_pending || visible.turns.some(turn => turn.status === "streaming"))
   const history = useSessions(needsStream ? id : null)
   const { upsert, remove, wasRemoved, refresh: refreshHistory } = history
   const models = useModelCatalog()
@@ -251,7 +251,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     if (index < 0) turns.push(optimistic)
     else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = optimistic
   }
-  const busy = (!!unconfirmed && !error) || turns.some(t => t.status === "streaming")
+  const busy = (!!unconfirmed && !error) || turns.some(t => t.status === "streaming" && !t.task_update)
 
   function setDraft(value: string) {
     const state = current.current

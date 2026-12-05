@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react"
 
 import type { Turn } from "./session"
 import { CommandActivity } from "./command-activity"
+import { TaskActivity } from "./task-activity"
 import { CopyButton } from "./copy-button"
 import { Monogram } from "@/components/monogram"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -15,6 +16,7 @@ import {
 const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 
 interface ThreadProps {
+  sessionId: string | null
   turns: Turn[]
   onRetry: (turn: Turn) => void
   canRetry: boolean
@@ -41,7 +43,7 @@ function ReplyProgress({ since }: { since?: string | null }) {
 function ThinkingProcess({ turn }: { turn: Turn }) {
   const contentId = useId()
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
-  const waiting = turn.status === "streaming" && !turn.assistant && !turn.executions?.length
+  const waiting = turn.status === "streaming" && !turn.assistant && !turn.executions?.length && !turn.tasks?.length
   if (!turn.thinking?.trim()) {
     return waiting ? <div role="status"><ReplyProgress since={turn.thinking_started_at} /></div> : null
   }
@@ -66,24 +68,36 @@ function ReplyText({ text, streaming = false }: { text: string; streaming?: bool
   )
 }
 
-function TurnContent({ turn }: { turn: Turn }) {
+function TurnContent({ turn, sessionId }: { turn: Turn; sessionId: string | null }) {
   const commands = turn.executions ?? []
-  // A legacy failed turn only retained one partial reply and a separate list of commands.
-  const legacyPartial = turn.status === "failed" && commands.length > 0 && commands.every(card => card.preamble == null)
+  const tasks = turn.tasks ?? []
+  const order = turn.activity ?? []
+  const byId = new Map(commands.map(card => [card.id, card]))
+  const tasksById = new Map(tasks.map(task => [task.id, task]))
+  // Older interrupted turns may have cards without a saved position.
+  const placed = new Set(order.map(item => item.id))
+  const items = [...order,
+    ...commands.filter(card => !placed.has(card.id)).map(card => ({ kind: "command", id: card.id, preamble: card.preamble })),
+    ...tasks.filter(task => !placed.has(task.id)).map(task => ({ kind: "task", id: task.id, preamble: "" }))]
+  const legacyPartial = !order.length && turn.status === "failed" && commands.length > 0
+    && commands.every(card => card.preamble == null)
   return (
     <>
       {legacyPartial && turn.assistant && <ReplyText text={turn.assistant} />}
-      {commands.length > 0 && (
+      {items.length > 0 && (
         <ul className="command-list" aria-label="命令执行记录">
-          {commands.map(execution => (
-            <li key={execution.id}>
-              {execution.preamble && <ReplyText text={execution.preamble} />}
-              <CommandActivity execution={execution} />
+          {items.map(item => {
+            const command = item.kind === "command" ? byId.get(item.id) : undefined
+            const task = item.kind === "task" ? tasksById.get(item.id) : undefined
+            return <li key={item.id}>
+              {item.preamble && <ReplyText text={item.preamble} />}
+              {command && <CommandActivity execution={command} />}
+              {task && sessionId && <TaskActivity task={task} sessionId={sessionId} />}
             </li>
-          ))}
+          })}
         </ul>
       )}
-      {turn.status === "streaming" && !turn.assistant && commands.length > 0 && commands.at(-1)?.status !== "running"
+      {turn.status === "streaming" && !turn.assistant && items.at(-1)?.kind === "command" && commands.at(-1)?.status !== "running"
         && <div className="thinking" role="status">正在根据命令结果回答…</div>}
       {!legacyPartial && turn.assistant && <ReplyText text={turn.assistant} streaming={turn.status === "streaming"} />}
       {turn.assistant && <CopyButton label="复制回答" text={turn.assistant} />}
@@ -91,7 +105,7 @@ function TurnContent({ turn }: { turn: Turn }) {
   )
 }
 
-export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
+export function ChatThread({ turns, onRetry, canRetry, sessionId }: ThreadProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="thread">
@@ -99,20 +113,20 @@ export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
           <MessageScrollerContent className="thread-content" aria-live="polite">
             {turns.map(turn => (
               <MessageScrollerItem key={turn.id} messageId={turn.id} className="turn">
-                <Message align="end" aria-label="你" className="user-message">
+                {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
                   <Bubble variant="tinted" align="end" className="user-bubble">
                     <BubbleContent>{turn.user}</BubbleContent>
                   </Bubble>
                   <CopyButton label="复制提问" text={turn.user} />
-                </Message>
+                </Message>}
                 <Message className="assistant-message" aria-label="Moegal 的回复">
                   <div className="assistant-byline">
                     <Monogram size="avatar" />Moegal
-                    <span className="reply-model">{turn.model.name}</span>
+                    <span className="reply-model">{turn.task_update ? "任务更新" : turn.model.name}</span>
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
-                    <TurnContent turn={turn} />
+                    <TurnContent turn={turn} sessionId={sessionId} />
                     {turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
                         <span>{turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"

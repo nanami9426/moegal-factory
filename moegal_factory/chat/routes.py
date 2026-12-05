@@ -55,6 +55,16 @@ async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request:
     return detail
 
 
+@router.get("/sessions/{session_id}/tasks/{job}/logs")
+async def task_logs(session_id: UUID, job: UUID, request: Request, user: CurrentUser, after: int = 0):
+    return await request.app.state.sessions.jobs.logs(user.id, str(session_id), str(job), max(0, after))
+
+
+@router.delete("/sessions/{session_id}/tasks/{job}")
+async def cancel_task(session_id: UUID, job: UUID, request: Request, user: CurrentUser):
+    return await request.app.state.sessions.jobs.cancel(user.id, str(session_id), str(job))
+
+
 @router.delete("/sessions/{session_id}", status_code=204, summary="删除对话并停止生成")
 async def delete_session(session_id: UUID, request: Request, user: CurrentUser) -> Response:
     await request.app.state.sessions.delete(session_id, user.id)

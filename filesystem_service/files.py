@@ -80,11 +80,11 @@ class WorkspaceFiles:
 
     shared_storage: bool = False
 
-    def locked(self):
-        return gateway_lock(self.root, self.owner, self.workspace_id, self.lock, self.shared_storage)
+    def locked(self, *, removing=False):
+        return gateway_lock(self.root, self.owner, self.workspace_id, self.lock, self.shared_storage, removing)
 
     def _path(self, parts: list[str], *, make_parents: bool = False) -> Path:
-        # The cross-process project lease excludes sandbox writers during this traversal.
+        # Shared storage uses this path to open the project root, then walks child paths by directory fd.
         target = self.root
         safe_stat(target)
         if (target / ".removed" / self.owner / str(self.workspace_id)).exists():
@@ -124,19 +124,35 @@ class WorkspaceFiles:
         finally:
             os.close(fd)
 
+    @contextmanager
+    def open_directory(self, path):
+        if not self.shared_storage:
+            yield path
+            return
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            yield Path("/proc/self/fd") / str(fd)
+        finally:
+            os.close(fd)
+
     def list_directory(self, path: str = "") -> list[DirectoryEntry]:
         with self.locked(), file_errors(), self.target(path_parts(path, allow_root=True)) as target:
             if not stat.S_ISDIR(safe_stat(target).st_mode):
                 raise WorkspaceError(422, "请选择目录。")
-            entries = []
-            for child in target.iterdir():
-                try:
-                    child.name.encode("utf-8")
-                    info = safe_stat(child)
-                except (UnicodeError, WorkspaceError):
-                    continue
-                entries.append(DirectoryEntry(name=child.name, kind="directory" if stat.S_ISDIR(info.st_mode) else "file"))
-            return sorted(entries, key=lambda entry: (entry.kind, entry.name.casefold()))
+            with self.open_directory(target) as directory:
+                return self._entries(directory)
+
+    @staticmethod
+    def _entries(directory):
+        entries = []
+        for child in directory.iterdir():
+            try:
+                child.name.encode("utf-8")
+                info = safe_stat(child)
+            except (UnicodeError, WorkspaceError, FileNotFoundError):
+                continue
+            entries.append(DirectoryEntry(name=child.name, kind="directory" if stat.S_ISDIR(info.st_mode) else "file"))
+        return sorted(entries, key=lambda entry: (entry.kind, entry.name.casefold()))
 
     def read_file(self, path: str) -> TextFile:
         with self.locked(), file_errors(), self.target(path_parts(path, allow_root=False)) as target:

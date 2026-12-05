@@ -2,6 +2,7 @@
 
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent, Conversation
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
@@ -10,6 +11,9 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from ..workspaces.client import WorkspaceFiles
 from .shell import Execution
+
+if TYPE_CHECKING:
+    from ..chat.jobs import RunJobs
 
 
 @dataclass(frozen=True)
@@ -20,16 +24,22 @@ class ChatRun:
     model: OpenAIChatModel | None
     files: WorkspaceFiles | None
     tools: AbstractAsyncContextManager[list[FunctionToolset]]
+    jobs: "RunJobs | None" = None
+
+    @property
+    def capabilities(self):
+        return [self.jobs] if self.jobs else []
 
     async def reply(self, prompt: str, conversation: Conversation):
         async with self.tools as toolsets:
-            return await self.agent.run(prompt, conversation=conversation, model=self.model, toolsets=toolsets)
+            return await self.agent.run(prompt, conversation=conversation, model=self.model, toolsets=toolsets,
+                                        run_id=self.jobs.tid if self.jobs else None, capabilities=self.capabilities)
 
     @asynccontextmanager
     async def stream(self, prompt: str, conversation: Conversation, turn_id: str):
         async with self.tools as toolsets:
             async with self.agent.run_stream_events(prompt, conversation=conversation, model=self.model, run_id=turn_id,
-                                                    toolsets=toolsets) as events:
+                                                    toolsets=toolsets, capabilities=self.capabilities) as events:
                 yield events
 
     async def answer_from_commands(self, prompt: str, conversation: Conversation, turn_id: str,
@@ -51,4 +61,5 @@ class ChatRun:
                 history.append(ModelRequest(parts=[ToolReturnPart("run_command", card.tool_result(),
                                                                   tool_call_id=card.id)], run_id=turn_id))
         return await self.agent.run(None, conversation=replace(conversation, messages=history), model=self.model,
+                                    capabilities=self.capabilities,
                                     instructions="根据本轮已有工具结果直接回答用户。如果证据不足，说明还不能确定什么。")

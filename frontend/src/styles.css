@@ -233,6 +233,12 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .command-result dd + dt, .command-result dl + .command-truncated { margin-top: .35rem; }
 .command-error { color: #ffaaa2; font-weight: 600; }
 .command-truncated { color: #e9bd75; }
+.task-times { display: flex; flex-wrap: wrap; gap: .25rem 1rem; color: #b7b9c0; margin-block: .4rem; }
+.task-log { overflow: auto; max-height: min(18rem, 35dvh); }
+.task-log .log-time { color: #a1a5ae; }
+.task-log .log-stderr { color: #ffaaa2; }
+.task-actions { display: flex; align-items: center; gap: .75rem; margin-top: .5rem; }
+.task-actions button { text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
 .spinner { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes breathe { 0%, 30% { opacity: .35; } to { opacity: 1; } }
