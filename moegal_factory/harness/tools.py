@@ -70,9 +70,15 @@ async def prepare_tools(
         ))
 
         @command_tools.tool_plain
-        async def run_command(command: Annotated[str, Field(min_length=1, max_length=8192)]) -> dict:
-            """在离线 Linux 沙箱的 /workspace 执行 Bash，可使用 Python 3.11。同一回复复用沙箱。"""
-            return await shell.execute(command)
+        async def run_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
+                              description: Annotated[str, Field(max_length=64)] = "") -> dict:
+            """在离线 Linux 沙箱的 /workspace 执行 Bash，可使用 Python 3.11。同一回复复用沙箱。
+
+            Args:
+                command: 完整 Bash 命令。
+                description: 用简短中文说明本次操作，例如“查看工作区文件”，包括重要的写入或删除操作。
+            """
+            return await shell.execute(command, description)
 
         toolsets.append(command_tools)
 

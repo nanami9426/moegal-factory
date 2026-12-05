@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useState } from "react"
 import { ChevronRight } from "lucide-react"
 
 import type { Turn } from "./session"
+import { CommandActivity } from "./command-activity"
 import { CopyButton } from "./copy-button"
 import { Monogram } from "@/components/monogram"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -40,7 +41,7 @@ function ReplyProgress({ since }: { since?: string | null }) {
 function ThinkingProcess({ turn }: { turn: Turn }) {
   const contentId = useId()
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
-  const waiting = turn.status === "streaming" && !turn.assistant
+  const waiting = turn.status === "streaming" && !turn.assistant && !turn.executions?.length
   if (!turn.thinking?.trim()) {
     return waiting ? <div role="status"><ReplyProgress since={turn.thinking_started_at} /></div> : null
   }
@@ -54,6 +55,39 @@ function ThinkingProcess({ turn }: { turn: Turn }) {
       </button>
       <div className="thinking-text" id={contentId} hidden={!expanded}>{expanded && turn.thinking}</div>
     </div>
+  )
+}
+
+function ReplyText({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  return (
+    <Suspense fallback={<div className="markdown plain-reply">{text}</div>}>
+      <ReplyMarkdown text={text} streaming={streaming} />
+    </Suspense>
+  )
+}
+
+function TurnContent({ turn }: { turn: Turn }) {
+  const commands = turn.executions ?? []
+  // A legacy failed turn only retained one partial reply and a separate list of commands.
+  const legacyPartial = turn.status === "failed" && commands.length > 0 && commands.every(card => card.preamble == null)
+  return (
+    <>
+      {legacyPartial && turn.assistant && <ReplyText text={turn.assistant} />}
+      {commands.length > 0 && (
+        <ul className="command-list" aria-label="命令执行记录">
+          {commands.map(execution => (
+            <li key={execution.id}>
+              {execution.preamble && <ReplyText text={execution.preamble} />}
+              <CommandActivity execution={execution} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {turn.status === "streaming" && !turn.assistant && commands.length > 0 && commands.at(-1)?.status !== "running"
+        && <div className="thinking" role="status">正在根据命令结果回答…</div>}
+      {!legacyPartial && turn.assistant && <ReplyText text={turn.assistant} streaming={turn.status === "streaming"} />}
+      {turn.assistant && <CopyButton label="复制回答" text={turn.assistant} />}
+    </>
   )
 }
 
@@ -78,28 +112,14 @@ export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
-                    {turn.executions?.map(card => (
-                      <details className="execution-card" key={card.id}>
-                        <summary>命令执行 · {card.status === "running" ? "运行中" : card.status === "completed"
-                          ? `退出码 ${card.exit_code}` : card.status === "interrupted" ? "已中断" : "失败"}</summary>
-                        <pre><code>{card.command}</code></pre>
-                        {card.stdout && <><strong>标准输出</strong><pre>{card.stdout}</pre></>}
-                        {card.stderr && <><strong>标准错误</strong><pre>{card.stderr}</pre></>}
-                        {card.truncated && <small>输出已截断</small>}
-                      </details>
-                    ))}
-                    {turn.assistant && (
-                      <>
-                        <Suspense fallback={<div className="markdown plain-reply">{turn.assistant}</div>}>
-                          <ReplyMarkdown text={turn.assistant} streaming={turn.status === "streaming"} />
-                        </Suspense>
-                        <CopyButton label="复制回答" text={turn.assistant} />
-                      </>
-                    )}
+                    <TurnContent turn={turn} />
                     {turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
-                        <span>{turn.error === "model_unavailable" ? "模型已不可用，请重新选择。" : "回复已中断。"}</span>
-                        <button type="button" onClick={() => onRetry(turn)} disabled={!canRetry}>重新生成</button>
+                        <span>{turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"
+                          : turn.executions?.length ? "回答未完成。命令记录已保存。" : "回复已中断。"}</span>
+                        <button type="button" onClick={() => onRetry(turn)} disabled={!canRetry}>
+                          {turn.executions?.length ? "继续回答" : "重新生成"}
+                        </button>
                       </div>
                     )}
                   </MessageContent>

@@ -11,11 +11,16 @@ from pydantic import BaseModel
 class Execution(BaseModel):
     id: str
     command: str
+    description: str = ""
+    preamble: str | None = None
     status: Literal["running", "completed", "failed", "interrupted"] = "running"
     stdout: str = ""
     stderr: str = ""
     exit_code: int | None = None
     truncated: bool = False
+
+    def tool_result(self) -> dict:
+        return self.model_dump(include={"status", "stdout", "stderr", "exit_code", "truncated"})
 
 
 class ShellTurn:
@@ -28,16 +33,16 @@ class ShellTurn:
         self.started = False
         self.uncertain = False
 
-    async def execute(self, command: str) -> dict:
+    async def execute(self, command: str, description: str = "") -> dict:
         if "\x00" in command:
             return {"status": "failed", "stderr": "命令不能包含空字符。"}
         if self.previous:
             if prior := self.previous.get(command):
-                return prior.model_dump(exclude={"id", "command"})
+                return prior.tool_result()
             return {"status": "interrupted", "stderr": "此轮已执行过命令。请根据已有结果回复，新增命令需要新一轮提问。"}
         if self.uncertain or len(self.executions) >= 16:
             return {"status": "failed", "stderr": "本轮执行已结束。"}
-        card = Execution(id=str(uuid4()), command=command)
+        card = Execution(id=str(uuid4()), command=command, description=description)
         self.executions.append(card)
         await self.changed()
         try:
@@ -45,7 +50,8 @@ class ShellTurn:
             r = await self.client.put(self.path + "/commands/" + card.id,
                                       json={"command": command, "project": self.project}, timeout=120)
             if r.is_success:
-                result = Execution.model_validate({**r.json(), "id": card.id, "command": command})
+                result = Execution.model_validate({**r.json(), "id": card.id, "command": command,
+                                                  "description": description, "preamble": card.preamble})
                 self.executions[-1] = card = result
                 self.uncertain = result.status in ("interrupted", "failed")
             else:
@@ -60,7 +66,7 @@ class ShellTurn:
             card.status = "interrupted"
             raise
         await self.changed()
-        return card.model_dump(exclude={"id", "command"})
+        return card.tool_result()
 
     async def close(self):
         if self.started:

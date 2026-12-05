@@ -8,7 +8,8 @@ from uuid import uuid4
 
 import httpx
 from pydantic_ai import Agent, Conversation
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from moegal_factory.app import app, filesystem_client
@@ -24,19 +25,77 @@ def reply(messages, _info):
     if isinstance(part, UserPromptPart):
         if part.content == "hello":
             return ModelResponse(parts=[TextPart("hello")])
-        return ModelResponse(parts=[ToolCallPart("run_command", {"command": "echo verified | tee result.txt"})])
+        return ModelResponse(parts=[TextPart("先执行验证命令。"),
+                                    ToolCallPart("run_command", {"command": "echo verified | tee result.txt"})])
     return ModelResponse(parts=[TextPart(part.model_response_object()["stdout"].strip())])
 
 
 async def stream(messages, info):
-    part = reply(messages, info).parts[0]
-    if isinstance(part, ToolCallPart):
-        yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args), tool_call_id=part.tool_call_id)}
-    else:
-        yield part.content
+    for part in reply(messages, info).parts:
+        if isinstance(part, ToolCallPart):
+            yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args), tool_call_id=part.tool_call_id)}
+        else:
+            yield part.content
 
 
 class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_finishes_from_saved_output_without_running_the_command_twice(self):
+        intro = "我先查看工作区里的内容。"
+        answer = "工作区里有 README.md。"
+        async def broken_stream(messages, _info):
+            if isinstance(messages[-1].parts[-1], ToolReturnPart):
+                raise UnexpectedModelBehavior("invalid upstream stream")
+            yield intro
+            yield {0: DeltaToolCall(name="run_command", tool_call_id="list1",
+                                    json_args=json.dumps({"command": "ls", "description": "查看工作区文件"}))}
+
+        allow_answer = False
+        def finish(messages, info):
+            self.assertFalse(info.function_tools)
+            part = messages[-1].parts[-1]
+            self.assertIsInstance(part, ToolReturnPart)
+            self.assertEqual(part.content["stdout"], "README.md\n")
+            if not allow_answer:
+                raise UnexpectedModelBehavior("temporarily unavailable")
+            return ModelResponse(parts=[TextPart(answer)])
+
+        sandbox_calls = []
+        def sandbox(req):
+            if req.method == "PUT":
+                sandbox_calls.append(req.url.path)
+                return httpx.Response(200, json=dict(status="completed", stdout="README.md\n", exit_code=0))
+            return httpx.Response(204)
+
+        await self.enterAsyncContext(test_services())
+        agent = Agent(FunctionModel(finish, stream_function=broken_stream))
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
+            lambda messages, info: ModelResponse(parts=[TextPart("文件列表")])))))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        app.state.sessions.sandbox = await self.enterAsyncContext(httpx.AsyncClient(
+            base_url="http://sandbox.test", transport=httpx.MockTransport(sandbox)))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app)))
+        (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+        for manual_retry in (False, True):
+            path, tid = "/sessions/" + str(uuid4()), str(uuid4())
+            endpoint = path + "/turns/" + tid
+            allow_answer = not manual_retry
+            (await client.put(endpoint, json={"message": "列出文件", "create_session": True})).raise_for_status()
+            await client.get(path + "/events")
+            if manual_retry:
+                failed, = (await client.get(path)).json()["turns"]
+                self.assertEqual(failed["status"], "failed")
+                self.assertEqual(failed["executions"][0]["preamble"], intro)
+                allow_answer = True
+                (await client.put(endpoint, json={"message": "列出文件", "attempt": 2})).raise_for_status()
+                await client.get(path + "/events")
+            turn, = (await client.get(path)).json()["turns"]
+            self.assertEqual((turn["id"], turn["user"], turn["assistant"], turn["status"]), (tid, "列出文件", answer, "completed"))
+            card, = turn["executions"]
+            self.assertEqual((card["preamble"], card["description"], card["stdout"]), (intro, "查看工作区文件", "README.md\n"))
+        self.assertEqual(len(sandbox_calls), 2)
+
     async def test_retry_preserves_previous_command_without_contacting_the_service(self):
         previous = Execution(id=str(uuid4()), command="echo 1 >> result", status="completed", exit_code=0)
         client = AsyncMock()
@@ -113,6 +172,7 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(simple["reply"], "verified")
         history = (await a.get("/sessions/" + simple["session_id"])).json()
         self.assertEqual(history["turns"][0]["executions"][0]["exit_code"], 0)
+        self.assertEqual(history["turns"][0]["executions"][0]["preamble"], "先执行验证命令。")
         project = (await a.post("/workspaces", json={"name":"sandbox integration"})).json()["id"]
         try:
             self.assertEqual((await b.post("/chat", json={"message":"run","workspace_id":project})).status_code,404)
@@ -123,6 +183,8 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("verified", events.text)
             history = (await a.get(session)).json()
             self.assertEqual(history["turns"][0]["executions"][0]["stdout"], "verified\n")
+            self.assertEqual(history["turns"][0]["executions"][0]["preamble"], "先执行验证命令。")
+            self.assertEqual(history["turns"][0]["assistant"], "verified")
             self.assertEqual((await b.get(session)).status_code, 404)
             if live:
                 data = (await a.get(f"/workspaces/{project}/file", params={"path":"result.txt"})).json()

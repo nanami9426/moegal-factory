@@ -3,6 +3,8 @@ import { isModelOption, type ModelOption } from "@/models/use-model-catalog"
 export interface Execution {
   id: string
   command: string
+  description?: string
+  preamble?: string | null
   status: "running" | "completed" | "interrupted" | "failed"
   stdout: string
   stderr: string

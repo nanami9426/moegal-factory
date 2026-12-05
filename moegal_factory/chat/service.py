@@ -8,9 +8,9 @@ from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
 import httpx
-from pydantic_ai import Agent, Conversation
+from pydantic_ai import Agent, Conversation, capture_run_messages
 from pydantic_ai.conversation_store import ConversationConflict, ConversationRecord
-from pydantic_ai.exceptions import ModelNotFoundError
+from pydantic_ai.exceptions import ModelConnectionError, ModelNotFoundError, ModelRequestTimeout, UnexpectedModelBehavior
 from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta
 from pydantic_ai.models.openai import OpenAIChatModel
 
@@ -197,6 +197,9 @@ class Sessions:
                                 attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC),
                                 executions=existing.executions if existing else [])
                     async def changed():
+                        card = turn.executions[-1]
+                        if card.status == "running" and card.preamble is None:
+                            card.preamble, turn.assistant = turn.assistant, ""
                         self._notify(key)
                         async with self._edits.setdefault(key, asyncio.Lock()):
                             current = await self.store.owned_record(key, owner)
@@ -231,19 +234,17 @@ class Sessions:
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
                              turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
 
-    async def _stream_reply(self, run: ChatRun, turn: Turn, expected_title: str | None) -> None:
-        key = run.session_id
-        try:
-            async with self._lock_for(key):
-                conversation = await self.store.load(key, scope=run.owner)
-                assert conversation is not None
-                first = not conversation.messages
+    async def _generate_turn(self, run: ChatRun, turn: Turn, conversation: Conversation):
+        if turn.attempt > 1 and turn.executions:
+            return await run.answer_from_commands(turn.user, conversation, turn.id, turn.executions, [])
+        with capture_run_messages() as captured:
+            try:
                 async with run.stream(turn.user, conversation, turn.id) as events:
                     async for event in events:
                         match event:
                             case PartStartEvent(part=TextPart(content=text)) | PartDeltaEvent(delta=TextPartDelta(content_delta=text)):
                                 turn.assistant += text
-                                self._notify(key, snapshot=False)
+                                self._notify(run.session_id, snapshot=False)
                             case (PartStartEvent(part=ThinkingPart(content=text))
                                   | PartDeltaEvent(delta=ThinkingPartDelta(content_delta=text))) if text is not None:
                                 first_thought = turn.thinking_started_at is None
@@ -252,14 +253,30 @@ class Sessions:
                                 elif isinstance(event, PartStartEvent):
                                     turn.thinking += "\n\n"
                                 turn.thinking += text
-                                self._notify(key, snapshot=first_thought)
+                                self._notify(run.session_id, snapshot=first_thought)
                     result = events.result
                 if result is None or result.response.state != "complete" or not result.output.strip():
-                    raise ValueError("Incomplete model response")
+                    raise UnexpectedModelBehavior("Incomplete model response")
+                return result
+            except (UnexpectedModelBehavior, ModelConnectionError, ModelRequestTimeout):
+                if not any(card.status == "completed" for card in turn.executions):
+                    raise
+        return await run.answer_from_commands(turn.user, conversation, turn.id, turn.executions, captured)
+
+    async def _stream_reply(self, run: ChatRun, turn: Turn, expected_title: str | None) -> None:
+        key = run.session_id
+        try:
+            async with self._lock_for(key):
+                conversation = await self.store.load(key, scope=run.owner)
+                assert conversation is not None
+                first = not conversation.messages
+                result = await self._generate_turn(run, turn, conversation)
+                if result.response.state != "complete" or not result.output.strip():
+                    raise UnexpectedModelBehavior("Incomplete model response")
                 result.response.metadata = {
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
                     "moegal_executions": [card.model_dump() for card in turn.executions],
-                    "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
+                    "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
                 }
                 await self.store.save(result)
                 turn.assistant, turn.status = result.output, "completed"

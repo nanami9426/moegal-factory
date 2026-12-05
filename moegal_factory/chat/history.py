@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID
 
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
 
 from .schemas import SessionDetail, SessionSummary, Turn
 from .workspace import bound_workspace
@@ -36,6 +36,7 @@ def session_summary(record: ConversationRecord, live_turns: Mapping[tuple[str, s
 def session_detail(record: ConversationRecord, entries: Sequence[ConversationEntry], summary: SessionSummary,
                    live_turns: Mapping[tuple[str, str], Turn]) -> SessionDetail:
     prompts: dict[str, str] = {}
+    command_intros: dict[str, list[str]] = {}
     turns: dict[str, Turn] = {}
     for entry in entries:
         message = entry.message
@@ -43,17 +44,31 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
             continue
         if prompt := user_text(message):
             prompts[message.run_id] = prompt
-        elif isinstance(message, ModelResponse) and message.run_id in prompts:
+        elif isinstance(message, ModelResponse):
             metadata = message.metadata or {}
+            tid = metadata.get("moegal_turn_id", message.run_id)
+            if tid not in prompts:
+                continue
             model = metadata.get("moegal_model")
-            if model is not None:
-                turns[message.run_id] = Turn(
-                    id=message.run_id, user=prompts.pop(message.run_id),
+            if model is None:
+                intro = message.text or ""
+                for part in message.parts:
+                    if isinstance(part, ToolCallPart) and part.tool_name == "run_command":
+                        command_intros.setdefault(tid, []).append(intro)
+                        intro = ""
+            else:
+                turn = turns[tid] = Turn(
+                    id=tid, user=prompts.pop(tid),
                     assistant=message.text or "", thinking=message.thinking or "",
                     executions=metadata.get("moegal_executions", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
                     created_at=metadata.get("moegal_sent_at", message.timestamp),
                 )
+                intros = command_intros.pop(tid, [])
+                if len(intros) == len(turn.executions):
+                    for card, intro in zip(turn.executions, intros):
+                        if card.preamble is None:
+                            card.preamble = intro
     for tid, value in (record.metadata or {}).get("moegal_turns", {}).items():
         if tid in turns:
             continue  # The result was committed before its pending entry was cleaned up.

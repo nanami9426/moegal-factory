@@ -482,13 +482,99 @@ test.describe("on a touch screen", () => {
 
 test("opens a saved command result after reload", async ({ page, history }) => {
   const session = history.save("验证项目", "已执行")
-  session.turns[0].executions = [{ id: "cmd", command: "echo hello", status: "completed",
-    stdout: "hello", stderr: "warning", exit_code: 7, truncated: true }]
+  const command = "python -m pytest " + "tests/example/".repeat(12) + "test_chat.py\nexit 7"
+  const description = "逐个验证工作区中的聊天测试用例并汇总失败原因"
+  const stdout = "Collecting tests…\n".repeat(80)
+  session.turns[0].executions = [
+    { id: "cmd", command, description, preamble: "先检查测试用例。", status: "completed", stdout, stderr: "warning", exit_code: 7, truncated: true },
+    { id: "build", command: "npm run build", preamble: "再尝试构建。", status: "failed", stdout: "", stderr: "沙箱不可用。", exit_code: null, truncated: false },
+    { id: "check", command: "git status", status: "interrupted", stdout: "", stderr: "", exit_code: null, truncated: false },
+  ]
   await page.goto("/")
   await page.getByRole("button", { name: session.title, exact: true }).click()
   await page.reload()
-  await page.getByText("命令执行 · 退出码 7").click()
-  await expect(page.getByText("echo hello", { exact: true })).toBeVisible()
-  await expect(page.getByText("warning", { exact: true })).toBeVisible()
-  await expect(page.getByText("输出已截断")).toBeVisible()
+  const list = page.getByRole("list", { name: "命令执行记录" })
+  const summaries = list.locator("summary")
+  await expect(summaries.locator(".command-preview")).toHaveText([description, "构建项目", "查看 Git 状态"])
+  await expect(summaries.locator(".command-status")).toHaveText(["退出码 7", "执行失败", "已中断"])
+  await expect(page.locator(".assistant-message").locator(".markdown, .command-preview")).toHaveText([
+    "先检查测试用例。", description, "再尝试构建。", "构建项目", "查看 Git 状态", "已执行",
+  ])
+  await expect(list.locator("details[open]")).toHaveCount(0)
+
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 800 })
+    const summary = summaries.first()
+    await expect(summary).not.toContainText("python")
+    await expect(summary.getByText("退出码 7")).toBeInViewport({ ratio: 1 })
+    await expect(summary.locator(".command-chevron")).toBeInViewport({ ratio: 1 })
+    await summary.press("Enter")
+    const details = list.locator("details[open]")
+    await expect(details.locator("pre").first()).toHaveText(command, { useInnerText: true })
+    const output = details.locator("pre").nth(1)
+    await expect(output).toBeVisible()
+    expect(await output.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    await expect(details.getByText("warning", { exact: true })).toBeVisible()
+    await expect(details.getByText("输出已截断")).toBeVisible()
+    expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await summary.press("Space")
+    await expect(details).toHaveCount(0)
+  }
+})
+
+test("keeps a command open as its running snapshot completes", async ({ page, history }) => {
+  const session = history.save("检查项目", "")
+  const turn = session.turns[0]
+  turn.status = "streaming"
+  turn.executions = [{ id: "tests", command: "python -m pytest -q", preamble: "先运行测试。", status: "running",
+    stdout: "", stderr: "", exit_code: null, truncated: false }]
+  let finish!: () => void
+  const completed = new Promise<void>(resolve => { finish = resolve })
+  await page.route("**/sessions/*/events", async route => {
+    await completed
+    await route.fulfill({ contentType: "text/event-stream",
+      body: "data: " + JSON.stringify({ type: "snapshot", session }) + "\n\n" })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  const row = page.getByRole("list", { name: "命令执行记录" }).locator("details")
+  await row.locator("summary").getByText("运行中").click()
+  await expect(row.getByText("命令", { exact: true })).toBeVisible()
+  await expect(row.getByText("标准输出")).toHaveCount(0)
+  Object.assign(turn.executions[0], { status: "completed", exit_code: 0, stdout: "8 passed" })
+  turn.status = "completed"
+  turn.assistant = "测试通过。"
+  finish()
+  await expect(row.locator("summary")).toContainText("已完成")
+  await expect(row.getByText("8 passed")).toBeVisible()
+  await expect(row.getByText("标准错误")).toHaveCount(0)
+  await expect(page.locator(".assistant-message").locator(".markdown, summary")).toHaveText([
+    "先运行测试。", "运行测试已完成", "测试通过。",
+  ])
+})
+
+test("opens the original workspace listing from a short title on an interrupted legacy turn", async ({ page, history }) => {
+  const intro = "我先查看工作区里的内容。"
+  const session = history.save("你看看工作区有什么东西", intro)
+  const turn = session.turns[0]
+  const command = `ls -la /workspace && echo "---" && find /workspace -maxdepth 3 -not -path '*/.git/*' | head -100`
+  turn.status = "failed"
+  turn.error = "generation_failed"
+  turn.executions = [{ id: "old", command, status: "completed", stdout: "README.md", stderr: "", exit_code: 0, truncated: false }]
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await expect(page.locator(".assistant-message").locator(".markdown, summary")).toHaveText([intro, "查看工作区文件已完成"])
+  await expect(page.getByRole("button", { name: "继续回答" })).toBeVisible()
+  await page.getByText("查看工作区文件", { exact: true }).click()
+  await expect(page.getByText(command, { exact: true })).toBeVisible()
+  await expect(page.getByText("README.md", { exact: true })).toBeVisible()
+  await page.route(turnRoute, route => {
+    expect(route.request().postDataJSON()).toMatchObject({ message: turn.user, attempt: 2 })
+    Object.assign(turn, { status: "completed", attempt: 2, error: null, assistant: "工作区里有 README.md。" })
+    return route.fulfill({ status: 202, json: session })
+  })
+  await page.getByRole("button", { name: "继续回答" }).click()
+  await expect(page.getByText("工作区里有 README.md。")).toBeVisible()
+  await expect(page.getByRole("alert")).toHaveCount(0)
 })
