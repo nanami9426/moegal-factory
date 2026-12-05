@@ -384,7 +384,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
 
   return {
     sessionId: id, workspaceId, correctPath, verified: !!visible || !!unconfirmed?.create,
-    turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
+    turns, draft, busy, error, contextUsage: visible?.context_usage, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
     submitting: !!unconfirmed && !error,
     needsDeliveryRetry: !!error && !!unconfirmed?.uncertain && draft.trim() !== unconfirmed.user,
     queuedMessages: visible?.queued_messages ?? [], cancelQueued, stopChat, lastStop: visible?.last_stop,

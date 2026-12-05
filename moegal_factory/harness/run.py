@@ -12,6 +12,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from ..models.catalog import ModelOption
 from ..models.context import model_instructions
+from ..models.usage import ContextBreakdown
 from ..workspaces.client import WorkspaceFiles
 from .shell import Execution
 
@@ -34,7 +35,7 @@ class ChatRun:
 
     @property
     def capabilities(self):
-        return [capability for capability in (self.jobs, self.stop_context) if capability is not None]
+        return [capability for capability in (self.jobs, self.stop_context, ContextBreakdown()) if capability is not None]
 
     def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:
         parts = [UserPromptPart(prompt)]

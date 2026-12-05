@@ -74,12 +74,33 @@ export function isStopReceipt(value: unknown): value is StopReceipt {
 }
 
 export interface SessionDetail extends SessionSummary {
+  context_usage?: ContextUsage | null
   last_reply_model?: ModelOption | null
   last_stop?: StopReceipt | null
   queued_messages?: QueuedMessage[]
   unattached_tasks?: BackgroundTask[]
   tasks_pending?: boolean
   turns: Turn[]
+}
+
+export interface ContextUsage {
+  model: ModelOption
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number | null
+  system_tokens: number | null
+  tool_tokens: number | null
+}
+
+function isTokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function isContextUsage(value: unknown): value is ContextUsage {
+  if (!value || typeof value !== "object") return false
+  const usage = value as Partial<ContextUsage>
+  return isModelOption(usage.model) && isTokenCount(usage.input_tokens) && isTokenCount(usage.output_tokens)
+    && [usage.cache_read_tokens, usage.system_tokens, usage.tool_tokens].every(item => item === null || isTokenCount(item))
 }
 
 export interface QueuedMessage {
@@ -114,6 +135,7 @@ export function isTurn(value: unknown): value is Turn {
 
 export function isDetail(value: unknown, id: string): value is SessionDetail {
   return isSummary(value) && value.session_id === id
+    && (!("context_usage" in value) || value.context_usage == null || isContextUsage(value.context_usage))
     && (!("last_reply_model" in value) || value.last_reply_model === null || isModelOption(value.last_reply_model))
     && (!("last_stop" in value) || value.last_stop == null || isStopReceipt(value.last_stop))
     && (!("queued_messages" in value) || (Array.isArray(value.queued_messages) && value.queued_messages.every(

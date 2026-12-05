@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 export interface ModelOption {
   id: string
   name: string
+  context_window?: number | null
 }
 
 interface Catalog {
@@ -15,6 +16,8 @@ export function isModelOption(value: unknown): value is ModelOption {
   return value !== null && typeof value === "object"
     && "id" in value && typeof value.id === "string" && !!value.id
     && "name" in value && typeof value.name === "string" && !!value.name
+    && (!("context_window" in value) || value.context_window == null
+      || (Number.isSafeInteger(value.context_window) && Number(value.context_window) > 0))
 }
 
 export function useModelCatalog() {

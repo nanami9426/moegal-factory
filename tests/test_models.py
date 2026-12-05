@@ -7,12 +7,14 @@ from uuid import uuid4
 import httpx
 from openai import AsyncOpenAI
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
+from pydantic_ai.usage import RequestUsage
 
 from moegal_factory.models.catalog import DEFAULT_MODEL, ModelOption
 from moegal_factory.models.context import last_user_model, model_instructions, switched_from
+from moegal_factory.models.usage import ContextBreakdown, ContextUsage
 from tests.services import test_services
 from moegal_factory.app import app
 
@@ -31,6 +33,34 @@ class ModelContextTests(unittest.TestCase):
         self.assertEqual(switched_from(last_user_model(history), c), a)
 
 
+class ContextUsageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multi_step_breakdown_uses_final_request(self):
+        def respond(messages, info):
+            if isinstance(messages[-1].parts[-1], ToolReturnPart):
+                return ModelResponse(parts=[TextPart("完成")], usage=RequestUsage(input_tokens=1000, output_tokens=12))
+            return ModelResponse(parts=[ToolCallPart("read_note", {})], usage=RequestUsage(input_tokens=250, output_tokens=10))
+
+        agent = Agent(FunctionModel(respond), instructions="请读取项目笔记。", capabilities=[ContextBreakdown()])
+
+        @agent.tool_plain
+        def read_note() -> str:
+            """读取笔记。"""
+            return "项目笔记"
+
+        reply = await agent.run("继续")
+        model = ModelOption(id=DEFAULT_MODEL, name="Flash")
+        usage = ContextUsage.from_response(reply.response, model)
+        self.assertEqual((usage.input_tokens, usage.output_tokens), (1000, 12))
+        self.assertGreater(usage.system_tokens, 0)
+        self.assertGreater(usage.tool_tokens, 0)
+        self.assertLessEqual(usage.system_tokens + usage.tool_tokens, usage.input_tokens)
+        self.assertIsNone(usage.cache_read_tokens)
+        # An older stored response has actual usage but no category estimates.
+        legacy = ContextUsage.from_response(ModelResponse(parts=[TextPart("旧回复")], usage=RequestUsage(input_tokens=100)), model)
+        self.assertIsNone(legacy.system_tokens)
+        self.assertIsNone(legacy.tool_tokens)
+
+
 class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await self.enterAsyncContext(test_services())
@@ -38,6 +68,8 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=title_agent))
         self.options = {"deepseek-v4-pro": "DeepSeek Pro", DEFAULT_MODEL: "DeepSeek Flash"}
         self.catalog_down = False
+        self.windows = {}
+        self.reported_usage = None
         self.removed_model = None
         self.chat_calls = []
         self.system_prompts = []
@@ -62,7 +94,8 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
             if self.catalog_down:
                 return httpx.Response(503, json={"error": {"message": "upstream details"}})
             return httpx.Response(200, json={"object": "list", "data": [
-                {"id": id_, "name": name, "object": "model", "owned_by": "deepseek", "created": 0}
+                {"id": id_, "name": name, "object": "model", "owned_by": "deepseek", "created": 0,
+                 "context_window": self.windows.get(id_)}
                 for id_, name in self.options.items()
             ]})
         self.assertEqual(request.url.path, "/chat/completions")
@@ -80,14 +113,46 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         if body.get("stream"):
             chunk = {"id": "answer", "object": "chat.completion.chunk", "created": 1, "model": model,
                      "choices": [{"index": 0, "delta": {"content": "收到"}, "finish_reason": "stop"}]}
-            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
-                                  content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+            chunks = [chunk]
+            if self.reported_usage:
+                self.assertTrue(body["stream_options"]["include_usage"])
+                chunks.append({**chunk, "choices": [], "usage": self.reported_usage})
+            content = "".join(f"data: {json.dumps(item)}\n\n" for item in chunks) + "data: [DONE]\n\n"
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=content)
         return httpx.Response(200, json={
             "id": "answer", "object": "chat.completion", "created": 1, "model": model,
+            "usage": self.reported_usage,
             "choices": [{"index": 0, "finish_reason": "stop", "message": {
                 "role": "assistant", "content": " / ".join(prompts),
             }}],
         })
+
+    async def test_context_usage_from_both_transports_survives_reload_and_failure(self):
+        self.windows = {DEFAULT_MODEL: 1048576, "deepseek-v4-pro": 65536}
+        self.reported_usage = {"prompt_tokens": 31454, "completion_tokens": 515, "total_tokens": 31969,
+                               "prompt_cache_hit_tokens": 20736, "prompt_cache_miss_tokens": 10718}
+        sid = (await self.client.post("/chat", json={"model": DEFAULT_MODEL, "message": "开始"})).json()["session_id"]
+        path = f"/sessions/{sid}"
+        previous = (await self.client.get(path)).json()["context_usage"]
+        self.assertEqual((previous["input_tokens"], previous["output_tokens"], previous["cache_read_tokens"]),
+                         (31454, 515, 20736))
+        self.assertEqual(previous["model"]["context_window"], 1048576)
+        self.assertGreater(previous["system_tokens"], 0)
+        self.assertEqual(previous["tool_tokens"], 0)
+        self.reported_usage = {"prompt_tokens": 900, "completion_tokens": 35, "total_tokens": 935, "prompt_cache_hit_tokens": 0}
+        admitted = await self.client.put(f"{path}/turns/{uuid4()}", json={"message": "继续", "model": "deepseek-v4-pro"})
+        self.assertEqual(admitted.json()["context_usage"], previous)
+        events = await self.client.get(path + "/events")
+        snapshots = [json.loads(line[6:]) for line in events.text.splitlines() if line.startswith("data: ")]
+        usage = snapshots[-1]["session"]["context_usage"]
+        self.assertEqual((usage["input_tokens"], usage["output_tokens"], usage["cache_read_tokens"]), (900, 35, 0))
+        self.assertEqual(usage["model"]["context_window"], 65536)
+        self.assertGreater(usage["system_tokens"], 0)
+        self.assertEqual((await self.client.get(path)).json()["context_usage"], usage)
+        self.removed_model = DEFAULT_MODEL
+        await self.client.put(f"{path}/turns/{uuid4()}", json={"message": "再试", "model": DEFAULT_MODEL})
+        await self.client.get(path + "/events")
+        self.assertEqual((await self.client.get(path)).json()["context_usage"], usage)
 
     async def test_live_catalog_refresh_and_defaults(self):
         catalog = (await self.client.get("/models")).json()

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from ..harness.shell import Execution
 from ..models.catalog import ModelOption
+from ..models.usage import ContextUsage
 
 
 class SessionSummary(BaseModel):
@@ -81,6 +82,7 @@ class StopReceipt(BaseModel):
 
 
 class SessionDetail(SessionSummary):
+    context_usage: ContextUsage | None = None
     last_reply_model: ModelOption | None = None
     last_stop: StopReceipt | None = None
     queued_messages: list[QueuedMessage] = Field(default_factory=list)

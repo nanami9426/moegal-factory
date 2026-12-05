@@ -6,6 +6,7 @@ from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
 from ..models.context import switched_from
+from ..models.usage import ContextUsage
 from .jobs import TaskEvent
 from .schemas import SessionDetail, SessionSummary, TaskNotice, ToolActivity, Turn
 from .workspace import bound_workspace
@@ -94,6 +95,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
     task_ids: dict[str, dict[str, str]] = {}
     turns: dict[str, Turn] = {}
     last_user_model = None
+    last_completion = None
     for entry in entries:
         message = entry.message
         if not message.run_id:
@@ -123,6 +125,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                     created_at=metadata.get("moegal_sent_at", started[tid]),
                 )
                 # Retries keep their original date, so compare before sorting turns for display.
+                last_completion = message, turn.model
                 if not turn.task_update:
                     turn.switched_from = switched_from(last_user_model, turn.model)
                     last_user_model = turn.model
@@ -141,6 +144,8 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 if card.status == "running":
                     card.status = "interrupted"
         turns[tid] = turn
-    return SessionDetail(**summary.model_dump(), last_reply_model=last_user_model, last_stop=(record.metadata or {}).get("moegal_stop"),
+    context_usage = ContextUsage.from_response(*last_completion) if last_completion else None
+    return SessionDetail(**summary.model_dump(), context_usage=context_usage, last_reply_model=last_user_model,
+                         last_stop=(record.metadata or {}).get("moegal_stop"),
                          queued_messages=(record.metadata or {}).get("moegal_queue", []),
                          turns=sorted(turns.values(), key=lambda turn: turn.created_at))

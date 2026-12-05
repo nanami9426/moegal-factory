@@ -1,7 +1,7 @@
 import asyncio
 from time import monotonic
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
 DEFAULT_MODEL = "deepseek-flash"
@@ -10,6 +10,7 @@ DEFAULT_MODEL = "deepseek-flash"
 class ModelOption(BaseModel):
     id: str
     name: str
+    context_window: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class ModelList(BaseModel):
@@ -40,10 +41,11 @@ class ModelCatalog:
 
             client = self.provider.client.with_options(timeout=10, max_retries=0)
             page = await client.models.list()
-            options = [
-                ModelOption(id=item.id, name=getattr(item, "name", None) or item.id)
-                for item in page.data
-            ]
+            options = []
+            for item in page.data:
+                window = getattr(item, "context_window", None)
+                options.append(ModelOption(id=item.id, name=getattr(item, "name", None) or item.id,
+                                           context_window=window if type(window) is int and window > 0 else None))
             default = next((item.id for item in options if item.id == DEFAULT_MODEL), None)
             if default is None and options:
                 default = options[0].id

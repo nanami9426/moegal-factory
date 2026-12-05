@@ -4,6 +4,7 @@ import { useParams } from "react-router"
 import { NotFound } from "@/not-found"
 
 import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
+import { ContextUsageIndicator } from "@/chat/context-usage"
 import { ChatShell } from "@/chat/chat-shell"
 import { ChatThread } from "@/chat/chat-thread"
 import { isActiveTask } from "./task-activity"
@@ -155,6 +156,8 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
               disabled={chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"}
               onRefresh={refresh} onSelect={chat.selectModel}
             />
+            <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} newChat={showWelcome}
+              selectedModelId={chat.selectedModel?.id} />
           </ChatComposer>
         </div>
       </main>

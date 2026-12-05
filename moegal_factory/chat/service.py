@@ -474,6 +474,7 @@ class Sessions:
         previous = next((t for t in detail.turns if t.id == turn.id), None) if detail else None
         view = turn.model_copy(update={"tasks": previous.tasks}) if previous else turn.model_copy()
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
+                             context_usage=detail.context_usage if detail else None,
                              last_reply_model=last_reply_model, last_stop=metadata.get("moegal_stop"),
                              queued_messages=detail.queued_messages if detail else [],
                              tasks_pending=bool(detail and detail.tasks_pending),
