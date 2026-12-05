@@ -21,8 +21,8 @@ test("keeps background tasks between their introduction and the foreground fallb
     await expect(page.locator(".command-list > li").nth(2)).toContainText("后台循环 40")
     await expect(page.locator(".command-list > li").nth(3)).toContainText(/后台提交失败，改用前台.*前台循环/s)
     await expect(page.getByText("原来的合并文字")).toHaveCount(0)
-    await page.locator(".command-list summary").first().click()
-    await expect(page.locator(".command-list > li").first()).toContainText("HTTP 404")
+    await page.locator(".command-list .task-activity-link").first().click()
+    await expect(page.getByRole("complementary", { name: "任务详情" })).toContainText("HTTP 404")
     if (!view) await page.reload()
   }
 })
@@ -48,12 +48,15 @@ test("restores task details, follows log cursors and cancels without blocking th
   await expect(page.getByRole("textbox")).toBeEditable()
   await expect(page.getByText("根据后台任务继续处理")).toHaveCount(0)
   await page.getByRole("textbox").fill("进度如何？")
-  const card = page.locator("details", { hasText: task.description })
-  await card.locator("summary").click()
-  await expect(card).toContainText("帧 32")
-  await expect(card).toContainText("仅显示最近的日志")
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  await page.getByRole("button", { name: /生成角色预览.*运行中/ }).click()
+  await expect(detail.getByLabel("任务日志")).toHaveJSProperty("textContent", "帧 32\n")
+  await expect(detail).toContainText("仅显示最近的日志")
   await expect.poll(() => after).toContain("128")
-  await card.getByRole("button", { name: "取消任务" }).click()
+  await detail.getByRole("button", { name: "结束任务" }).click()
+  const confirm = page.getByRole("alertdialog")
+  await expect(confirm.getByRole("button", { name: "取消" })).toBeFocused()
+  await confirm.getByRole("button", { name: "结束任务" }).click()
   await cancel
   await expect(page.getByRole("textbox")).toHaveValue("进度如何？")
 })
@@ -93,8 +96,25 @@ test("opens on submission without taking focus, follows the selected task throug
   await expect(input).toBeFocused()
   await expect(page.getByRole("button", { name: "当前聊天任务，3 项未结束" })).toBeVisible()
   await expect(panel.locator(".task-name")).toHaveText(["渲染", "导出", "压缩"])
-  await panel.getByRole("button", { name: /渲染.*运行中/ }).click()
-  const detail = page.getByRole("dialog", { name: "任务详情" })
+  await expect(panel.locator(".task-rows li")).toHaveText(["渲染", "导出", "压缩"])
+  await panel.getByRole("button", { name: "渲染", exact: true }).click()
+  await expect(panel).toHaveCount(0)
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  const divider = detail.getByRole("separator")
+  await expect(divider).toHaveAttribute("aria-valuenow", "400")
+  const grip = await divider.boundingBox()
+  await page.mouse.move(grip!.x + 5, grip!.y + 75)
+  await page.mouse.down()
+  await page.mouse.move(grip!.x - 75, grip!.y + 75)
+  await page.mouse.up()
+  await expect(divider).toHaveAttribute("aria-valuenow", "480")
+  await divider.press("ArrowRight")
+  await expect(divider).toHaveAttribute("aria-valuenow", "464")
+  const mainBox = await page.getByRole("main").boundingBox()
+  const detailsBox = await detail.boundingBox()
+  expect(mainBox!.x + mainBox!.width).toBeLessThanOrEqual(detailsBox!.x)
+  await input.press("End")
+  await page.keyboard.insertText("。")
   await expect(detail.getByText("echo 渲染")).toBeVisible()
   await expect(detail.getByLabel("任务日志")).toContainText("渲染第一帧")
   Object.assign(render, { state: "completed", result: { exit_code: 0, stdout: "渲染结束" },
@@ -105,19 +125,21 @@ test("opens on submission without taking focus, follows the selected task throug
   await expect(detail.getByText("渲染结束")).toBeVisible()
   const note = page.getByRole("button", { name: "任务「渲染」已完成" })
   await expect(page.locator(".thread-content .markdown, .thread-content .task-note")).toHaveText(["已提交", "任务「渲染」已完成", "渲染文件已生成"])
-  await detail.getByRole("button", { name: "返回任务列表" }).click()
+  await detail.getByRole("button", { name: "关闭任务侧栏" }).click()
+  await page.getByRole("button", { name: "当前聊天任务，2 项未结束" }).click()
   await expect(panel.getByRole("button", { name: /已结束/ })).toHaveAttribute("aria-expanded", "false")
   await panel.getByRole("button", { name: /已结束/ }).click()
-  await expect(panel.getByRole("button", { name: /渲染.*已完成/ })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "渲染", exact: true })).toBeVisible()
   await panel.getByRole("button", { name: "关闭任务浮窗" }).click()
   first.state = "running"
-  await expect(page.locator("summary").filter({ hasText: "导出" })).toContainText("运行中")
+  await expect(page.locator(".task-activity-link").filter({ hasText: "导出" })).toContainText("运行中")
   await expect(panel).toHaveCount(0)
-  await expect(input).toHaveValue("继续写草稿")
+  await expect(input).toHaveValue("继续写草稿。")
   await page.reload()
   await expect(note).toHaveCount(1)
   await note.click()
   await expect(detail.getByText("echo 渲染")).toBeVisible()
+  await expect(divider).toHaveAttribute("aria-valuenow", "464")
   await page.getByRole("button", { name: other.title, exact: true }).click()
   await expect(detail).toHaveCount(0)
   await page.getByRole("button", { name: "当前聊天任务", exact: true }).click()
@@ -148,12 +170,169 @@ test("shows in-turn notices at their text positions and opens project task detai
     "已经准备好了🎨", "任务「制作草图」提交失败", "任务「生成预览」提交失败", "结果如下",
   ])
   await page.getByRole("button", { name: "任务「制作草图」提交失败" }).click()
-  const panel = page.getByRole("dialog", { name: "任务详情" })
+  const panel = page.getByRole("complementary", { name: "任务详情" })
+  await expect(panel).toHaveAttribute("data-overlay", "true")
   await expect(panel.getByText("节点未接收")).toBeVisible()
   const box = await panel.boundingBox()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(375)
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
+})
+
+test("confirms each list action and retains hidden tasks in the conversation after reload", async ({ page, history }) => {
+  const session = history.save("处理队列", "已安排")
+  const job: BackgroundTask = { id: crypto.randomUUID(), description: "压缩图片", command: "zip preview",
+    state: "queued", created: 1, queued: true, admitted: null, started: null, cancel_requested: false, result: null }
+  session.turns[0].tasks = [job]
+  let stops = 0, hides = 0
+  await page.route("**/tasks/*/list-entry", route => {
+    hides++
+    job.list_hidden = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.route("**/tasks/" + job.id, route => {
+    stops++
+    Object.assign(job, { state: "cancelled", ended_by_user: true, result: { stdout: "已写入三帧" },
+      notice: { at: new Date().toISOString(), turn_id: null, attempt: 1, activity_index: 0, text_offset: 0 } })
+    return route.fulfill({ json: job })
+  })
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  const trigger = page.getByRole("button", { name: /^当前聊天任务/ })
+  const panel = page.getByRole("dialog", { name: "当前聊天任务" })
+  const confirm = page.getByRole("alertdialog")
+  await trigger.click()
+  const stop = panel.getByRole("button", { name: "结束任务「压缩图片」" })
+  await stop.click()
+  await expect(confirm.getByRole("button", { name: "取消" })).toBeFocused()
+  await expect(page.getByRole("complementary", { name: "任务详情" })).toHaveCount(0)
+  await confirm.getByRole("button", { name: "取消" }).click()
+  expect(stops).toBe(0)
+  await stop.click()
+  await confirm.getByRole("button", { name: "结束任务" }).click()
+  await expect(confirm).toHaveCount(0)
+  expect(stops).toBe(1)
+  await panel.getByRole("button", { name: /已结束/ }).click()
+  const hide = panel.getByRole("button", { name: "从列表移除「压缩图片」" })
+  await hide.click()
+  await confirm.getByRole("button", { name: "取消" }).click()
+  expect(hides).toBe(0)
+  await hide.click()
+  await confirm.getByRole("button", { name: "移除" }).click()
+  await expect(panel.getByText("当前聊天暂无后台任务")).toBeVisible()
+  expect(hides).toBe(1)
+  await page.reload()
+  await trigger.click()
+  await expect(panel.getByText("当前聊天暂无后台任务")).toBeVisible()
+  await panel.getByRole("button", { name: "关闭任务浮窗" }).click()
+  await page.getByRole("button", { name: "任务「压缩图片」已由你结束" }).click()
+  await expect(page.getByRole("complementary", { name: "任务详情" })).toContainText("已写入三帧")
+})
+
+test("finishing during stop confirmation preserves the natural result and requires another confirmation to hide it", async ({ page, history }) => {
+  const session = history.save("检查任务", "正在导出")
+  Object.assign(session, { tasks_pending: true })
+  const task: BackgroundTask = { id: crypto.randomUUID(), description: "导出", command: "render", state: "running",
+    created: 1, queued: false, admitted: 1, started: 1, cancel_requested: false, result: null }
+  session.turns[0].tasks = [task]
+  let publish!: () => void
+  const finished = new Promise<void>(resolve => { publish = resolve })
+  await page.route("**/sessions/*/events", async route => {
+    await finished
+    await route.fulfill({ contentType: "text/event-stream", body: "data: " + JSON.stringify({ type: "snapshot", session }) + "\n\n" })
+  })
+  const mutations: string[] = []
+  page.on("request", request => { if (request.method() === "DELETE") mutations.push(request.url()) })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("button", { name: /^当前聊天任务/ }).click()
+  const panel = page.getByRole("dialog", { name: "当前聊天任务" })
+  await panel.getByRole("button", { name: "结束任务「导出」" }).click()
+  const confirm = page.getByRole("alertdialog")
+  await expect(confirm.getByRole("button", { name: "结束任务" })).toBeVisible()
+  Object.assign(task, { state: "completed", result: { exit_code: 0 } })
+  Object.assign(session, { tasks_pending: false })
+  publish()
+  await expect(confirm).toContainText("任务已完成")
+  await confirm.getByRole("button", { name: "关闭" }).click()
+  await panel.getByRole("button", { name: /已结束/ }).click()
+  await panel.getByRole("button", { name: "从列表移除「导出」" }).click()
+  await expect(confirm.getByRole("button", { name: "移除" })).toBeVisible()
+  await confirm.getByRole("button", { name: "取消" }).click()
+  expect(mutations).toEqual([])
+})
+
+test("reassembles the 20-line output when numbers and newlines arrive in separate polls", async ({ page, history }) => {
+  const session = history.save("循环测试", "已提交")
+  session.turns[0].tasks = [{ id: crypto.randomUUID(), description: "打印数字", command: "python -u loop.py",
+    state: "running", created: 1, queued: false, admitted: 2, started: 3, cancel_requested: false, result: null }]
+  const lines = Array.from({ length: 20 }, (_, i) => String(i + 1))
+  let release!: () => void
+  const nextPoll = new Promise<void>(resolve => { release = resolve })
+  await page.route("**/tasks/*/logs?*", async route => {
+    const after = Number(new URL(route.request().url()).searchParams.get("after"))
+    if (after > 0) await nextPoll
+    const parts = after === 0 ? [lines.slice(0, 5).join("\n") + "\n", "6"]
+      : after === 2 ? ["\n", lines.slice(6).join("\n"), "\n"] : []
+    await route.fulfill({ json: { truncated: false,
+      entries: parts.map((content, i) => ({ seq: after + i + 1, stream: "stdout", at: 10, content })) } })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("button", { name: /打印数字.*运行中/ }).click()
+  const output = page.getByLabel("任务日志")
+  try {
+    await expect(output).toHaveJSProperty("textContent", lines.slice(0, 6).join("\n"))
+  } finally { release() }
+  await expect(output).toHaveJSProperty("textContent", lines.join("\n") + "\n")
+  await expect(output).toHaveCSS("white-space", "pre")
+})
+
+test("keeps lifecycle events on separate rows and preserves original mixed output and stored results", async ({ page, history }) => {
+  const command = 'python -c "\n  print(1)\n"'
+  const session = history.save("查看输出", "已完成")
+  const chunks = [
+    { stream: "stdout", content: "\n  开头" }, { stream: "stderr", content: "\r\n\n" },
+    { stream: "stdout", content: "\t第二行  " }, { stream: "stderr", content: "结尾" },
+  ]
+  const result = { stdout: "\n  开头\t第二行  ", stderr: "\r\n\n结尾", exit_code: 0 }
+  session.turns[0].tasks = [{ id: crypto.randomUUID(), command, description: "检查格式", state: "completed",
+    created: 1, queued: true, queued_at: 2, admitted: 3, started: 4, cancel_requested: false, result,
+    notice: { at: new Date(5000).toISOString(), turn_id: null, attempt: 1, activity_index: 0, text_offset: 0 } }]
+  let hasLogs = true
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { truncated: false,
+    entries: hasLogs ? chunks.map((chunk, i) => ({ ...chunk, seq: i + 1, at: 10 })) : [] } }))
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  const open = page.getByRole("button", { name: "任务「检查格式」已完成" })
+  await open.click()
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  const output = detail.getByLabel("任务日志")
+  await expect(output).toHaveJSProperty("textContent", "\n  开头\r\n\n\t第二行  结尾")
+  await expect(detail.locator(".task-command")).toHaveJSProperty("textContent", command)
+  await expect(detail.locator(".task-log")).toHaveCount(1)
+  const historyBox = detail.getByRole("list", { name: "执行记录" })
+  const events = historyBox.getByRole("listitem")
+  await expect(events).toHaveText([/创建$/, /排队$/, /已提交$/, /开始执行$/, /已完成$/, "退出码 0"])
+  for (const key of ["Home", "End"]) {
+    await detail.getByRole("separator").press(key)
+    const heading = (await detail.getByRole("heading", { name: "执行记录" }).boundingBox())!
+    expect(heading.x).toBe((await detail.getByRole("heading", { name: "命令" }).boundingBox())!.x)
+    await expect(historyBox).toHaveCSS("border-top-width", "1px")
+    expect(heading.y + heading.height).toBeLessThan((await historyBox.boundingBox())!.y)
+    const boxes = await events.evaluateAll(rows => rows.map(row => {
+      const { top, bottom } = row.getBoundingClientRect()
+      return { top, bottom }
+    }))
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i].top).toBeGreaterThanOrEqual(boxes[i - 1].bottom)
+    expect((await output.boundingBox())!.y).toBeGreaterThan(boxes.at(-1)!.bottom)
+  }
+  hasLogs = false
+  await page.reload()
+  await open.click()
+  await expect(detail.getByLabel("标准输出")).toHaveJSProperty("textContent", result.stdout)
+  await expect(detail.getByLabel("标准错误")).toHaveJSProperty("textContent", result.stderr)
 })
 

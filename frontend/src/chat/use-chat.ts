@@ -323,6 +323,6 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
     selectModel: (modelId: string) => save({ ...current.current, modelId }),
-    reloadDetail: () => { if (id) void loadDetail(id) },
+    reloadDetail: async () => { if (id && current.current.sessionId === id) await loadDetail(id) },
   }
 }

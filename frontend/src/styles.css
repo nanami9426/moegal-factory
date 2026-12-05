@@ -198,13 +198,13 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .thinking-dots i:nth-child(3) { animation-delay: .3s; }
 .command-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: .125rem; }
 .command-list li > .markdown { margin-block: .4rem .25rem; }
-.command-activity summary {
+.command-activity summary, .task-activity-link {
   display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto .875rem; align-items: center; gap: .55rem;
   width: fit-content; max-width: 100%;
   min-height: 2.15rem; padding: .3rem .4rem; border-radius: .45rem; cursor: pointer; list-style: none;
 }
 .command-activity summary::-webkit-details-marker { display: none; }
-.command-activity summary:is(:hover, :focus-visible) { background: #f0ecf2; }
+.command-activity summary:is(:hover, :focus-visible), .task-activity-link:is(:hover, :focus-visible) { background: #f0ecf2; }
 .command-activity summary:focus-visible { outline: 2px solid var(--plum); outline-offset: 1px; }
 .command-icon, .command-chevron { width: 100%; height: 1rem; stroke-width: 1.7; color: #786d80; }
 .command-chevron { transition: transform .15s ease; }
@@ -233,12 +233,7 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .command-result dd + dt, .command-result dl + .command-truncated { margin-top: .35rem; }
 .command-error { color: #ffaaa2; font-weight: 600; }
 .command-truncated { color: #e9bd75; }
-.task-times { display: flex; flex-wrap: wrap; gap: .25rem 1rem; color: #b7b9c0; margin-block: .4rem; }
-.task-log { overflow: auto; max-height: min(18rem, 35dvh); }
-.task-log .log-time { color: #a1a5ae; }
-.task-log .log-stderr { color: #ffaaa2; }
-.task-actions { display: flex; align-items: center; gap: .75rem; margin-top: .5rem; }
-.task-actions button { text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
+
 .spinner { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes breathe { 0%, 30% { opacity: .35; } to { opacity: 1; } }
@@ -263,7 +258,7 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
   .composer-dock, .thread-content { width: calc(100% - 2rem); }
   .composer-dock, .is-empty .composer-dock { margin-bottom: 0; padding-top: .5rem; }
   .thread-content { padding-top: 1.4rem; }
-  .command-activity summary { min-height: 2.75rem; }
+  .command-activity summary, .task-activity-link { min-height: 2.75rem; }
   .command-input pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   button.send-button { width: 2.75rem; height: 2.75rem; }
   button.composer-picker, .model-menu [role=menuitemradio] { min-height: 2.75rem; }

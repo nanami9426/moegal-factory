@@ -32,6 +32,7 @@ async def initialize(pool: asyncpg.Pool):
                 confirm_later boolean NOT NULL DEFAULT false
             );
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS notice jsonb;
+            ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS list_hidden boolean NOT NULL DEFAULT false;
             UPDATE moegal_jobs SET notice=jsonb_build_object('at', now())
                 WHERE notice IS NULL AND delivered < 2 AND NOT discarded
                   AND state IN ('completed','failed','timed_out','cancelled','interrupted');

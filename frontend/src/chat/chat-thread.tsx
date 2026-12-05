@@ -16,7 +16,6 @@ import {
 const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 
 interface ThreadProps {
-  sessionId: string | null
   turns: Turn[]
   tasks: BackgroundTask[]
   onShowTask: (id: string) => void
@@ -97,8 +96,8 @@ function TextWithNotices({ text = "", notices, onShow, streaming = false }: {
   return <>{pieces}{cursor < chars.length && <ReplyText text={chars.slice(cursor).join("")} streaming={streaming} />}</>
 }
 
-function TurnContent({ turn, sessionId, notices, onShow }: {
-  turn: Turn; sessionId: string | null; notices: NoticeTask[]; onShow: ShowTask
+function TurnContent({ turn, notices, onShow }: {
+  turn: Turn; notices: NoticeTask[]; onShow: ShowTask
 }) {
   const commands = turn.executions ?? []
   const tasks = turn.tasks ?? []
@@ -127,7 +126,7 @@ function TurnContent({ turn, sessionId, notices, onShow }: {
             return <li key={item.id}>
               <TextWithNotices text={item.preamble} notices={atStep(index)} onShow={onShow} />
               {command && <CommandActivity execution={command} />}
-              {task && sessionId && <TaskActivity task={task} sessionId={sessionId} />}
+              {task && <TaskActivity task={task} onShow={onShow} />}
             </li>
           })}
         </ul>
@@ -141,7 +140,7 @@ function TurnContent({ turn, sessionId, notices, onShow }: {
   )
 }
 
-export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry, sessionId }: ThreadProps) {
+export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
   const notices = tasks.filter((task): task is NoticeTask => !!task.notice)
     .sort((a, b) => Date.parse(a.notice.at) - Date.parse(b.notice.at))
   const inline = new Map<string, NoticeTask[]>()
@@ -179,7 +178,7 @@ export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry, sessio
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
-                    <TurnContent turn={turn} sessionId={sessionId} notices={inline.get(turn.id) ?? []} onShow={onShowTask} />
+                    <TurnContent turn={turn} notices={inline.get(turn.id) ?? []} onShow={onShowTask} />
                     {turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
                         <span>{turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"

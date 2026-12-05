@@ -65,6 +65,12 @@ async def cancel_task(session_id: UUID, job: UUID, request: Request, user: Curre
     return await request.app.state.sessions.jobs.cancel(user.id, str(session_id), str(job))
 
 
+@router.delete("/sessions/{session_id}/tasks/{job}/list-entry", status_code=204, summary="从浮窗移除已结束任务")
+async def hide_task(session_id: UUID, job: UUID, request: Request, user: CurrentUser) -> Response:
+    await request.app.state.sessions.jobs.hide_from_list(user.id, str(session_id), str(job))
+    return Response(status_code=204)
+
+
 @router.delete("/sessions/{session_id}", status_code=204, summary="删除对话并停止生成")
 async def delete_session(session_id: UUID, request: Request, user: CurrentUser) -> Response:
     await request.app.state.sessions.delete(session_id, user.id)

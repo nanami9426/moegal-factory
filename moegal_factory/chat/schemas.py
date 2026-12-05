@@ -29,6 +29,8 @@ class TaskNotice(BaseModel):
 
 
 class BackgroundTask(BaseModel):
+    list_hidden: bool = False
+    ended_by_user: bool = False
     notice: TaskNotice | None = None
     queued_at: float | None = None
     id: str

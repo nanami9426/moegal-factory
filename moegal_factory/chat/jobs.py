@@ -53,6 +53,7 @@ def task_view(row):
             "state": row["state"], "created": row["created"].timestamp(), "queued": snapshot.get("queued", False),
             "queued_at": snapshot.get("created") if snapshot.get("queued") else None,
             "admitted": snapshot.get("admitted"), "started": snapshot.get("started"),
+            "list_hidden": row["list_hidden"], "ended_by_user": snapshot.get("ended_by_user", False),
             "cancel_requested": row["cancel_requested"], "result": snapshot.get("result")}
 
 
@@ -103,14 +104,22 @@ class JobQueue:
                     response = await client.get(path)
                 else:
                     return row
+                manual_stop = row["cancel_requested"] and not row["discarded"]
+                if manual_stop and response.status_code in (404, 409, 410, 422):
+                    # Only a node status can confirm how the command actually ended.
+                    response = await client.get(path)
+                    if response.status_code != 404 or row["state"] == "submitting":
+                        response.raise_for_status()
                 if response.status_code in (404, 409, 410, 422):
                     # A missing accepted job must never cause another execution.
-                    snapshot = {**json.loads(row["snapshot"]), "state": "cancelled" if row["cancel_requested"] else "failed",
+                    snapshot = {**json.loads(row["snapshot"]), "state": "cancelled" if row["discarded"] else "failed",
                                 "result": rejection(response, submitting=row["state"] == "submitting" and not row["cancel_requested"])}
                 else:
                     response.raise_for_status()
                     snapshot = response.json()
                 state = snapshot["state"]
+                if manual_stop and state == "cancelled":
+                    snapshot["ended_by_user"] = True
                 if state not in ACTIVE | TERMINAL:
                     raise ValueError("Invalid sandbox state")
             except (httpx.HTTPError, ValueError, KeyError):
@@ -124,9 +133,14 @@ class JobQueue:
                 if state in TERMINAL and row["notice"] is None:
                     position = self.notice_position(row["session_id"]) if self.notice_position else {}
                     notice = json.dumps({"at": datetime.now(UTC).isoformat(), **position})
-                row = await self.pool.fetchrow("""UPDATE moegal_jobs SET state=$2,snapshot=$3,notice=COALESCE(notice,$5),
+                updated = await self.pool.fetchrow("""UPDATE moegal_jobs SET state=$2,snapshot=$3,notice=COALESCE(notice,$5),
                     cancel_requested=CASE WHEN $4 AND NOT discarded THEN false ELSE cancel_requested END
-                    WHERE id=$1 RETURNING *""", job, state, json.dumps(snapshot), row["cancel_requested"] and state in TERMINAL, notice)
+                    WHERE id=$1 AND state=$6 AND cancel_requested=$7 AND discarded=$8 RETURNING *""",
+                    job, state, json.dumps(snapshot), state in TERMINAL, notice, row["state"], row["cancel_requested"], row["discarded"])
+                if updated is None:
+                    # A concurrent stop, completion or session deletion took precedence.
+                    return await self.pool.fetchrow("SELECT * FROM moegal_jobs WHERE id=$1", job)
+                row = updated
                 self.notify(row["session_id"])
             return row
 
@@ -138,12 +152,22 @@ class JobQueue:
         return row
 
     async def cancel(self, owner, key, job):
-        row = await self.scoped(owner, key, job)
-        if row["state"] in ACTIVE:
-            await self.pool.execute("UPDATE moegal_jobs SET cancel_requested=true WHERE id=$1", job)
+        changed = await self.pool.fetchval("""UPDATE moegal_jobs SET cancel_requested=true
+            WHERE id=$1 AND owner=$2 AND session_id=$3 AND NOT discarded AND NOT cancel_requested
+              AND state=ANY($4::text[]) RETURNING id""", job, owner, key, list(ACTIVE))
+        if changed:
             self.notify(key)
-            row = await self.sync(job)
-        return task_view(row) if row else None
+            await self.sync(job)
+        return task_view(await self.scoped(owner, key, job))
+
+    async def hide_from_list(self, owner, key, job):
+        hidden = await self.pool.fetchval("""UPDATE moegal_jobs SET list_hidden=true
+            WHERE id=$1 AND owner=$2 AND session_id=$3 AND NOT discarded AND state=ANY($4::text[])
+            RETURNING id""", job, owner, key, list(TERMINAL))
+        if not hidden:
+            await self.scoped(owner, key, job)
+            raise HTTPException(409, "只能从列表移除已结束的任务。")
+        self.notify(key)
 
     async def logs(self, owner, key, job, after=0, *, recent=False):
         row = await self.scoped(owner, key, job)
@@ -222,10 +246,13 @@ class RunJobs(AbstractCapability):
             task = task_view(row)
             delivered = max(self.seen.get(row["id"], 0), row["delivered"])
             updates = []
-            if delivered < 1 and (task["queued"] or row["confirm_later"]) and task["admitted"]:
+            if delivered < 1 and not task["ended_by_user"] and (task["queued"] or row["confirm_later"]) and task["admitted"]:
                 updates.append((1, {"message": "已提交"}))
             if delivered < 2 and task["state"] in TERMINAL:
-                updates.append((2, {"state": task["state"], "result": task["result"], "original_request": row["prompt"]}))
+                outcome = {"state": task["state"], "result": task["result"], "original_request": row["prompt"]}
+                if task["ended_by_user"]:
+                    outcome.update(ended_by="user", message="用户已手动结束此任务。")
+                updates.append((2, outcome))
             for stage, value in updates:
                 content = json.dumps({"description": row["description"], **value}, ensure_ascii=False)
                 ctx.enqueue(TaskEvent(job_id=row["id"], stage=stage, source=OperatorSource(), content=content))

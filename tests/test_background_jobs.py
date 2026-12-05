@@ -314,9 +314,10 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
     async def test_queue_progress_promotion_and_idle_result_without_browser(self):
         await self.enterAsyncContext(test_services())
         state = "queued"
+        lose_stop_receipt = False
         job_ids, projects, receipts, events, progress = [], [], [], [], []
         def node(req):
-            nonlocal state
+            nonlocal state, lose_stop_receipt
             job = req.url.path.split("/")[-1]
             if job == "logs":
                 return httpx.Response(200, json={"entries": [dict(seq=1, at=1, stream="stdout", content="step two")],
@@ -324,8 +325,11 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             if req.method == "PUT":
                 job_ids.append(job)
                 projects.append(json.loads(req.content)["project"])
-            if req.method == "DELETE":
+            if req.method == "DELETE" and state in {"queued", "running"}:
                 state = "cancelled"
+                if lose_stop_receipt:
+                    lose_stop_receipt = False
+                    raise httpx.ReadTimeout("lost stop receipt")
             return httpx.Response(200, json=dict(id=job, state=state, queued=True, created=1,
                 admitted=None if state == "queued" else 2, started=None if state == "queued" else 3,
                 result={"stdout": "render finished", "exit_code": 0} if state == "completed" else None))
@@ -411,7 +415,40 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(job_ids), 1)
             other_path = "/sessions/" + str(uuid4()) + "/tasks/" + job_ids[0]
             self.assertEqual((await client.delete(other_path)).status_code, 404)
+            self.assertEqual((await client.delete(other_path + "/list-entry")).status_code, 404)
             self.assertEqual((await client.get(other_path + "/logs")).status_code, 404)
+            for initial, natural_finish in [("queued", False), ("running", False), ("running", True)]:
+                state = initial
+                (await client.put(path + "/turns/" + str(uuid4()), json={"message": "开始"})).raise_for_status()
+                await asyncio.gather(*manager._workers)
+                job = job_ids[-1]
+                task_path = path + "/tasks/" + job
+                self.assertEqual((await client.delete(task_path + "/list-entry")).status_code, 409)
+                if natural_finish:
+                    state = "completed"  # The node finishes while the confirmation dialog is open.
+                lose_stop_receipt = initial == "queued"
+                stop = (await client.delete(task_path)).json()
+                if initial == "queued":
+                    self.assertTrue(stop["cancel_requested"])
+                    self.assertFalse(stop["ended_by_user"])
+                    await manager.poll_jobs(None, None)
+                    stop = (await client.delete(task_path)).json()
+                self.assertEqual(stop["state"], "completed" if natural_finish else "cancelled")
+                self.assertEqual(stop["ended_by_user"], not natural_finish)
+                self.assertFalse(stop["list_hidden"])
+                self.assertEqual((await client.delete(task_path)).json(), stop)
+                for _ in range(2):
+                    self.assertEqual((await client.delete(task_path + "/list-entry")).status_code, 204)
+                view = (await client.get(path)).json()
+                task = next(t for turn in view["turns"] for t in turn["tasks"] if t["id"] == job)
+                self.assertTrue(task["list_hidden"])
+                self.assertIsNotNone(task["notice"])
+                self.assertEqual((await client.get(task_path + "/logs")).status_code, 200)
+                await manager.poll_jobs(app.state.agent, app.state.catalog)
+                await asyncio.gather(*manager._workers)
+                await manager.poll_jobs(app.state.agent, app.state.catalog)
+                outcome, = [value for jid, stage, value in events if jid == job and stage == 2]
+                self.assertEqual(outcome.get("ended_by"), None if natural_finish else "user")
             (await client.delete(path)).raise_for_status()
             self.assertFalse(await manager.jobs.pool.fetch("SELECT id FROM moegal_jobs"))
             state = "queued"
@@ -420,7 +457,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             (await client.put(project_path + "/turns/" + str(uuid4()), json={
                 "message": "开始", "create_session": True, "workspace_id": project})).raise_for_status()
             await asyncio.gather(*manager._workers)
-            self.assertEqual(projects, [None, project])
+            self.assertEqual(projects, [None] * 4 + [project])
             (await client.delete("/workspaces/" + project)).raise_for_status()
             await manager.poll_jobs(app.state.agent, app.state.catalog)
             self.assertEqual(state, "cancelled")

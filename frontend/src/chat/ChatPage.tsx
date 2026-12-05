@@ -1,10 +1,12 @@
-import { useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { MessageCircle, Plus, RotateCcw } from "lucide-react"
 
 import { ChatComposer } from "@/chat/chat-composer"
 import { ChatShell } from "@/chat/chat-shell"
 import { ChatThread } from "@/chat/chat-thread"
-import { TaskPanel, type TaskPanelHandle } from "@/chat/task-panel"
+import { TaskPanel } from "@/chat/task-panel"
+import { TaskSidebar } from "@/chat/task-sidebar"
+import { TaskActionDialog, type TaskAction } from "@/chat/task-action-dialog"
 import { ModelSelector } from "@/models/model-selector"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/chat/use-chat"
@@ -15,7 +17,28 @@ export function ChatPage() {
   const projects = useProjects()
   const chat = useChat(projects)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const panelRef = useRef<TaskPanelHandle>(null)
+  const taskTrigger = useRef<HTMLButtonElement>(null)
+  const sidebar = useRef<HTMLElement>(null)
+  const origin = useRef<HTMLElement | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [action, setAction] = useState<TaskAction | null>(null)
+  useEffect(() => {
+    setSelectedId(null)
+    setAction(null)
+  }, [chat.sessionId])
+
+  function showTask(id: string) {
+    origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setSelectedId(id)
+    sidebar.current?.focus({ preventScroll: true })
+  }
+
+  function closeSidebar() {
+    setSelectedId(null)
+    const target = origin.current?.isConnected ? origin.current : taskTrigger.current
+    target?.focus({ preventScroll: true })
+  }
+
   const hasMessages = chat.turns.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
   const missing = chat.detailStatus === "missing"
@@ -42,17 +65,20 @@ export function ChatPage() {
 
   const lastTurn = chat.turns.at(-1)
   const tasks = [...chat.turns.flatMap(turn => turn.tasks ?? []), ...chat.unattachedTasks]
+  const selected = tasks.find(t => t.id === selectedId)
+  const actionTask = tasks.find(t => t.id === action?.id)
   const taskStates = tasks.map(task => task.id + task.state)
   const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
 
   return (
     <ChatShell workspaceId={chat.workspaceId} projects={projects} composerRef={inputRef} onCreated={projectCreated}
       fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
-      taskPanel={chat.sessionId && <TaskPanel key={chat.sessionId} ref={panelRef} sessionId={chat.sessionId} tasks={tasks} loaded={chat.tasksLoaded} />}
+      taskPanel={chat.sessionId && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
+        onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}
       onSelect={chat.openSession} onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread sessionId={chat.sessionId} turns={chat.turns} tasks={tasks} onShowTask={id => panelRef.current?.showTask(id)}
+          <ChatThread turns={chat.turns} tasks={tasks} onShowTask={showTask}
             onRetry={chat.retryTurn}
             canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
@@ -96,6 +122,10 @@ export function ChatPage() {
           </ChatComposer>
         </div>
       </main>
+      {selected && chat.sessionId && <TaskSidebar task={selected} sessionId={chat.sessionId} sidebar={sidebar}
+        onClose={closeSidebar} onStop={() => setAction({ kind: "stop", id: selected.id })} />}
+      {action && actionTask && chat.sessionId && <TaskActionDialog key={action.id} action={action} task={actionTask}
+        sessionId={chat.sessionId} trigger={taskTrigger} onClose={() => setAction(null)} onChanged={chat.reloadDetail} />}
     </ChatShell>
   )
 }

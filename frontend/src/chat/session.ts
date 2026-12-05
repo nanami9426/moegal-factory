@@ -21,6 +21,8 @@ export interface TaskNotice {
 }
 
 export interface BackgroundTask {
+  list_hidden?: boolean
+  ended_by_user?: boolean
   notice?: TaskNotice | null
   queued_at?: number | null
   id: string
