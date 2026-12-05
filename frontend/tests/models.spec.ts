@@ -43,7 +43,7 @@ test("switches models in a restored conversation and remembers the choice for ne
   await home.press("Enter")
   await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
   await expect(page.locator(".markdown")).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "我的角色叫小夏", exact: true })).toBeVisible()
+  await expect(page.getByRole("link", { name: "我的角色叫小夏", exact: true })).toBeVisible()
   await input.fill("新的开始")
   await input.press("Enter")
   await expect(boldNames).toHaveCount(1)

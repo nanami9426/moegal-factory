@@ -15,7 +15,7 @@ test("confirms the current work, preserves whitespace drafts and pauses the top 
     await route.fulfill({ json: receipt })
   })
   await page.goto("/")
-  await page.getByRole("button", { name: session.title }).click()
+  await page.getByRole("link", { name: session.title }).click()
   const input = page.getByRole("textbox", { name: "消息" })
   const stop = page.getByRole("button", { name: "中止当前聊天" })
   await input.fill("查询进度")
@@ -50,7 +50,7 @@ test("stops a replacement reply that started while confirmation was open and can
   const session = history.save("第一条", "已输出一部分")
   session.turns[0].status = "streaming"
   await page.goto("/")
-  await page.getByRole("button", { name: session.title }).click()
+  await page.getByRole("link", { name: session.title }).click()
   await page.getByRole("button", { name: "中止当前聊天" }).click()
   session.turns[0].status = "completed"
   const next = history.save("第二条", "新的输出", undefined, session.session_id).turns[1]

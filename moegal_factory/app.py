@@ -7,7 +7,6 @@ from uuid import UUID
 import asyncpg
 import httpx
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from .auth.http import install_auth
 from .auth.routes import router as auth_router
@@ -24,6 +23,7 @@ from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
 from .workspaces.routes import router as workspace_router
 from .workspaces.store import Workspaces
+from .web import WebUI
 
 
 def filesystem_client(settings):
@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.server = settings.server
     web = ROOT / "frontend" / "dist"
     if (web / "index.html").is_file() and not getattr(app.state, "web_mounted", False):
-        app.mount("/", StaticFiles(directory=web, html=True), name="web")
+        app.mount("/", WebUI(web), name="web")
         app.state.web_mounted = True
     async with AsyncExitStack() as stack:
         if settings.ssh.enabled:

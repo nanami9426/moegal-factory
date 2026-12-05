@@ -50,7 +50,6 @@ interface ComposerProps {
   canStop: boolean
   stopping: boolean
   onStop: () => void
-  expired: boolean
   hasModel: boolean
   children: ReactNode
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -58,7 +57,7 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, busy, submitting, canStop, stopping, expired, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+export function ChatComposer({ draft, busy, submitting, canStop, stopping, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
   const composing = useRef(false)
   const compositionEndedAt = useRef(-Infinity)
   const showStop = !draft.trim() && (canStop || stopping)
@@ -75,16 +74,15 @@ export function ChatComposer({ draft, busy, submitting, canStop, stopping, expir
   return (
     <form className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
-      if (!submitting && !expired && hasModel && draft.trim()) onSend()
+      if (!submitting && hasModel && draft.trim()) onSend()
     }}>
       <InputGroup className="composer">
         <InputGroupTextarea
           ref={inputRef}
           aria-label="消息"
-          placeholder={expired ? "开始新对话后继续提问" : "给 Moegal 发消息…"}
+          placeholder="给 Moegal 发消息…"
           rows={1}
           value={draft}
-          readOnly={expired}
           onChange={event => onDraft(event.target.value)}
           onCompositionStart={() => { composing.current = true }}
           onCompositionEnd={() => {
@@ -101,7 +99,7 @@ export function ChatComposer({ draft, busy, submitting, canStop, stopping, expir
             {stopping ? <LoaderCircle className="spinner" /> : <Square size={15} fill="currentColor" />}
           </InputGroupButton> : <InputGroupButton
             type="submit" size="icon-sm" className="send-button" aria-label="发送消息"
-            title={busy ? "加入待发送队列" : "发送消息"} disabled={submitting || expired || !draft.trim() || !hasModel}
+            title={busy ? "加入待发送队列" : "发送消息"} disabled={submitting || !draft.trim() || !hasModel}
           >
             {submitting ? <LoaderCircle className="spinner" /> : busy || canStop ? <ListEnd /> : <ArrowUp />}
           </InputGroupButton>}

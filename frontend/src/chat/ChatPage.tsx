@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MessageCircle, Plus, RotateCcw } from "lucide-react"
+import { MessageCircle, RotateCcw } from "lucide-react"
+import { useParams } from "react-router"
+import { NotFound } from "@/not-found"
 
 import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
 import { ChatShell } from "@/chat/chat-shell"
@@ -17,8 +19,16 @@ import { ProjectPicker } from "@/workspaces/projects"
 import { useProjects } from "@/workspaces/use-projects"
 
 export function ChatPage() {
+  const { workspaceId, sessionId } = useParams()
+  if (sessionId && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessionId)) {
+    return <NotFound message="找不到这段聊天" />
+  }
+  return <ChatView workspaceId={workspaceId?.toLowerCase() ?? null} sessionId={sessionId?.toLowerCase() ?? null} />
+}
+
+function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sessionId: string | null }) {
   const projects = useProjects()
-  const chat = useChat(projects)
+  const chat = useChat(projects, workspaceId, sessionId)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const taskTrigger = useRef<HTMLButtonElement>(null)
   const sidebar = useRef<HTMLElement>(null)
@@ -50,7 +60,6 @@ export function ChatPage() {
 
   const hasMessages = chat.turns.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
-  const missing = chat.detailStatus === "missing"
   const readError = chat.detailStatus === "error"
   const { catalog, loading, error: catalogError, refresh } = chat.models
   const options = catalog?.models ?? []
@@ -79,12 +88,25 @@ export function ChatPage() {
   const taskStates = tasks.map(task => task.id + task.state)
   const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
 
+  if (chat.detailStatus === "missing") return <NotFound message="找不到这段聊天" />
+  if (chat.detailStatus === "deleted") return <NotFound message="这段聊天已删除" />
+  if (chat.correctPath) {
+    const message = chat.correctPath.startsWith("/c/") ? "这段聊天是普通聊天"
+      : workspaceId ? "链接中的项目 ID 与聊天不匹配" : "链接缺少聊天所属的项目 ID"
+    return <NotFound message={message} correctPath={chat.correctPath} />
+  }
+  if (!chat.sessionId && chat.workspaceId && !projects.items.some(project => project.id === chat.workspaceId)) {
+    if (projects.error) return <main className="auth-page"><div role="alert">暂时无法读取项目。 <button onClick={projects.load}>重试</button></div></main>
+    if (!projects.loaded) return <main className="auth-page" role="status">正在读取项目…</main>
+    return <NotFound message="找不到这个项目" />
+  }
+
   return (
-    <ChatShell workspaceId={chat.workspaceId} projects={projects} composerRef={inputRef} onCreated={projectCreated}
+    <ChatShell workspaceId={!chat.sessionId || chat.verified ? chat.workspaceId : null} projects={projects} composerRef={inputRef} onCreated={projectCreated}
       fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
-      taskPanel={chat.sessionId && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
+      taskPanel={chat.sessionId && chat.verified && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
         onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}
-      onSelect={chat.openSession} onDelete={chat.deleteSession}>
+      onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
           <ChatThread turns={chat.turns} tasks={tasks} onShowTask={showTask}
@@ -101,12 +123,12 @@ export function ChatPage() {
           {chat.detailStatus === "loading" ? "正在读取对话…" : null}
         </div>}
         <div className="composer-dock">
-          {(missing || readError || chat.error) && (
+          {(readError || chat.error) && (
             <div className="chat-notice" role="alert">
               <MessageCircle aria-hidden="true" />
-              <span>{missing ? "这段会话已不存在，请开始新对话。" : readError ? "暂时无法读取这段对话。" : chat.error}</span>
-              <button type="button" onClick={missing ? () => startOver(chat.workspaceId) : readError ? chat.reloadDetail : chat.send}>
-                {missing ? <Plus /> : <RotateCcw />}{missing ? "新对话" : "重试"}
+              <span>{readError ? "暂时无法读取这段对话。" : chat.error}</span>
+              <button type="button" onClick={readError ? chat.reloadDetail : chat.send}>
+                <RotateCcw />重试
               </button>
             </div>
           )}
@@ -118,10 +140,10 @@ export function ChatPage() {
               )}
             </div>
           )}
-          {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法记住草稿和当前会话。</p>}
+          {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法保存草稿和待发送消息。</p>}
           <MessageQueue key={chat.sessionId} messages={chat.queuedMessages} onCancel={chat.cancelQueued} inputRef={inputRef} />
           <ChatComposer
-            draft={chat.draft} busy={chat.busy} submitting={chat.submitting} expired={missing}
+            draft={chat.draft} busy={chat.busy} submitting={chat.submitting}
             canStop={!!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
             stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}

@@ -1,8 +1,10 @@
 import { useRef, useState } from "react"
 import { AlertDialog } from "@base-ui/react/alert-dialog"
 import { Ellipsis, Trash2 } from "lucide-react"
+import { Link } from "react-router"
 
 import type { SessionSummary } from "./session"
+import { chatPath } from "./chat-path"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" })
@@ -11,7 +13,7 @@ const shortTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2
 interface HistoryRowProps {
   session: SessionSummary
   active: boolean
-  onSelect: (id: string) => void
+  onSelect?: () => void
   onDelete: (id: string) => Promise<void>
 }
 
@@ -34,10 +36,11 @@ export function HistoryRow({ session, active, onSelect, onDelete }: HistoryRowPr
 
   return (
     <div className="history-entry" role="group" aria-label={session.title}>
-      <button type="button" className="history-row" title={session.title} aria-label={session.title}
-        aria-current={active ? "page" : undefined} onClick={() => onSelect(session.session_id)}>
+      <Link to={chatPath(session.workspace_id ?? null, session.session_id)} className="history-row"
+        title={session.title} aria-label={session.title} aria-current={active ? "page" : undefined}
+        onClick={event => { if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) onSelect?.() }}>
         <span>{session.title}</span><time dateTime={session.updated_at}>{formatted}</time>
-      </button>
+      </Link>
       <DropdownMenu>
         <DropdownMenuTrigger ref={trigger} className="history-more" aria-label="对话选项" title="对话选项">
           <Ellipsis aria-hidden="true" />

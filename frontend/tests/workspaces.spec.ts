@@ -29,15 +29,15 @@ for (const mobile of [false, true]) {
       const input = page.getByRole("textbox", { name: "消息" })
 
       await openNav()
-      await recent.getByRole("button", { name: "普通对话" }).click()
+      await recent.getByRole("link", { name: "普通对话" }).click()
       await expect(page.locator(".markdown")).toHaveText("上次的回答")
       await openNav()
       await summer.click()
       await expect(summer).toHaveAttribute("aria-expanded", "true")
-      await expect(tree.getByRole("button", { name: "早期分镜" })).toBeVisible()
+      await expect(tree.getByRole("link", { name: "早期分镜" })).toBeVisible()
       await expect(recent.getByRole("group")).toHaveCount(1)
-      await expect(tree.getByRole("button", { name: "普通对话" })).toHaveCount(0)
-      await expect(recent.getByRole("button", { name: "普通对话" })).toHaveAttribute("aria-current", "page")
+      await expect(tree.getByRole("link", { name: "普通对话" })).toHaveCount(0)
+      await expect(recent.getByRole("link", { name: "普通对话" })).toHaveAttribute("aria-current", "page")
       await tree.getByRole("button", { name: "在「冬夜」中新建聊天" }).click()
       if (mobile) await expect(drawer).toBeHidden()
       await expect(input).toBeFocused()
@@ -54,7 +54,7 @@ for (const mobile of [false, true]) {
       await expect(page.locator(".markdown")).toHaveText("已收到")
       await openNav()
       await expect(tree.getByRole("group")).toHaveCount(2)
-      await expect(tree.getByRole("button", { name: "下一幕的分镜" })).toHaveAttribute("aria-current", "page")
+      await expect(tree.getByRole("link", { name: "下一幕的分镜" })).toHaveAttribute("aria-current", "page")
       await expect(recent.getByRole("group")).toHaveCount(1)
       await nav.getByRole("button", { name: "新对话", exact: true }).click()
       await expect(page.getByRole("button", { name: "选择项目，当前为 普通聊天" })).toBeVisible()
@@ -147,22 +147,15 @@ for (const mobile of [false, true]) {
   })
 }
 
-test("restores an older project draft and keeps the edited text when its destination changes", async ({ page }) => {
+test("keeps the project draft when its destination changes and reloads from the URL", async ({ page }) => {
   const summer = { id: crypto.randomUUID(), name: "夏日" }
   const winter = { id: crypto.randomUUID(), name: "冬夜" }
   await page.route("**/workspaces", route => route.fulfill({ json: [summer, winter] }))
-  await page.goto("/")
-  await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible()
-  await page.evaluate(([summer, winter]) => {
-    sessionStorage.setItem("moegal.chat.v3.tester", JSON.stringify({
-      sessionId: null, workspaceId: summer, drafts: { ["project:" + summer]: "夏日旧稿", ["project:" + winter]: "冬夜旧稿" },
-    }))
-  }, [summer.id, winter.id])
-  await page.reload()
+  await page.goto("/g/" + summer.id)
   const input = page.getByRole("textbox", { name: "消息" })
-  await expect(input).toHaveValue("夏日旧稿")
   await input.fill("修订的草稿")
   await chooseProject(page, "冬夜")
+  await expect(page).toHaveURL("/g/" + winter.id)
   await page.reload()
   await expect(input).toHaveValue("修订的草稿")
   await expect(page.getByRole("button", { name: "选择项目，当前为 冬夜" })).toBeVisible()
@@ -197,7 +190,7 @@ test("replays a pending first turn in its original project after switching proje
   await expect(page.getByRole("button", { name: "选择项目，当前为 项目 B" })).toBeVisible()
   await expect(input).toHaveValue("项目 B 草稿")
   await page.getByRole("button", { name: "项目 A", exact: true }).click()
-  const original = page.getByRole("button", { name: "给项目 A 的消息" })
+  const original = page.getByRole("link", { name: "给项目 A 的消息" })
   await original.click()
   await expect(original).toHaveAttribute("aria-current", "page")
   await expect(page.locator(".markdown")).toHaveText("已保存")

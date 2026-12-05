@@ -20,7 +20,6 @@ interface ShellProps {
   onHome: () => void
   onNew: (workspaceId: string | null) => void
   onCreated: (id: string) => void
-  onSelect: (id: string) => void
   onDelete: (id: string) => Promise<void>
   workspaceId: string | null
   projects: ReturnType<typeof useProjects>
@@ -44,6 +43,7 @@ function HomeLink({ onHome }: { onHome: () => void }) {
 }
 
 interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision" | "taskPanel"> {
+  onSelect?: () => void
   expanded: Set<string>
   onToggleProject: (id: string) => void
   collapsed?: boolean
@@ -130,7 +130,7 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
   )
 }
 
-export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete, children, workspaceId, projects,
+export function ChatShell({ history, activeId, onHome, onNew, onDelete, children, workspaceId, projects,
   composerRef, onCreated, fileRevision, taskPanel }: ShellProps) {
   const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
   const [collapsed, setCollapsed] = useState(false)
@@ -194,7 +194,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete
     }}>
       <div className="chat-shell">
         <aside className={collapsed ? "desktop-sidebar collapsed" : "desktop-sidebar"}>
-          <Sidebar {...sidebarProps} onHome={onHome} onSelect={onSelect}
+          <Sidebar {...sidebarProps} onHome={onHome}
             collapsed={collapsed} onToggle={() => setCollapsed(value => !value)} />
         </aside>
         <div className="chat-page">
@@ -219,7 +219,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onSelect, onDelete
           <Dialog.Title className="sr-only">聊天历史</Dialog.Title>
           <Sidebar {...sidebarProps} mobile onToggle={() => setDrawerOpen(false)}
             onHome={() => { focusComposer.current = true; setDrawerOpen(false); onHome() }}
-            onSelect={id => { setDrawerOpen(false); onSelect(id) }} />
+            onSelect={() => setDrawerOpen(false)} />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

@@ -2,48 +2,51 @@ import { useCallback, useRef, useState } from "react"
 import { isSubmission, type Submission } from "./submissions"
 
 interface TabState {
-  sessionId: string | null
-  workspaceId?: string | null
+  modelSessionId?: string | null
   drafts: Record<string, string>
   outbox: Record<string, Submission>
   modelId?: string | null
 }
 
 export const homeDraftKey = "home"
+const storagePrefix = "moegal.chat.v4."
+
+export function clearCopiedChatState() {
+  const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]
+  if (!window.opener || window.history.length !== 1 || navigation?.type !== "navigate") return
+  // window.open 会复制来源标签页的存储。在首次加载时清理，避免子标签页重发消息或读到原草稿。
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(storagePrefix)) sessionStorage.removeItem(key)
+    }
+  } catch { /* 浏览器可能限制标签页存储。 */ }
+}
 
 function restoreTab(storageKey: string): TabState {
   try {
-    const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]
-    const raw = navigation?.type === "navigate" ? null : sessionStorage.getItem(storageKey)
+    const raw = sessionStorage.getItem(storageKey)
     if (raw) {
       const data = JSON.parse(raw)
-      if (data && (data.sessionId === null || typeof data.sessionId === "string")
-        && (data.workspaceId == null || typeof data.workspaceId === "string")
-        && data.drafts && typeof data.drafts === "object" && !Array.isArray(data.drafts)
+      if (data && data.drafts && typeof data.drafts === "object" && !Array.isArray(data.drafts)
         && Object.values(data.drafts).every(value => typeof value === "string")
         && (data.modelId == null || typeof data.modelId === "string")
-        && (data.outbox === undefined || (data.outbox && typeof data.outbox === "object"
-          && !Array.isArray(data.outbox) && Object.values(data.outbox).every(isSubmission)))) {
-        // Older tabs kept a separate welcome-page draft for each project and one for ordinary chats.
-        if (!(homeDraftKey in data.drafts)) {
-          const legacyKey = !data.sessionId && data.workspaceId ? "project:" + data.workspaceId : ""
-          data.drafts[homeDraftKey] = data.drafts[legacyKey] ?? ""
-          delete data.drafts[legacyKey]
-        }
-        return { ...data, outbox: data.outbox ?? {} }
+        && (data.modelSessionId == null || typeof data.modelSessionId === "string")
+        && data.outbox && typeof data.outbox === "object" && !Array.isArray(data.outbox)
+        && Object.values(data.outbox).every(isSubmission)) {
+        return { drafts: data.drafts, outbox: data.outbox, modelId: data.modelId, modelSessionId: data.modelSessionId }
       }
     }
-  } catch { /* Storage can be unavailable in a private tab. */ }
-  return { sessionId: null, drafts: { [homeDraftKey]: "" }, outbox: {} }
+  } catch { /* 浏览器可能限制标签页存储。 */ }
+  return { drafts: { [homeDraftKey]: "" }, outbox: {} }
 }
 
 export function useTabState(userId: string) {
-  const storageKey = "moegal.chat.v3." + userId
+  const storageKey = storagePrefix + userId
   const [tab, setTab] = useState(() => restoreTab(storageKey))
   const current = useRef(tab)
   const [storageUnavailable, setStorageUnavailable] = useState(false)
 
-  // The selection and unacknowledged PUT must survive a reload in the very same event loop turn.
+  // 先同步保存待发送记录，确保点发送后立即刷新也能用相同的轮次 ID 重试。
   const save = useCallback((next: TabState) => {
     current.current = next
     try {

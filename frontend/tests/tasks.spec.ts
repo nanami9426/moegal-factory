@@ -13,7 +13,7 @@ test("keeps background tasks between their introduction and the foreground fallb
   turn.activity = [...turn.tasks.map((t, index) => ({ kind: "task" as const, id: t.id, preamble: index ? "" : "先提交三项任务" })),
     { kind: "command", id: "foreground", preamble: "后台提交失败，改用前台" }]
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   for (let view = 0; view < 2; view++) {
     await expect(page.locator(".command-list > li")).toHaveCount(4)
     await expect(page.locator(".command-list > li").nth(0)).toContainText(/先提交三项任务.*后台循环 15/s)
@@ -44,7 +44,7 @@ test("restores task details, follows log cursors and cancels without blocking th
   const cancel = page.waitForRequest(req => req.url().endsWith("/tasks/" + task.id) && req.method() === "DELETE")
   await page.route("**/tasks/" + task.id, route => route.fulfill({ json: { ...task, state: "cancelled" } }))
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   await expect(page.getByRole("textbox")).toBeEditable()
   await expect(page.locator(".reply-model")).toHaveText([session.turns[0].model.name, session.turns[1].model.name + " | 任务更新"])
   await expect(page.getByText("根据后台任务继续处理")).toHaveCount(0)
@@ -86,7 +86,7 @@ test("opens on submission without taking focus, follows the selected task throug
       ? [{ at: 5, seq: 1, stream: "stdout", content: "渲染第一帧\n" }] : [], truncated: false,
   } }))
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   const input = page.getByRole("textbox")
   await input.fill("继续写草稿")
   await expect(page.getByRole("dialog")).toHaveCount(0)
@@ -142,7 +142,7 @@ test("opens on submission without taking focus, follows the selected task throug
   await note.click()
   await expect(detail.getByText("echo 渲染")).toBeVisible()
   await expect(divider).toHaveAttribute("aria-valuenow", "464")
-  await page.getByRole("button", { name: other.title, exact: true }).click()
+  await page.getByRole("link", { name: other.title, exact: true }).click()
   await expect(detail).toHaveCount(0)
   await page.getByRole("button", { name: "当前聊天任务", exact: true }).click()
   await expect(panel.getByText("当前聊天暂无后台任务")).toBeVisible()
@@ -163,7 +163,7 @@ test("shows in-turn notices at their text positions and opens project task detai
   await page.goto("/")
   await page.getByRole("button", { name: "打开历史侧栏" }).click()
   await page.getByRole("button", { name: "角色项目", exact: true }).click()
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   const files = await page.getByRole("button", { name: "查看项目文件" }).boundingBox()
   const trigger = await page.getByRole("button", { name: "当前聊天任务" }).boundingBox()
   expect(files!.y).toEqual(trigger!.y)
@@ -201,7 +201,7 @@ test("confirms each list action and retains hidden tasks in the conversation aft
   })
   await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   const trigger = page.getByRole("button", { name: /^当前聊天任务/ })
   const panel = page.getByRole("dialog", { name: "当前聊天任务" })
   const confirm = page.getByRole("alertdialog")
@@ -248,7 +248,7 @@ test("finishing during stop confirmation preserves the natural result and requir
   const mutations: string[] = []
   page.on("request", request => { if (request.method() === "DELETE") mutations.push(request.url()) })
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   await page.getByRole("button", { name: /^当前聊天任务/ }).click()
   const panel = page.getByRole("dialog", { name: "当前聊天任务" })
   await panel.getByRole("button", { name: "结束任务「导出」" }).click()
@@ -282,7 +282,7 @@ test("reassembles the 20-line output when numbers and newlines arrive in separat
       entries: parts.map((content, i) => ({ seq: after + i + 1, stream: "stdout", at: 10, content })) } })
   })
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   await page.getByRole("button", { name: /打印数字.*运行中/ }).click()
   const output = page.getByLabel("任务日志")
   try {
@@ -307,7 +307,7 @@ test("keeps lifecycle events on separate rows and preserves original mixed outpu
   await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { truncated: false,
     entries: hasLogs ? chunks.map((chunk, i) => ({ ...chunk, seq: i + 1, at: 10 })) : [] } }))
   await page.goto("/")
-  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.getByRole("link", { name: session.title, exact: true }).click()
   const open = page.getByRole("button", { name: "任务「检查格式」已完成" })
   await open.click()
   const detail = page.getByRole("complementary", { name: "任务详情" })
