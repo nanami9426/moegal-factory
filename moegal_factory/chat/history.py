@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
+from ..models.context import switched_from
 from .jobs import TaskEvent
 from .schemas import SessionDetail, SessionSummary, TaskNotice, ToolActivity, Turn
 from .workspace import bound_workspace
@@ -92,6 +93,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
     responses: dict[str, list[ModelResponse]] = {}
     task_ids: dict[str, dict[str, str]] = {}
     turns: dict[str, Turn] = {}
+    last_user_model = None
     for entry in entries:
         message = entry.message
         if not message.run_id:
@@ -120,6 +122,10 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                     model=model, attempt=metadata.get("moegal_attempt", 1),
                     created_at=metadata.get("moegal_sent_at", started[tid]),
                 )
+                # Retries keep their original date, so compare before sorting turns for display.
+                if not turn.task_update:
+                    turn.switched_from = switched_from(last_user_model, turn.model)
+                    last_user_model = turn.model
                 steps = responses.pop(tid, [])
                 ids = task_ids.pop(tid, {})
                 if not turn.activity:

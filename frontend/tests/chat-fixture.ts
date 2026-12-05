@@ -18,7 +18,10 @@ class History {
     const session = this.sessions.get(id) ?? {
       session_id: id, title: user, title_pending: false, updated_at: "", turns: [],
     }
-    if (!session.turns.some(turn => turn.id === turnId)) session.turns.push({ id: turnId, user, assistant, model })
+    if (!session.turns.some(turn => turn.id === turnId)) {
+      const previous = session.turns.filter(turn => !turn.task_update && (!turn.status || turn.status === "completed")).at(-1)?.model
+      session.turns.push({ id: turnId, user, assistant, model, switched_from: previous && previous.id !== model.id ? previous : null })
+    }
     session.updated_at = new Date().toISOString()
     this.sessions.set(id, session)
     return session

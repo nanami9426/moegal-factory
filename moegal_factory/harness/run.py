@@ -10,6 +10,8 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Text
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.toolsets import FunctionToolset
 
+from ..models.catalog import ModelOption
+from ..models.context import model_instructions
 from ..workspaces.client import WorkspaceFiles
 from .shell import Execution
 
@@ -23,25 +25,32 @@ class ChatRun:
     owner: str
     session_id: str
     model: OpenAIChatModel | None
+    choice: ModelOption
     files: WorkspaceFiles | None
     tools: AbstractAsyncContextManager[list[FunctionToolset]]
     jobs: "RunJobs | None" = None
     stop_context: AbstractCapability | None = None
+    task_update: bool = False
 
     @property
     def capabilities(self):
         return [capability for capability in (self.jobs, self.stop_context) if capability is not None]
 
+    def instructions(self, conversation: Conversation) -> str:
+        return model_instructions(self.choice, conversation.messages, task_update=self.task_update)
+
     async def reply(self, prompt: str, conversation: Conversation):
         async with self.tools as toolsets:
             return await self.agent.run(prompt, conversation=conversation, model=self.model, toolsets=toolsets,
-                                        run_id=self.jobs.tid if self.jobs else None, capabilities=self.capabilities)
+                                        run_id=self.jobs.tid if self.jobs else None, capabilities=self.capabilities,
+                                        instructions=self.instructions(conversation))
 
     @asynccontextmanager
     async def stream(self, prompt: str, conversation: Conversation, turn_id: str):
         async with self.tools as toolsets:
             async with self.agent.run_stream_events(prompt, conversation=conversation, model=self.model, run_id=turn_id,
-                                                    toolsets=toolsets, capabilities=self.capabilities) as events:
+                                                    toolsets=toolsets, capabilities=self.capabilities,
+                                                    instructions=self.instructions(conversation)) as events:
                 yield events
 
     async def answer_from_commands(self, prompt: str, conversation: Conversation, turn_id: str,
@@ -64,4 +73,5 @@ class ChatRun:
                                                                   tool_call_id=card.id)], run_id=turn_id))
         return await self.agent.run(None, conversation=replace(conversation, messages=history), model=self.model,
                                     capabilities=self.capabilities,
-                                    instructions="根据本轮已有工具结果直接回答用户。如果证据不足，说明还不能确定什么。")
+                                    instructions=[self.instructions(conversation),
+                                                  "根据本轮已有工具结果直接回答用户。如果证据不足，说明还不能确定什么。"])

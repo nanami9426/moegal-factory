@@ -37,6 +37,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   const [action, setAction] = useState<TaskAction | null>(null)
   const [stopDialog, setStopDialog] = useState<string | null>(null)
   const [stopResult, setStopResult] = useState<StopReceipt | null>(null)
+  const [modelNotice, setModelNotice] = useState("")
   const dismissToast = useCallback(() => setStopResult(null), [])
   const receipt = stopResult && chat.lastStop?.id === stopResult.id ? chat.lastStop : stopResult
   useEffect(() => {
@@ -45,6 +46,13 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
     setStopDialog(null)
     setStopResult(null)
   }, [chat.sessionId])
+
+  useEffect(() => setModelNotice(""), [sessionId, workspaceId])
+  useEffect(() => {
+    if (!modelNotice) return
+    const timer = window.setTimeout(() => setModelNotice(""), 3000)
+    return () => window.clearTimeout(timer)
+  }, [modelNotice])
 
   function showTask(id: string) {
     origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -65,6 +73,14 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   const options = catalog?.models ?? []
   const emptyCatalog = catalog !== null && !options.length
   const missingModel = catalog !== null && !chat.selectedModel && !emptyCatalog
+
+  function selectModel(id: string) {
+    const next = options.find(model => model.id === id)
+    const previous = chat.selectedModel
+    if (!next || next.id === previous?.id) return
+    chat.selectModel(id)
+    setModelNotice(previous ? `已从 ${previous.name} 切换到 ${next.name}` : `已选择模型 ${next.name}`)
+  }
 
   function startOver(workspaceId: string | null) {
     chat.newChat(workspaceId, { keepDraft: workspaceId === null && chat.sessionId !== null })
@@ -151,12 +167,16 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
           >
             {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector
-              selected={chat.selectedModel} options={options} loading={loading} disabled={chat.busy || chat.detailStatus !== "ready"}
-              onRefresh={refresh} onSelect={chat.selectModel}
+              selected={chat.selectedModel} options={options} loading={loading}
+              disabled={chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"}
+              onRefresh={refresh} onSelect={selectModel}
             />
           </ChatComposer>
         </div>
       </main>
+      <div className="toast-notice" role="status" aria-atomic="true">
+        {modelNotice && <span>{modelNotice}</span>}
+      </div>
       {stopDialog && stopDialog === chat.sessionId && <StopChatDialog input={inputRef} onStop={chat.stopChat}
         onClose={() => setStopDialog(null)} onResult={result => { setStopDialog(null); setStopResult(result) }} />}
       {receipt && receipt.outcome !== "stopping" && <StopToast key={receipt.id} outcome={receipt.outcome} onClose={dismissToast} />}

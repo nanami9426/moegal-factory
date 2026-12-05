@@ -92,8 +92,8 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
 .modal-actions button { min-height: 2.35rem; padding: .35rem 1rem; background: #eeeaf0; border-radius: .6rem; }
 .modal-actions .confirm-delete { background: #a6453f; color: white; }
 .modal-actions button:disabled { opacity: .6; }
-.deletion-notice { position: fixed; z-index: 65; top: max(.85rem, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); pointer-events: none; }
-.deletion-notice span { display: block; padding: .5rem 1rem; border-radius: .65rem; background: #443b49; color: white; font-size: .875rem; box-shadow: 0 3px 12px #30243924; }
+.toast-notice { position: fixed; z-index: 65; top: max(.85rem, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 2rem); overflow-wrap: anywhere; pointer-events: none; }
+.toast-notice span { display: block; padding: .5rem 1rem; border-radius: .65rem; background: #443b49; color: white; font-size: .875rem; box-shadow: 0 3px 12px #30243924; }
 .history-status { padding: .6rem .7rem; color: #756f76; font-size: .81rem; }
 .history-status button { margin-left: .6rem; color: var(--plum); text-decoration: underline; }
 .collapsed .sidebar-content, .collapsed .sidebar-top { align-items: center; }
@@ -180,6 +180,7 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .thread { flex: 1; height: auto; }
 .thread-content { width: min(calc(100% - 3rem), var(--column)); margin: 0 auto; padding: 2.4rem 0 1.6rem; gap: 2.25rem; }
 .turn { display: flex; flex-direction: column; gap: 1.55rem; }
+.model-change { margin: 0; text-align: center; color: #716776; font-size: .85rem; overflow-wrap: anywhere; }
 .user-message { flex-direction: column; align-items: flex-end; gap: .25rem; }
 .copy-button { position: relative; display: inline-grid; place-items: center; width: 1.85rem; height: 1.85rem; color: #706775; border-radius: .4rem; font-size: .78rem; line-height: 1.3; }
 .copy-button:hover, .copy-button:focus-visible { background: #ede8ef; color: #504257; }

@@ -130,7 +130,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     setDetail(data)
     setRead({ id, status: "ready" })
     if ((data.workspace_id ?? null) !== route.current.workspaceId) return
-    const last = data.turns.at(-1)
+    const last = data.turns.filter(turn => !turn.task_update).at(-1)
     const chosen = state.modelSessionId === id ? state.modelId : undefined
     if (last?.error === "model_unavailable" && (chosen === undefined || chosen === last.model.id)) {
       save({ ...state, modelSessionId: id, modelId: null })

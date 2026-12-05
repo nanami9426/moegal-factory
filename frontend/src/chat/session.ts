@@ -48,6 +48,7 @@ export interface Turn {
   assistant: string
   thinking?: string
   model: ModelOption
+  switched_from?: ModelOption | null
   status?: "streaming" | "completed" | "failed"
   attempt?: number
   error?: string | null
@@ -103,6 +104,7 @@ export function isTurn(value: unknown): value is Turn {
     && "assistant" in value && typeof value.assistant === "string"
     && (!("thinking" in value) || typeof value.thinking === "string")
     && "model" in value && isModelOption(value.model)
+    && (!("switched_from" in value) || value.switched_from === null || isModelOption(value.switched_from))
     && (!("status" in value) || ["streaming", "completed", "failed"].includes(String(value.status)))
     && (!("attempt" in value) || (Number.isInteger(value.attempt) && Number(value.attempt) >= 1))
     && (!("thinking_started_at" in value) || value.thinking_started_at === null

@@ -21,6 +21,7 @@ from moegal_factory.chat.store import ChatStore
 from moegal_factory.database import initialize
 from moegal_factory.harness.run import ChatRun
 from moegal_factory.harness.tools import prepare_tools
+from moegal_factory.models.catalog import ModelOption
 from sandbox_service.app import app as node_app
 from sandbox_service.config import Settings as NodeSettings
 from sandbox_service.jobs import BackgroundJobs
@@ -395,7 +396,8 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             return ModelResponse(parts=[ToolCallPart("submit_command", {"command": "build", "description": "构建"})])
         agent = Agent(FunctionModel(respond))
         tools = prepare_tools(files=None, sandbox=client, owner=owner, executions=[], jobs=jobs)
-        result = await ChatRun(agent, owner, key, None, None, tools, jobs).reply("开始", Conversation(conversation_id=key))
+        run = ChatRun(agent, owner, key, None, ModelOption(id="test", name="Test"), None, tools, jobs)
+        result = await run.reply("开始", Conversation(conversation_id=key))
         self.assertEqual(len(ids), 2)
         self.assertEqual(ids[0], ids[1])
         self.assertEqual(receipts, [{"id": ids[0].split("/")[-1], "message": "已提交"}])

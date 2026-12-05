@@ -11,9 +11,24 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
-from moegal_factory.models.catalog import DEFAULT_MODEL
+from moegal_factory.models.catalog import DEFAULT_MODEL, ModelOption
+from moegal_factory.models.context import model_instructions
 from tests.services import test_services
 from moegal_factory.app import app
+
+
+class ModelContextTests(unittest.TestCase):
+    def test_identity_and_switch_wording_with_an_intervening_task_update(self):
+        a = ModelOption(id="a", name="模型 A")
+        b = ModelOption(id="b", name="模型 B")
+        c = ModelOption(id="c", name="模型 C")
+        history = [ModelResponse(parts=[TextPart("我是 Claude。")], metadata={"moegal_model": a.model_dump()})]
+        self.assertEqual(model_instructions(b, history, task_update=True), "本轮上游模型是 模型 B（模型 ID：b）。")
+        history.append(ModelResponse(parts=[TextPart("后台任务完成。")],
+                                     metadata={"moegal_model": b.model_dump(), "moegal_task_update": True}))
+        self.assertEqual(model_instructions(a, history, task_update=False), "本轮上游模型是 模型 A（模型 ID：a）。")
+        self.assertEqual(model_instructions(c, history, task_update=False),
+                         "本轮上游模型是 模型 C（模型 ID：c）。\n模型已从 模型 A 切换到 模型 C。")
 
 
 class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +40,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.catalog_down = False
         self.removed_model = None
         self.chat_calls = []
+        self.system_prompts = []
         self.slow_started = asyncio.Event()
         self.resume = asyncio.Event()
         upstream = await self.enterAsyncContext(AsyncOpenAI(
@@ -53,11 +69,17 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         model = body["model"]
         prompts = [m["content"] for m in body["messages"] if m["role"] == "user"]
         self.chat_calls.append((model, prompts))
+        self.system_prompts.append("\n".join(m["content"] for m in body["messages"] if m["role"] in {"system", "developer"}))
         if model == self.removed_model:
             return httpx.Response(404, json={"error": {"message": "Model not found", "code": "model_not_found"}})
         if prompts[-1] == "慢一轮":
             self.slow_started.set()
             await self.resume.wait()
+        if body.get("stream"):
+            chunk = {"id": "answer", "object": "chat.completion.chunk", "created": 1, "model": model,
+                     "choices": [{"index": 0, "delta": {"content": "收到"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
         return httpx.Response(200, json={
             "id": "answer", "object": "chat.completion", "created": 1, "model": model,
             "choices": [{"index": 0, "finish_reason": "stop", "message": {
@@ -85,6 +107,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.status_code, 200)
         self.assertEqual(set(reply.json()), {"session_id", "reply"})
         self.assertEqual(self.chat_calls, [(DEFAULT_MODEL, ["你好"])])
+        self.assertIn(f"上游模型是 {DEFAULT_MODEL}（模型 ID：{DEFAULT_MODEL}）", self.system_prompts[0])
         self.removed_model = DEFAULT_MODEL
         default_failure = await self.client.post("/chat", json={"message": "再试一次"})
         self.assertEqual(default_failure.status_code, 502)
@@ -106,6 +129,9 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         turn["model"] = DEFAULT_MODEL
         retry = await self.client.post("/chat", json=turn)
         self.assertEqual(retry.json(), {"session_id": sid, "reply": "小夏 / 叫什么"})
+        self.assertNotIn("切换到", self.system_prompts[-1])
+        turns = (await self.client.get(f"/sessions/{sid}")).json()["turns"]
+        self.assertEqual([t["switched_from"] for t in turns], [None, None])
 
     async def test_model_and_history_are_scoped_to_each_request(self):
         first = await self.client.post("/chat", json={"message": "小夏", "model": DEFAULT_MODEL})
@@ -131,6 +157,40 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.chat_calls, [
             (DEFAULT_MODEL, ["小夏"]), ("deepseek-v4-pro", ["小夏", "慢一轮"]), (DEFAULT_MODEL, ["小冬"]),
         ])
+        for instructions in (self.system_prompts[0], self.system_prompts[2]):
+            self.assertIn(f"上游模型是 DeepSeek Flash（模型 ID：{DEFAULT_MODEL}）", instructions)
+            self.assertNotIn("切换到", instructions)
+        self.assertIn("上游模型是 DeepSeek Pro（模型 ID：deepseek-v4-pro）", self.system_prompts[1])
+        self.assertIn("\n模型已从 DeepSeek Flash 切换到 DeepSeek Pro。", self.system_prompts[1])
+        self.assertEqual(turns[1]["switched_from"], turns[0]["model"])
+        # A provider rename changes the current display name without changing the selected model.
+        (await self.client.post("/chat", json={"session_id": sid, "model": "deepseek-v4-pro", "message": "继续"})).raise_for_status()
+        self.assertIn("上游模型是 renamed provider model", self.system_prompts[-1])
+        self.assertNotIn("切换到", self.system_prompts[-1])
+        self.assertIsNone((await self.client.get(f"/sessions/{sid}")).json()["turns"][-1]["switched_from"])
+
+    async def test_queued_model_uses_the_last_reply_at_dispatch(self):
+        self.options["model-c"] = "模型 C"
+        first = await self.client.post("/chat", json={"message": "开始", "model": DEFAULT_MODEL})
+        path = "/sessions/" + first.json()["session_id"]
+        try:
+            (await self.client.put(f"{path}/turns/{uuid4()}", json={"message": "慢一轮", "model": "deepseek-v4-pro"})).raise_for_status()
+            await asyncio.wait_for(self.slow_started.wait(), 5)
+            queued = await self.client.put(f"{path}/turns/{uuid4()}", json={"message": "排队", "model": "model-c"})
+            self.assertEqual(queued.json()["queued_messages"][0]["model"]["id"], "model-c")
+            cancel_id = uuid4()
+            (await self.client.put(f"{path}/turns/{cancel_id}", json={"message": "取消", "model": DEFAULT_MODEL})).raise_for_status()
+            (await self.client.delete(f"{path}/queued-messages/{cancel_id}")).raise_for_status()
+        finally:
+            self.resume.set()
+        await self.client.get(path + "/events")
+        turns = (await self.client.get(path)).json()["turns"]
+        self.assertEqual([t["status"] for t in turns], ["completed"] * 3)
+        self.assertEqual([t["switched_from"] for t in turns], [None, turns[0]["model"], turns[1]["model"]])
+        self.assertEqual(len(self.system_prompts), 3)
+        self.assertIn("上游模型是 模型 C（模型 ID：model-c）", self.system_prompts[-1])
+        self.assertIn("\n模型已从 DeepSeek Pro 切换到 模型 C。", self.system_prompts[-1])
+        self.assertNotIn("DeepSeek Flash", self.system_prompts[-1])
 
     async def test_withdrawn_stream_model_can_be_followed_by_a_legacy_reply(self):
         self.removed_model = "deepseek-v4-pro"
@@ -148,3 +208,14 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         detail = (await self.client.get(f"/sessions/{sid}")).json()
         self.assertEqual(detail["title"], "角色")
         self.assertEqual([turn["status"] for turn in detail["turns"]], ["failed", "completed"])
+        self.assertEqual([turn["switched_from"] for turn in detail["turns"]], [None, None])
+        # The older question finishes last when retried. Its position in the UI stays the same.
+        self.removed_model = None
+        (await self.client.put(url, json={**body, "create_session": False, "attempt": 2})).raise_for_status()
+        await self.client.get(f"/sessions/{sid}/events")
+        retried, earlier_reply = (await self.client.get(f"/sessions/{sid}")).json()["turns"]
+        self.assertEqual(retried["switched_from"], earlier_reply["model"])
+        self.assertIsNone(earlier_reply["switched_from"])
+        self.assertIn("模型已从 DeepSeek Flash 切换到 DeepSeek Pro。", self.system_prompts[-1])
+        (await self.client.post("/chat", json={"session_id": sid, "message": "再问一次", "model": DEFAULT_MODEL})).raise_for_status()
+        self.assertIn("模型已从 DeepSeek Pro 切换到 DeepSeek Flash。", self.system_prompts[-1])

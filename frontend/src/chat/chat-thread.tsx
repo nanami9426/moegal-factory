@@ -165,6 +165,9 @@ export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry }: Thre
             {turns.map(turn => <Fragment key={turn.id}>
               {notesBefore(turn.id)}
               <MessageScrollerItem messageId={turn.id} className="turn">
+                {turn.switched_from && <p className="model-change">
+                  模型已从 {turn.switched_from.name} 切换到 {turn.model.name}
+                </p>}
                 {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
                   <Bubble variant="tinted" align="end" className="user-bubble">
                     <BubbleContent>{turn.user}</BubbleContent>

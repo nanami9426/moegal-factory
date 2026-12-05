@@ -209,7 +209,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
           <div className="chat-workarea">{children}</div>
         </div>
       </div>
-      <div className="deletion-notice" role="status" aria-live="polite" aria-atomic="true">
+      <div className="toast-notice" role="status" aria-live="polite" aria-atomic="true">
         {deletedId && <span key={deletedId}>已删除</span>}
       </div>
       <Dialog.Portal>

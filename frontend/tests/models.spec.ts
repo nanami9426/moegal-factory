@@ -3,6 +3,8 @@ import { test, chooseModel, flash, pro, turnRoute } from "./chat-fixture"
 
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
   const requests: unknown[] = []
+  const middle = { id: "model-b", name: "模型 B" }
+  await page.route("**/models", route => route.fulfill({ json: { default_model: flash.id, models: [flash, middle, pro] } }))
   await page.route(turnRoute, async route => {
     requests.push(route.request().postDataJSON())
     await history.reply(route, "**小夏**")
@@ -24,21 +26,42 @@ test("switches models in a restored conversation and remembers the choice for ne
   await page.reload()
   await expect(input).toHaveValue("我的角色叫小夏")
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${flash.name}` })).toBeVisible()
+  await chooseModel(page, middle.name)
+  await chooseModel(page, flash.name)
+  expect(requests).toHaveLength(0)
   await input.press("Enter")
   const boldNames = page.locator('.markdown [data-streamdown="strong"]')
   await expect(boldNames).toHaveText("小夏")
   await page.reload()
   const firstPrompt = page.getByRole("main").getByText("我的角色叫小夏", { exact: true })
   await expect(firstPrompt).toBeVisible()
+  const changes = page.locator(".model-change")
+  await expect(changes).toHaveCount(0)
+  await chooseModel(page, middle.name)
+  const toast = page.getByRole("status").filter({ hasText: "切换到" })
+  await expect(toast).toHaveText(`已从 ${flash.name} 切换到 ${middle.name}`)
   await chooseModel(page, pro.name)
+  await expect(toast).toHaveText(`已从 ${middle.name} 切换到 ${pro.name}`)
+  await expect(changes).toHaveCount(0)
+  expect(requests).toHaveLength(1)
   await input.fill("名字是？")
   await input.press("Enter")
   await expect(boldNames).toHaveCount(2)
   await expect(page.locator(".reply-model")).toHaveText([flash.name, pro.name])
+  const netSwitch = `模型已从 ${flash.name} 切换到 ${pro.name}`
+  await expect(changes).toHaveText([netSwitch])
   await expect(firstPrompt).toBeInViewport()
   await page.reload()
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${pro.name}` })).toBeVisible()
   await expect(page.locator(".reply-model")).toHaveText([flash.name, pro.name])
+  await expect(changes).toHaveText([netSwitch])
+  await expect(toast).toHaveCount(0)
+  await chooseModel(page, middle.name)
+  await chooseModel(page, pro.name)
+  await input.fill("继续")
+  await input.press("Enter")
+  await expect(boldNames).toHaveCount(3)
+  await expect(changes).toHaveText([netSwitch])
   await home.focus()
   await home.press("Enter")
   await expect(page.getByRole("heading", { name: "今天想聊些什么？" })).toBeVisible()
@@ -50,8 +73,31 @@ test("switches models in a restored conversation and remembers the choice for ne
   expect(requests).toEqual([
     { message: "我的角色叫小夏", model: flash.id, create_session: true, attempt: 1 },
     { message: "名字是？", model: pro.id, create_session: false, attempt: 1 },
+    { message: "继续", model: pro.id, create_session: false, attempt: 1 },
     { message: "新的开始", model: pro.id, create_session: true, attempt: 1 },
   ])
+})
+
+test("changing the picker keeps the submitted model on a queued message", async ({ page, history }) => {
+  const session = history.save("第一轮", "正在回复")
+  session.turns[0].status = "streaming"
+  const submitted: string[] = []
+  await page.route(turnRoute, route => {
+    const body = route.request().postDataJSON()
+    submitted.push(body.model)
+    const id = new URL(route.request().url()).pathname.split("/").pop()
+    Object.assign(session, { queued_messages: [{ id, user: body.message, model: pro }] })
+    return route.fulfill({ status: 202, json: session })
+  })
+  await page.goto("/c/" + session.session_id)
+  await chooseModel(page, pro.name)
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("下一轮")
+  await input.press("Enter")
+  await expect(page.getByRole("list", { name: "待发送消息" })).toContainText("下一轮")
+  await chooseModel(page, flash.name)
+  expect(submitted).toEqual([pro.id])
+  await expect(page.locator(".model-change")).toHaveCount(0)
 })
 
 test("retries catalog failures and refreshes available choices when the menu opens", async ({ page }) => {

@@ -61,6 +61,7 @@ class Turn(BaseModel):
     thinking: str = ""
     executions: list[Execution] = Field(default_factory=list)
     model: ModelOption
+    switched_from: ModelOption | None = None
     status: Literal["streaming", "completed", "failed"] = "completed"
     attempt: int = 1
     created_at: datetime

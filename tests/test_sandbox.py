@@ -17,6 +17,7 @@ from moegal_factory.config import Settings
 from moegal_factory.harness.run import ChatRun
 from moegal_factory.harness.shell import Execution
 from moegal_factory.harness.tools import prepare_tools
+from moegal_factory.models.catalog import ModelOption
 from tests.services import test_services
 
 
@@ -52,6 +53,8 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
         allow_answer = False
         def finish(messages, info):
             self.assertFalse(info.function_tools)
+            self.assertIn("本轮上游模型是 deepseek-flash", info.instructions)
+            self.assertIn("根据本轮已有工具结果直接回答用户", info.instructions)
             part = messages[-1].parts[-1]
             self.assertIsInstance(part, ToolReturnPart)
             self.assertEqual(part.content["stdout"], "README.md\n")
@@ -128,7 +131,7 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
                     owner = str(uuid4())
                     tools = prepare_tools(files=None, sandbox=client, owner=owner, executions=[])
                     agent = Agent(FunctionModel(reply, stream_function=stream))
-                    run = ChatRun(agent, owner, str(uuid4()), None, None, tools)
+                    run = ChatRun(agent, owner, str(uuid4()), None, ModelOption(id="test", name="Test"), None, tools)
                     task = asyncio.create_task(consume_stream(run) if streaming else run.reply("run", Conversation()))
                     try:
                         await asyncio.wait_for(started.wait(), timeout=5)

@@ -224,7 +224,7 @@ class Sessions:
                     pass
             tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs, on_change=command_changed,
                                   active_shells=self._active_shells, session_id=key)
-            run = ChatRun(agent, owner, key, model, files, tools, jobs, self._stop_context(record, datetime.now(UTC)))
+            run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)))
             result = await run.reply(body.message, conversation)
 
             result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
@@ -438,7 +438,7 @@ class Sessions:
                               active_shells=self._active_shells, session_id=key)
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
-        return ChatRun(agent, owner, key, model, files, tools, jobs, context)
+        return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context, task_update=turn.task_update)
 
     async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
                           turn: Turn) -> SessionDetail:
@@ -661,7 +661,8 @@ class Sessions:
                                                      stage, row["id"])
                     continue
                 origin_turn = next((t for t in detail.turns if t.id == row["turn_id"]), None) if detail else None
-                choice = origin_turn.model if origin_turn else ModelOption(id=model_id, name=model_id)
+                choice = (origin_turn.model if origin_turn and origin_turn.model.id == model_id
+                          else ModelOption(id=model_id, name=model_id))
                 async def resolve():
                     model = None if model_id == DEFAULT_MODEL else OpenAIChatModel(model_id, provider=catalog.provider)
                     return choice, model

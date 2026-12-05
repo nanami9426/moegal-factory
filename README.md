@@ -136,6 +136,8 @@ Harness 启动时在已配置的 UTF-8 PostgreSQL 数据库中初始化表结构
 
 历史按最近活动排序。刷新或切换会话时，后台继续生成。重新打开会话会先恢复已生成的文字，再接收后续片段。若服务进程重启导致生成中断，已保存的提问可在原处重新生成。每轮回复旁显示发送时的模型名。
 
+鸽酱每轮都会收到本轮上游模型的名称和 ID。选择模型时，界面立即显示切换提示。如果上次成功回复用的是 A，发送前依次选了 B 和 C，本轮只会收到「模型已从 A 切换到 C」的切换说明。回复成功后，这条记录会显示在本轮提问上方。发送前切回 A 则只注入本轮模型身份。
+
 普通新对话从 `/` 开始，项目新对话从 `/g/{项目ID}` 开始。发送首条消息后，普通聊天的地址为 `/c/{聊天ID}`，项目聊天为 `/g/{项目ID}/c/{聊天ID}`。复制地址可在新标签页打开同一段聊天，草稿和待确认的提交由各标签页独立保存。如果链接中的项目写错，404 页面会为有权读取该聊天的账号提供正确链接。
 
 Agent 正在回复或生成任务更新时，后续提问按提交顺序显示在输入框上方。点击「撤销」会把指定消息放回输入框并覆盖草稿，点击「删除」只取消这条消息。Harness 会在上一轮结束后自动处理队首，关闭页面后也会继续。仅有后台命令在运行时，可以直接提问或查询进度。
@@ -157,7 +159,7 @@ Agent 正在回复或生成任务更新时，后续提问按提交顺序显示�
 | `PUT /sessions/{session_id}/turns/{turn_id}` | 两个 ID 均为客户端生成的 UUID。提交 `message`、可选的 `model`，新会话首轮带 `create_session: true`。落库后返回 202 和会话详情。重发相同请求可取回状态。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。 |
 | `GET /sessions/{session_id}/events` | SSE 连接先发送含会话详情的 `snapshot`。思考内容通过 `thinking_delta` 推送，正文通过 `delta` 推送，两者都包含 `turn_id` 和 `text`。开始推理时的快照包含本轮的 `thinking_started_at`。完成、失败和标题更新也会推送快照。重新连接可获取最新状态。会话被删除时推送 `deleted` 并关闭连接。 |
 | `GET /sessions` | 返回 `sessions` 数组，包含会话 ID、标题、最近活动时间和标题生成状态。 |
-| `GET /sessions/{session_id}` | 返回会话摘要、按时间排列的 `turns` 和按提交顺序排列的 `queued_messages`。待发送项包含 `id`、`user` 和 `model`，开始处理后进入 `turns`。每轮包含提问、思考文本 `thinking`、回答正文 `assistant`、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。 |
+| `GET /sessions/{session_id}` | 返回会话摘要、按时间排列的 `turns` 和按提交顺序排列的 `queued_messages`。待发送项包含 `id`、`user` 和 `model`，开始处理后进入 `turns`。每轮包含提问、思考文本 `thinking`、回答正文 `assistant`、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。发生模型切换的已完成问答还会在 `switched_from` 中返回原模型的 ID 和名称。 |
 | `PUT /sessions/{session_id}/stops/{operation_id}` | 确认中止本会话。每次确认生成一个 UUID，重试沿用同一 ID。回执包含 `id` 和 `outcome`，会话快照的 `last_stop` 推送最终结果。`stopping` 表示等待停止，`stopped` 表示实际中止，`finished` 表示工作已结束，`queue_cleared` 表示只取消了待发送消息。 |
 | `DELETE /sessions/{session_id}/queued-messages/{turn_id}` | 取消一条待发送消息。成功或重复取消返回 204，已开始处理返回 409。 |
 | `DELETE /sessions/{session_id}` | 删除会话并取消正在执行和排队的生成任务。成功或重复删除均返回 204。之后读取详情返回 404，重发该会话的 `PUT` 返回 410。 |
