@@ -2,7 +2,7 @@ import asyncio
 import json
 import socket
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -58,7 +58,8 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("moegal_factory.app.create_provider"))
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(stream_function=stream))))
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(title))))
-        await self.enterAsyncContext(app.router.lifespan_context(app))
+        self.harness = await self.enterAsyncContext(AsyncExitStack())
+        await self.harness.enter_async_context(app.router.lifespan_context(app))
 
         # ASGITransport buffers streaming responses. A real socket exercises SSE flushing and disconnects.
         sock = self.enterContext(socket.socket())
@@ -177,7 +178,9 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         await self.client.put(self.submit, json=self.body)
         await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": "排队中"})
         async with self.events() as event:
-            self.assertEqual(len((await event())["session"]["turns"]), 2)
+            detail = (await event())["session"]
+            self.assertEqual(len(detail["turns"]), 1)
+            self.assertEqual([m["user"] for m in detail["queued_messages"]], ["排队中"])
             self.first_chunk.set()
             self.assertEqual((await event())["type"], "snapshot")
             self.assertEqual((await self.client.delete(self.session)).status_code, 204)
@@ -242,15 +245,43 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queued_turns_use_committed_context_once(self):
         await self.client.put(self.submit, json=self.body)
-        queued = await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": "再讲一点"})
-        self.assertEqual([t["status"] for t in queued.json()["turns"]], ["streaming", "streaming"])
+        messages = [(str(uuid4()), text) for text in ("再讲一点", "取消这条", "最后一个问题")]
+        for tid, text in messages:
+            path = f"{self.session}/turns/{tid}"
+            for _ in range(2):
+                queued = await self.client.put(path, json={"message": text})
+                self.assertEqual(queued.status_code, 202)
+        self.assertEqual([t["status"] for t in queued.json()["turns"]], ["streaming"])
+        self.assertEqual([m["id"] for m in queued.json()["queued_messages"]], [tid for tid, _ in messages])
+        cancel_id, cancel_text = messages[1]
+        for _ in range(2):
+            self.assertEqual((await self.client.delete(f"{self.session}/queued-messages/{cancel_id}")).status_code, 204)
+        replay = await self.client.put(f"{self.session}/turns/{cancel_id}", json={"message": cancel_text})
+        self.assertEqual(replay.json()["detail"]["code"], "message_cancelled")
         self.first_chunk.set()
         self.last_chunk.set()
         self.release_title.set()
         await self.client.get(self.session + "/events")
-        self.assertEqual(self.calls, [[self.question], [self.question, "再讲一点"]])
-        turns = (await self.client.get(self.session)).json()["turns"]
-        self.assertEqual([t["status"] for t in turns], ["completed", "completed"])
+        self.assertEqual(self.calls, [[self.question], [self.question, "再讲一点"], [self.question, "再讲一点", "最后一个问题"]])
+        end = (await self.client.get(self.session)).json()
+        self.assertEqual([t["status"] for t in end["turns"]], ["completed"] * 3)
+        self.assertFalse(end["queued_messages"])
+        self.assertEqual((await self.client.delete(f"{self.session}/queued-messages/{messages[0][0]}")).status_code, 409)
+
+    async def test_unstarted_messages_resume_after_harness_restart(self):
+        await self.client.put(self.submit, json=self.body)
+        followup = await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": "重启后继续"})
+        self.assertEqual(followup.json()["queued_messages"][0]["user"], "重启后继续")
+        await self.harness.aclose()
+        self.first_chunk.set()
+        self.last_chunk.set()
+        self.release_title.set()
+        await self.harness.enter_async_context(app.router.lifespan_context(app))
+        await self.client.get(self.session + "/events")
+        detail = (await self.client.get(self.session)).json()
+        self.assertFalse(detail["queued_messages"])
+        self.assertEqual([(t["user"], t["status"]) for t in detail["turns"]],
+                         [(self.question, "failed"), ("重启后继续", "completed")])
 
     async def test_foreign_account_cannot_access_or_stop_a_running_turn(self):
         await self.client.put(self.submit, json=self.body)

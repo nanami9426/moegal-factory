@@ -118,6 +118,16 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
   padding: .9rem 0 max(1.15rem, env(safe-area-inset-bottom));
 }
 .is-empty .composer-dock { margin-bottom: auto; padding-top: 1.8rem; }
+.message-queue { margin: 0 0 .5rem; padding: .5rem .75rem; border-radius: .8rem; background: #f1edf2; }
+.message-queue-heading { color: #716776; font-size: .76rem; font-weight: 600; }
+.message-queue ol { list-style: none; margin: 0; padding: 0; max-height: min(10rem, 23dvh); overflow-y: auto; }
+.message-queue li { display: flex; align-items: center; gap: .25rem; padding: .22rem 0; }
+.message-queue li + li { border-top: 1px solid #e3dce5; }
+.queued-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .88rem; }
+.message-queue button { display: grid; place-items: center; width: 2rem; height: 2rem; flex: none; color: #716776; border-radius: .4rem; }
+.message-queue button:hover { background: #e5dde9; }
+.message-queue button:disabled { opacity: .45; }
+.message-queue svg { width: 1rem; height: 1rem; }
 .composer {
   position: relative; display: flex; flex-direction: column; align-items: stretch; width: 100%; height: auto; opacity: 1;
   background: #fffefd; border: 1px solid #dcd5dc; border-radius: 1.25rem;

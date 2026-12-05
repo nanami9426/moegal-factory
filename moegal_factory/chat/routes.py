@@ -55,6 +55,12 @@ async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request:
     return detail
 
 
+@router.delete("/sessions/{session_id}/queued-messages/{turn_id}", status_code=204, summary="取消待发送消息")
+async def cancel_message(session_id: UUID, turn_id: UUID, request: Request, user: CurrentUser) -> Response:
+    await request.app.state.sessions.cancel_message(user.id, str(session_id), str(turn_id))
+    return Response(status_code=204)
+
+
 @router.get("/sessions/{session_id}/tasks/{job}/logs")
 async def task_logs(session_id: UUID, job: UUID, request: Request, user: CurrentUser, after: int = 0):
     return await request.app.state.sessions.jobs.logs(user.id, str(session_id), str(job), max(0, after))

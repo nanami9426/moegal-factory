@@ -316,6 +316,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         state = "queued"
         lose_stop_receipt = False
         job_ids, projects, receipts, events, progress = [], [], [], [], []
+        wake_started, release_wake = asyncio.Event(), asyncio.Event()
         def node(req):
             nonlocal state, lose_stop_receipt
             job = req.url.path.split("/")[-1]
@@ -361,6 +362,9 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
                 if isinstance(part, ToolCallPart):
                     yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args), tool_call_id=part.tool_call_id)}
                 else:
+                    if part.content == "处理完毕":
+                        wake_started.set()
+                        await release_wake.wait()
                     yield part.content
 
         agent = Agent(FunctionModel(respond, stream_function=stream))
@@ -390,7 +394,9 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             # The next model request must see promotion, even before the periodic monitor runs.
             (await client.post("/chat", json={"session_id": session_id, "message": "看看"})).raise_for_status()
             self.assertEqual([stage for _, stage, _ in events], [1])
-            (await client.post("/chat", json={"session_id": session_id, "message": "进度"})).raise_for_status()
+            immediate = await client.put(path + "/turns/" + str(uuid4()), json={"message": "进度"})
+            self.assertFalse(immediate.json()["queued_messages"])
+            await asyncio.gather(*app.state.sessions._workers)
             self.assertEqual(progress[-1]["执行中"][0]["recent_output"][0]["content"], "step two")
         state = "completed"
         async with app.router.lifespan_context(app):
@@ -402,14 +408,24 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(notice["turn_id"])
             self.assertEqual([stage for _, stage, _ in events], [1])
             await manager.poll_jobs(app.state.agent, app.state.catalog)
-            await asyncio.gather(*manager._workers)
+            await asyncio.wait_for(wake_started.wait(), 10)
+            try:
+                for prompt in ["完成后再问一次", "最后的问题"]:
+                    receipt = await client.put(path + "/turns/" + str(uuid4()), json={"message": prompt})
+                    self.assertEqual(receipt.json()["queued_messages"][-1]["user"], prompt)
+                    self.assertTrue(receipt.json()["turns"][-1]["task_update"])
+            finally:
+                release_wake.set()
+            await client.get(path + "/events")
             await manager.poll_jobs(app.state.agent, app.state.catalog)
             self.assertFalse(manager._workers)
             detail = (await client.get(path)).json()
             self.assertFalse(detail["tasks_pending"])
             self.assertEqual(detail["turns"][0]["tasks"][0]["notice"], notice)
             self.assertLessEqual(notice["at"], detail["turns"][-1]["created_at"])
-            self.assertEqual([(t["assistant"], t["task_update"]) for t in detail["turns"][-1:]], [("处理完毕", True)])
+            self.assertEqual([(t["assistant"], t["task_update"]) for t in detail["turns"][-3:]],
+                             [("处理完毕", True), ("已查进度", False), ("已查进度", False)])
+            self.assertEqual([t["user"] for t in detail["turns"][-2:]], ["完成后再问一次", "最后的问题"])
             self.assertEqual([stage for _, stage, _ in events], [1, 2])
             self.assertEqual(events[-1][2]["result"]["stdout"], "render finished")
             self.assertEqual(len(job_ids), 1)

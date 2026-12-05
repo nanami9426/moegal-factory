@@ -68,7 +68,14 @@ class Turn(BaseModel):
     error: Literal["generation_failed", "model_unavailable", "interrupted"] | None = None
 
 
+class QueuedMessage(BaseModel):
+    id: str
+    user: str
+    model: ModelOption
+
+
 class SessionDetail(SessionSummary):
+    queued_messages: list[QueuedMessage] = Field(default_factory=list)
     unattached_tasks: list[BackgroundTask] = Field(default_factory=list)
     tasks_pending: bool = False
     turns: list[Turn]

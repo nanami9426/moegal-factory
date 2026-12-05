@@ -9,6 +9,8 @@ export interface Submission {
   attempt: number
   workspaceId?: string | null
   sentAt: string
+  queueExpected?: boolean
+  uncertain?: "restored-draft" | "keep-draft"
 }
 
 export function isSubmission(value: unknown): value is Submission {
@@ -21,6 +23,8 @@ export function isSubmission(value: unknown): value is Submission {
 
 export function includesSubmission(detail: SessionDetail, pending: Submission) {
   if (pending.create && (detail.workspace_id ?? null) !== (pending.workspaceId ?? null)) return false
+  if (pending.attempt === 1 && detail.queued_messages?.some(item =>
+    item.id === pending.id && item.user === pending.user && item.model.id === pending.model.id)) return true
   return detail.turns.some(turn => turn.id === pending.id && ((turn.attempt ?? 1) > pending.attempt
     || ((turn.attempt ?? 1) === pending.attempt && turn.user === pending.user && turn.model.id === pending.model.id)))
 }
@@ -28,6 +32,7 @@ export function includesSubmission(detail: SessionDetail, pending: Submission) {
 type SubmissionReceipt =
   | { kind: "confirmed"; detail: SessionDetail }
   | { kind: "deleted" }
+  | { kind: "cancelled" }
   | { kind: "rejected"; status: number; modelUnavailable: boolean }
 
 export async function submitTurn(request: typeof fetch, id: string, submission: Submission, signal: AbortSignal): Promise<SubmissionReceipt> {
@@ -42,6 +47,7 @@ export async function submitTurn(request: typeof fetch, id: string, submission: 
     return { kind: "confirmed", detail: data }
   }
   if (response.status === 410) return { kind: "deleted" }
+  if (response.status === 409 && data?.detail?.code === "message_cancelled") return { kind: "cancelled" }
   if ([404, 409, 422].includes(response.status)) {
     return { kind: "rejected", status: response.status,
       modelUnavailable: response.status === 422 && data?.detail?.code === "model_unavailable" }

@@ -63,9 +63,16 @@ export interface SessionSummary {
 }
 
 export interface SessionDetail extends SessionSummary {
+  queued_messages?: QueuedMessage[]
   unattached_tasks?: BackgroundTask[]
   tasks_pending?: boolean
   turns: Turn[]
+}
+
+export interface QueuedMessage {
+  id: string
+  user: string
+  model: ModelOption
 }
 
 export function isSummary(value: unknown): value is SessionSummary {
@@ -93,6 +100,8 @@ export function isTurn(value: unknown): value is Turn {
 
 export function isDetail(value: unknown, id: string): value is SessionDetail {
   return isSummary(value) && value.session_id === id
+    && (!("queued_messages" in value) || (Array.isArray(value.queued_messages) && value.queued_messages.every(
+      item => item && typeof item.id === "string" && typeof item.user === "string" && isModelOption(item.model))))
     && "turns" in value && Array.isArray(value.turns) && value.turns.every(isTurn)
 }
 

@@ -174,7 +174,7 @@ export function ChatThread({ turns, tasks, onShowTask, onRetry, canRetry }: Thre
                 <Message className="assistant-message" aria-label="Moegal 的回复">
                   <div className="assistant-byline">
                     <Monogram size="avatar" />Moegal
-                    <span className="reply-model">{turn.task_update ? "任务更新" : turn.model.name}</span>
+                    <span className="reply-model">{turn.model.name}{turn.task_update && " | 任务更新"}</span>
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />

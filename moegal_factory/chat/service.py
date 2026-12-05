@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
 import httpx
+from fastapi import HTTPException
 from pydantic_ai import Agent, Conversation, capture_run_messages
 from pydantic_ai.conversation_store import ConversationConflict, ConversationRecord
 from pydantic_ai.exceptions import ModelConnectionError, ModelNotFoundError, ModelRequestTimeout, UnexpectedModelBehavior
@@ -22,7 +23,7 @@ from ..workspaces.store import Workspaces
 from .events import SessionChanges
 from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
 from .history import delivered_task_notices, first_title, session_detail, session_summary
-from .schemas import BackgroundTask, ChatRequest, ChatResponse, SessionDetail, SessionList, TaskNotice, ToolActivity, Turn, TurnInput
+from .schemas import BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, TaskNotice, ToolActivity, Turn, TurnInput
 from .store import ChatStore, SessionDeleted, UnknownSession
 from .workspace import select_workspace
 
@@ -44,6 +45,7 @@ class Sessions:
         self._channels: WeakValueDictionary[str, SessionChanges] = WeakValueDictionary()
         self._live: dict[tuple[str, str], Turn] = {}
         self._workers: dict[asyncio.Task[Any], tuple[str, str, UUID | None]] = {}
+        self.queue_changed = asyncio.Event()
         self._titles: dict[str, asyncio.Task[None]] = {}
 
     def _notice_position(self, key: str) -> dict:
@@ -62,7 +64,10 @@ class Sessions:
     def _start_reply(self, key: str, run: Coroutine[Any, Any, ReplyT], owner: str, workspace_id: UUID | None) -> asyncio.Task[ReplyT]:
         task = asyncio.create_task(run)
         self._workers[task] = (key, owner, workspace_id)
-        task.add_done_callback(self._workers.pop)
+        def finished(worker):
+            self._workers.pop(worker)
+            self.queue_changed.set()
+        task.add_done_callback(finished)
         return task
 
     async def delete(self, session_id: UUID, owner: str) -> None:
@@ -209,6 +214,30 @@ class Sessions:
                 self._notify(key)
             return result.output
 
+    def _busy(self, key: str) -> bool:
+        return self._lock_for(key).locked() or any(k == key for k, _ in self._live)
+
+    async def cancel_message(self, owner: str, key: str, tid: str) -> None:
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            record = await self.store.owned_record(key, owner)
+            if not record:
+                raise UnknownSession
+            metadata = dict(record.metadata or {})
+            cancelled = metadata.get("moegal_cancelled_messages", [])
+            if tid in cancelled:
+                return
+            queue = metadata.get("moegal_queue", [])
+            if not any(item["id"] == tid for item in queue):
+                raise ConversationConflict(key)
+            remaining = [item for item in queue if item["id"] != tid]
+            if remaining:
+                metadata["moegal_queue"] = remaining
+            else:
+                del metadata["moegal_queue"]
+            metadata["moegal_cancelled_messages"] = [*cancelled, tid]
+            await self.store.update(key, metadata=metadata)
+            self._notify(key)
+
     async def submit(self, owner: str, key: str, tid: str, body: TurnInput, agent: Agent[None, str],
                      resolve_model: ModelResolver, *, wake_job: str | None = None, stage: int = 2) -> SessionDetail | None:
         edit = self._edits.setdefault(key, asyncio.Lock())
@@ -221,9 +250,18 @@ class Sessions:
                         raise SessionDeleted(key)
                     if not body.create_session:
                         return None
+                metadata = (record.metadata or {}) if record else {}
+                queue = metadata.get("moegal_queue", [])
+                if tid in metadata.get("moegal_cancelled_messages", []):
+                    raise HTTPException(409, {"code": "message_cancelled", "message": "这条消息已取消。"})
+                if queued := next((item for item in queue if item["id"] == tid), None):
+                    if (body.attempt != 1 or queued["user"] != body.message
+                            or queued["model"]["id"] != (body.model or DEFAULT_MODEL)):
+                        raise ConversationConflict(key)
+                    return await self._detail(record)
                 if wake_job:
                     job = await self.jobs.scoped(owner, key, wake_job)
-                    if job["delivered"] >= stage or self._lock_for(key).locked() or any(k == key for k, _ in self._live):
+                    if job["delivered"] >= stage or queue or self._busy(key):
                         return None
                 files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
                                                "workspace_id" in body.model_fields_set)
@@ -241,43 +279,66 @@ class Sessions:
 
                 if selection is not None:
                     choice, model = selection
+                    if not wake_job and record and (queue or self._busy(key)):
+                        if existing:
+                            raise ConversationConflict(key)
+                        item = QueuedMessage(id=tid, user=body.message, model=choice)
+                        await self.store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump()]})
+                        detail.queued_messages.append(item)
+                        self.queue_changed.set()
+                        self._notify(key)
+                        return detail
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
                                 task_update=bool(wake_job) or bool(existing and existing.task_update),
                                 attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC),
                                 executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
-                    async def persist_activity():
-                        self._notify(key)
-                        async with self._edits.setdefault(key, asyncio.Lock()):
-                            current = await self.store.owned_record(key, owner)
-                            metadata = dict(current.metadata or {}) if current else {}
-                            pending = metadata.get("moegal_turns", {})
-                            if tid in pending and pending[tid]["attempt"] == turn.attempt:
-                                pending[tid] = turn.model_dump(mode="json")
-                                await self.store.update(key, metadata=metadata)
-                    async def task_registered(job_id):
-                        if not any(item.id == job_id for item in turn.activity):
-                            turn.activity.append(ToolActivity(kind="task", id=job_id, preamble=turn.assistant))
-                            turn.assistant = ""
-                            await persist_activity()
-
-                    async def changed():
-                        card = turn.executions[-1]
-                        if card.status == "running" and card.preamble is None:
-                            card.preamble, turn.assistant = turn.assistant, ""
-                            turn.activity.append(ToolActivity(kind="command", id=card.id, preamble=card.preamble))
-                        await persist_activity()
-
-                    jobs = RunJobs(self.jobs, owner, key, tid, files, choice.id, body.message, task_registered) if self.sandbox else None
-                    tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
-                                          executions=turn.executions, on_change=changed, jobs=jobs)
-                    return await self._queue_turn(ChatRun(agent, owner, key, model, files, tools, jobs), record, detail, turn)
+                    run = self._make_run(agent, owner, key, model, files, turn)
+                    return await self._start_turn(run, record, detail, turn)
             # Model discovery can wait on the upstream. Allow a delete or retry to win during that wait.
             selection = await resolve_model()
 
-    async def _queue_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
+    def _make_run(self, agent, owner, key, model, files, turn: Turn) -> ChatRun:
+        tid = turn.id
+
+        async def persist_activity():
+            self._notify(key)
+            async with self._edits.setdefault(key, asyncio.Lock()):
+                current = await self.store.owned_record(key, owner)
+                metadata = dict(current.metadata or {}) if current else {}
+                pending = metadata.get("moegal_turns", {})
+                if tid in pending and pending[tid]["attempt"] == turn.attempt:
+                    pending[tid] = turn.model_dump(mode="json")
+                    await self.store.update(key, metadata=metadata)
+
+        async def task_registered(job_id):
+            if not any(item.id == job_id for item in turn.activity):
+                turn.activity.append(ToolActivity(kind="task", id=job_id, preamble=turn.assistant))
+                turn.assistant = ""
+                await persist_activity()
+
+        async def changed():
+            card = turn.executions[-1]
+            if card.status == "running" and card.preamble is None:
+                card.preamble, turn.assistant = turn.assistant, ""
+                turn.activity.append(ToolActivity(kind="command", id=card.id, preamble=card.preamble))
+            await persist_activity()
+
+        jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered) if self.sandbox else None
+        tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
+                              executions=turn.executions, on_change=changed, jobs=jobs)
+        return ChatRun(agent, owner, key, model, files, tools, jobs)
+
+    async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
                           turn: Turn) -> SessionDetail:
         key = run.session_id
         metadata = dict(record.metadata or {}) if record else {}
+        if detail and detail.queued_messages and detail.queued_messages[0].id == turn.id:
+            # Persist admission and its removal from the queue together.
+            detail.queued_messages.pop(0)
+            if detail.queued_messages:
+                metadata["moegal_queue"] = [item.model_dump() for item in detail.queued_messages]
+            else:
+                del metadata["moegal_queue"]
         metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")
         metadata["moegal_sent_at"] = datetime.now(UTC).isoformat()
         if record is None:
@@ -294,6 +355,7 @@ class Sessions:
         previous = next((t for t in detail.turns if t.id == turn.id), None) if detail else None
         view = turn.model_copy(update={"tasks": previous.tasks}) if previous else turn.model_copy()
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
+                             queued_messages=detail.queued_messages if detail else [],
                              tasks_pending=bool(detail and detail.tasks_pending),
                              unattached_tasks=detail.unattached_tasks if detail else [],
                              turns=sorted([*turns, view], key=lambda t: t.created_at))
@@ -420,6 +482,29 @@ class Sessions:
         finally:
             self._titles.pop(session_id, None)
             self._notify(session_id)
+
+    async def dispatch_messages(self, agent, catalog):
+        if not agent or not catalog:
+            return
+        for row in await self.store.queued_sessions():
+            key, owner = row["conversation_id"], row["scope"]
+            try:
+                async with self._edits.setdefault(key, asyncio.Lock()):
+                    if self._busy(key):
+                        continue
+                    record = await self.store.owned_record(key, owner)
+                    if not record or not (record.metadata or {}).get("moegal_queue"):
+                        continue
+                    detail = await self._detail(record)
+                    message = detail.queued_messages[0]
+                    model = None if message.model.id == DEFAULT_MODEL else OpenAIChatModel(message.model.id, provider=catalog.provider)
+                    files = await select_workspace(self.workspaces, owner, record, None, False)
+                    turn = Turn(id=message.id, user=message.user, assistant="", model=message.model,
+                                status="streaming", created_at=datetime.now(UTC))
+                    run = self._make_run(agent, owner, key, model, files, turn)
+                    await self._start_turn(run, record, detail, turn)
+            except Exception:
+                logger.exception("Could not dispatch queued message for %s", key)
 
     async def poll_jobs(self, agent, catalog):
         if not self.sandbox:

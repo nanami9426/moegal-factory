@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { MessageCircle, Plus, RotateCcw } from "lucide-react"
 
-import { ChatComposer } from "@/chat/chat-composer"
+import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
 import { ChatShell } from "@/chat/chat-shell"
 import { ChatThread } from "@/chat/chat-thread"
 import { TaskPanel } from "@/chat/task-panel"
@@ -110,9 +110,11 @@ export function ChatPage() {
             </div>
           )}
           {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法记住草稿和当前会话。</p>}
+          <MessageQueue key={chat.sessionId} messages={chat.queuedMessages} onCancel={chat.cancelQueued} inputRef={inputRef} />
           <ChatComposer
-            draft={chat.draft} busy={chat.busy} expired={missing}
-            hasModel={!!chat.selectedModel && chat.detailStatus === "ready"} inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
+            draft={chat.draft} busy={chat.busy} submitting={chat.submitting} expired={missing}
+            hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
+            inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
           >
             {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector

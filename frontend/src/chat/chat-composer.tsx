@@ -1,11 +1,52 @@
-import { useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react"
-import { ArrowUp, LoaderCircle } from "lucide-react"
+import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { ArrowUp, ListEnd, LoaderCircle, Trash2, Undo2 } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
+import type { QueuedMessage } from "./session"
+
+export function MessageQueue({ messages, onCancel, inputRef }: {
+  messages: QueuedMessage[]
+  onCancel: (id: string, restore: boolean) => Promise<boolean>
+  inputRef: RefObject<HTMLTextAreaElement | null>
+}) {
+  const [pending, setPending] = useState<Set<string>>(new Set())
+  const [error, setError] = useState("")
+  async function cancel(id: string, restore: boolean) {
+    setPending(previous => new Set(previous).add(id))
+    setError("")
+    try {
+      if (await onCancel(id, restore) && restore) inputRef.current?.focus()
+    } catch (cause) {
+      setError(cause instanceof TypeError ? "取消失败，请重试。" : cause instanceof Error ? cause.message : "取消失败，请重试。")
+    } finally {
+      setPending(previous => {
+        const next = new Set(previous)
+        next.delete(id)
+        return next
+      })
+    }
+  }
+  return <>
+    {messages.length > 0 && <div className="message-queue">
+      <div className="message-queue-heading">待发送</div>
+      <ol aria-label="待发送消息">
+        {messages.map(item => <li key={item.id}>
+          <span className="queued-text">{item.user}</span>
+          <button type="button" aria-label="撤销" title="撤销并放回输入框" disabled={pending.has(item.id)}
+            onClick={() => void cancel(item.id, true)}><Undo2 /></button>
+          <button type="button" aria-label="删除" title="删除待发送消息" disabled={pending.has(item.id)}
+            onClick={() => void cancel(item.id, false)}><Trash2 /></button>
+        </li>)}
+      </ol>
+    </div>}
+    {error && <p className="chat-notice" role="alert">{error}</p>}
+  </>
+}
 
 interface ComposerProps {
   draft: string
   busy: boolean
+  submitting: boolean
   expired: boolean
   hasModel: boolean
   children: ReactNode
@@ -14,7 +55,7 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, busy, expired, hasModel, children, inputRef, onDraft, onSend }: ComposerProps) {
+export function ChatComposer({ draft, busy, submitting, expired, hasModel, children, inputRef, onDraft, onSend }: ComposerProps) {
   const composing = useRef(false)
   const compositionEndedAt = useRef(-Infinity)
 
@@ -30,7 +71,7 @@ export function ChatComposer({ draft, busy, expired, hasModel, children, inputRe
   return (
     <form className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
-      onSend()
+      if (!submitting && !expired && hasModel && draft.trim()) onSend()
     }}>
       <InputGroup className="composer">
         <InputGroupTextarea
@@ -38,8 +79,8 @@ export function ChatComposer({ draft, busy, expired, hasModel, children, inputRe
           aria-label="消息"
           placeholder={expired ? "开始新对话后继续提问" : "给 Moegal 发消息…"}
           rows={1}
-          value={busy ? "" : draft}
-          readOnly={busy || expired}
+          value={draft}
+          readOnly={expired}
           onChange={event => onDraft(event.target.value)}
           onCompositionStart={() => { composing.current = true }}
           onCompositionEnd={() => {
@@ -52,9 +93,9 @@ export function ChatComposer({ draft, busy, expired, hasModel, children, inputRe
           {children}
           <InputGroupButton
             type="submit" size="icon-sm" className="send-button" aria-label="发送消息"
-            title="发送消息" disabled={busy || expired || !draft.trim() || !hasModel}
+            title={busy ? "加入待发送队列" : "发送消息"} disabled={submitting || expired || !draft.trim() || !hasModel}
           >
-            {busy ? <LoaderCircle className="spinner" /> : <ArrowUp />}
+            {submitting ? <LoaderCircle className="spinner" /> : busy ? <ListEnd /> : <ArrowUp />}
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>

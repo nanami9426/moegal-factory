@@ -135,5 +135,5 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 if card.status == "running":
                     card.status = "interrupted"
         turns[tid] = turn
-    return SessionDetail(**summary.model_dump(),
+    return SessionDetail(**summary.model_dump(), queued_messages=(record.metadata or {}).get("moegal_queue", []),
                          turns=sorted(turns.values(), key=lambda turn: turn.created_at))

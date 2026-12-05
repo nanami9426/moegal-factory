@@ -39,6 +39,8 @@ class ChatStore(PostgresConversationStore):
         await self._ensure_schema()
         async with self._pool.acquire() as db:
             await db.execute("""
+                CREATE INDEX IF NOT EXISTS moegal_queued_sessions ON moegal_conv_records(conversation_id)
+                    WHERE metadata::jsonb ? 'moegal_queue';
                 CREATE OR REPLACE FUNCTION moegal_check_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$
                 DECLARE project text := NEW.metadata::jsonb ->> 'workspace_id';
                 BEGIN
@@ -55,6 +57,10 @@ class ChatStore(PostgresConversationStore):
                 CREATE OR REPLACE TRIGGER moegal_check_new_chat BEFORE INSERT ON moegal_conv_records
                 FOR EACH ROW EXECUTE FUNCTION moegal_check_new_chat();
             """)
+
+    async def queued_sessions(self):
+        return await self._pool.fetch("""SELECT conversation_id, scope FROM moegal_conv_records
+                                         WHERE metadata::jsonb ? 'moegal_queue'""")
 
     async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
         rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records

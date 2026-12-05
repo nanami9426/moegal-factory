@@ -86,6 +86,43 @@ const test = base.extend<{ live: { ui: string; api: string } }>({
   },
 })
 
+test("edits and cancels individual queued messages and completes the remaining replies after the page closes", async ({ page, request, live: { ui, api } }) => {
+  const account = page.context().request
+  await account.post(ui + "/auth/register", { data: { username: "queue-user", password: "test-password" } })
+  await page.goto(ui)
+  const input = page.getByRole("textbox", { name: "消息" })
+  const send = page.getByRole("button", { name: "发送消息" })
+  const queue = page.getByRole("list", { name: "待发送消息" })
+  const messages = ["第一个问题", "恢复这条\n完整文本", "删除这条", "最后的问题"]
+  await input.fill("先开始")
+  await send.click()
+  await expect(page.getByText("正在回复")).toBeVisible()
+  for (const [index, text] of messages.entries()) {
+    await input.fill(text)
+    await send.click()
+    await expect(queue.getByRole("listitem")).toHaveCount(index + 1)
+  }
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await expect(queue.getByRole("listitem")).toHaveCount(4)
+  await input.fill("这份草稿应被覆盖")
+  await queue.getByRole("listitem").nth(1).getByRole("button", { name: "撤销" }).click()
+  await expect(input).toHaveValue(messages[1])
+  await expect(input).toBeFocused()
+  await queue.getByRole("listitem").filter({ hasText: messages[2] }).getByRole("button", { name: "删除" }).click()
+  await expect(queue.locator(".queued-text")).toHaveText([messages[0], messages[3]])
+  await expect(input).toHaveValue(messages[1])
+  await expect(page.locator(".turn")).toHaveCount(1)
+  const { sessions } = await (await account.get(ui + "/sessions")).json()
+  await page.close()
+  for (const gate of ["thinking", "thinking_more", "first", "code", "more", "reading", "resume", "last", "title"]) {
+    await request.post(api + "/_test/release/" + gate)
+  }
+  await expect.poll(async () => {
+    const detail = await (await account.get(ui + "/sessions/" + sessions[0].session_id)).json()
+    return detail.turns.filter((turn: { status: string }) => turn.status === "completed").map((turn: { user: string }) => turn.user)
+  }, { timeout: 20000 }).toEqual(["先开始", messages[0], messages[3]])
+})
+
 test("resumes one streamed reply, reports thinking, and follows code until the reader scrolls away", async ({ page, request, live: { ui, api } }) => {
   const puts: string[] = []
   let accepted = false

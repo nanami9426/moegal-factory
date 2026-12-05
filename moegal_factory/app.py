@@ -58,6 +58,20 @@ async def monitor_jobs(app):
         await asyncio.sleep(1)
 
 
+async def dispatch_messages(app):
+    sessions = app.state.sessions
+    while True:
+        sessions.queue_changed.clear()
+        try:
+            await sessions.dispatch_messages(app.state.agent, app.state.catalog)
+        except Exception:
+            logging.getLogger(__name__).exception("Message queue dispatch will retry")
+        try:
+            await asyncio.wait_for(sessions.queue_changed.wait(), timeout=15)
+        except TimeoutError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = Settings.load()
@@ -90,12 +104,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))
         jobs = asyncio.create_task(monitor_jobs(app))
+        messages = asyncio.create_task(dispatch_messages(app))
         try:
             yield
         finally:
             recovery.cancel()
             jobs.cancel()
-            await asyncio.gather(recovery, jobs, return_exceptions=True)
+            messages.cancel()
+            await asyncio.gather(recovery, jobs, messages, return_exceptions=True)
             await sessions.close()
 
 

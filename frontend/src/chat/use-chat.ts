@@ -27,7 +27,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
   const id = tab.sessionId
   const visible = detail?.session_id === id ? detail : null
   const needsStream = !!visible && detailStatus !== "missing"
-    && (visible.title_pending || visible.tasks_pending || visible.turns.some(turn => turn.status === "streaming"))
+    && (visible.title_pending || visible.tasks_pending || !!visible.queued_messages?.length || visible.turns.some(turn => turn.status === "streaming"))
   const history = useSessions(needsStream ? id : null)
   const { upsert, remove, wasRemoved, refresh: refreshHistory } = history
   const models = useModelCatalog()
@@ -103,10 +103,13 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     // A snapshot can confirm delivery before the original PUT response reaches the browser.
     if (pending && includesSubmission(data, pending)) {
       const outbox = { ...state.outbox }
-      const drafts = { ...state.drafts }
       delete outbox[id]
-      if (drafts[id]?.trim() === pending.user) delete drafts[id]
-      state = { ...state, outbox, drafts }
+      state = { ...state, outbox }
+      if (pending.uncertain === "restored-draft" && state.drafts[id]?.trim() === pending.user) {
+        const drafts = { ...state.drafts }
+        delete drafts[id]
+        state = { ...state, drafts }
+      }
       save(state)
       setErrors(previous => ({ ...previous, [id]: "" }))
       sends.current.get(id)?.abort()
@@ -165,6 +168,11 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
         applyDetail(receipt.detail)
       } else if (receipt.kind === "deleted") {
         forgetSession(id)
+      } else if (receipt.kind === "cancelled") {
+        const outbox = { ...state.outbox }
+        delete outbox[id]
+        save({ ...state, outbox })
+        if (state.sessionId === id) void loadDetail(id)
       } else {
         const { status, modelUnavailable: unavailable } = receipt
         const outbox = { ...state.outbox }
@@ -173,7 +181,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
         const rollback = rejectedNew && state.sessionId === id && !state.drafts[homeDraftKey]
         if (rejectedNew && !rollback) outbox[id] = submission
         const target = rollback ? homeDraftKey : id
-        save({ ...state, outbox, drafts: { ...state.drafts, [target]: submission.user },
+        save({ ...state, outbox, drafts: { ...state.drafts, [target]: state.drafts[target] || submission.user },
           sessionId: rollback && state.sessionId === id ? null : state.sessionId,
           modelId: unavailable && state.sessionId === id ? null : state.modelId })
         if (state.sessionId === id) {
@@ -198,7 +206,9 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     } catch {
       if (!controller.signal.aborted) {
         const state = current.current
-        save({ ...state, drafts: { ...state.drafts, [id]: state.drafts[id] || submission.user } })
+        const restored = !state.drafts[id] || state.outbox[id]?.uncertain === "restored-draft"
+        save({ ...state, drafts: { ...state.drafts, [id]: state.drafts[id] || submission.user },
+          outbox: { ...state.outbox, [id]: { ...submission, uncertain: restored ? "restored-draft" : "keep-draft" } } })
         setErrors(previous => ({ ...previous, [id]: "暂时无法确认消息是否送达，请重试。" }))
         if (state.sessionId === id) void loadDetail(id)
       }
@@ -245,18 +255,39 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
   const error = errors[key] ?? ""
   const unconfirmed = id ? tab.outbox[id] : undefined
   const turns = [...(visible?.turns ?? [])]
-  if (unconfirmed && !error) {
+  if (unconfirmed && !error && !unconfirmed.queueExpected) {
     const optimistic: Turn = { ...unconfirmed, created_at: unconfirmed.sentAt, status: "streaming", assistant: "" }
     const index = turns.findIndex(t => t.id === unconfirmed.id)
     if (index < 0) turns.push(optimistic)
     else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = { ...turns[index], ...optimistic, created_at: turns[index].created_at }
   }
-  const busy = (!!unconfirmed && !error) || turns.some(t => t.status === "streaming" && !t.task_update)
+  const busy = (!!unconfirmed && !error) || !!visible?.queued_messages?.length || turns.some(t => t.status === "streaming")
+
+  async function cancelQueued(messageId: string, restore: boolean) {
+    if (!id) return false
+    const message = visible?.queued_messages?.find(item => item.id === messageId)
+    if (!message) return false
+    const response = await accountFetch(sessionPath(id) + "/queued-messages/" + encodeURIComponent(messageId), { method: "DELETE" })
+    if (response.status === 409) {
+      if (current.current.sessionId === id) void loadDetail(id)
+      throw new Error("消息已开始处理。")
+    }
+    if (!response.ok) throw new Error("取消失败，请重试。")
+    const state = current.current
+    if (restore && !wasRemoved(id)) save({ ...state, drafts: { ...state.drafts, [id]: message.user } })
+    if (state.sessionId === id) {
+      setDetail(previous => previous?.session_id === id ? { ...previous,
+        queued_messages: previous.queued_messages?.filter(item => item.id !== messageId) } : previous)
+    }
+    return state.sessionId === id
+  }
 
   function setDraft(value: string) {
     const state = current.current
     const key = state.sessionId ?? homeDraftKey
-    save({ ...state, drafts: { ...state.drafts, [key]: value } })
+    const outbox = state.outbox[key]?.uncertain === "restored-draft"
+      ? { ...state.outbox, [key]: { ...state.outbox[key], uncertain: "keep-draft" as const } } : state.outbox
+    save({ ...state, outbox, drafts: { ...state.drafts, [key]: value } })
     if (!unconfirmed) setErrors(previous => ({ ...previous, [key]: "" }))
   }
 
@@ -296,12 +327,18 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     const state = current.current
     const sessionId = state.sessionId ?? crypto.randomUUID()
     const saved = state.outbox[sessionId]
+    if (saved?.uncertain && error && !retry) {
+      void put(sessionId, saved)
+      return
+    }
     const user = retry?.user ?? draft.trim()
-    if (!selectedModel || !user || busy || sends.current.has(sessionId) || (detailStatus !== "ready" && !saved)) return
+    if (!selectedModel || !user || (retry && busy) || (saved && !error) || sends.current.has(sessionId)
+      || (detailStatus !== "ready" && !saved)) return
     const submission: Submission = {
       id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, model: selectedModel,
       create: saved?.create ?? !state.sessionId, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
       workspaceId: saved ? saved.workspaceId : state.workspaceId ?? null,
+      queueExpected: saved?.queueExpected ?? (busy && !retry),
       sentAt: saved?.sentAt ?? new Date().toISOString(),
     }
     const drafts = { ...state.drafts }
@@ -319,6 +356,9 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
 
   return {
     sessionId: id, workspaceId: tab.workspaceId ?? null, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
+    submitting: !!unconfirmed && !error,
+    needsDeliveryRetry: !!error && !!unconfirmed?.uncertain && draft.trim() !== unconfirmed.user,
+    queuedMessages: visible?.queued_messages ?? [], cancelQueued,
     setDraft, newChat, selectWorkspace, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],

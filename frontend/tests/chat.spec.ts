@@ -200,6 +200,56 @@ test("keeps failed text for retry and handles a session missing from the databas
   await expect(input).toHaveValue("")
 })
 
+test("retries the original submission after a lost receipt while retaining a newer draft", async ({ page, history }) => {
+  const session = history.save("原来的会话", "第一轮")
+  const calls: string[] = []
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  await page.route(turnRoute, async route => {
+    calls.push(route.request().url())
+    expect(route.request().postDataJSON().message).toBe("发送的原文")
+    if (calls.length === 1) {
+      await hold
+      return route.abort()
+    }
+    await history.reply(route, "已回答")
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title }).click()
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("发送的原文")
+  await input.press("Enter")
+  await expect.poll(() => calls.length).toBe(1)
+  await input.fill("接着写的草稿")
+  release()
+  await page.getByRole("alert").getByRole("button", { name: "重试" }).click()
+  await expect(page.locator(".markdown").last()).toHaveText("已回答")
+  await expect(input).toHaveValue("接着写的草稿")
+  expect(calls).toEqual([calls[0], calls[0]])
+})
+
+test("keeps the current draft if a queued message starts before undo reaches the server", async ({ page, history }) => {
+  const session = history.save("排队的会话", "正在处理")
+  const item = { id: crypto.randomUUID(), user: "排队的问题", model: session.turns[0].model }
+  session.turns[0].status = "streaming"
+  Object.assign(session, { queued_messages: [item] })
+  await page.route("**/queued-messages/" + item.id, route => {
+    Object.assign(session, { queued_messages: [] })
+    session.turns[0].status = "completed"
+    session.turns.push({ ...item, assistant: "已回答", status: "completed" })
+    return route.fulfill({ status: 409, json: { detail: "消息已开始处理。" } })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title }).click()
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("自己正在写的内容")
+  await page.getByRole("button", { name: "撤销" }).click()
+  await expect(page.getByRole("alert")).toHaveText("消息已开始处理。")
+  await expect(input).toHaveValue("自己正在写的内容")
+  await expect(page.getByRole("list", { name: "待发送消息" })).toHaveCount(0)
+  await expect(page.locator(".markdown").last()).toHaveText("已回答")
+})
+
 test("a late reply is saved to history without disturbing a new chat or its draft", async ({ page, history }) => {
   let finish!: () => void
   const hold = new Promise<void>(resolve => { finish = resolve })
