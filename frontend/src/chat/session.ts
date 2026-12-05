@@ -12,7 +12,17 @@ export interface Execution {
   truncated: boolean
 }
 
+export interface TaskNotice {
+  at: string
+  turn_id: string | null
+  attempt: number
+  activity_index: number
+  text_offset: number
+}
+
 export interface BackgroundTask {
+  notice?: TaskNotice | null
+  queued_at?: number | null
   id: string
   description: string
   command: string
@@ -26,6 +36,7 @@ export interface BackgroundTask {
 }
 
 export interface Turn {
+  created_at?: string
   activity?: { kind: "command" | "task"; id: string; preamble: string }[]
   task_update?: boolean
   tasks?: BackgroundTask[]
@@ -50,6 +61,7 @@ export interface SessionSummary {
 }
 
 export interface SessionDetail extends SessionSummary {
+  unattached_tasks?: BackgroundTask[]
   tasks_pending?: boolean
   turns: Turn[]
 }

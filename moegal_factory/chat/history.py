@@ -5,7 +5,8 @@ from uuid import UUID
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
-from .schemas import SessionDetail, SessionSummary, ToolActivity, Turn
+from .jobs import TaskEvent
+from .schemas import SessionDetail, SessionSummary, TaskNotice, ToolActivity, Turn
 from .workspace import bound_workspace
 
 
@@ -61,9 +62,33 @@ def history_activity(turn: Turn, responses: Sequence[ModelResponse], task_ids: M
     return activity
 
 
+def delivered_task_notices(entries: Sequence[ConversationEntry], turns: Mapping[str, Turn]) -> dict[str, TaskNotice]:
+    """Recover the point where an older or non-streaming run received a result."""
+    notices: dict[str, TaskNotice] = {}
+    card_counts: dict[str, int] = {}
+    for entry in entries:
+        message = entry.message
+        if not isinstance(message, ModelRequest) or not (turn := turns.get(message.run_id)):
+            continue
+        count = card_counts.get(turn.id, 0)
+        for part in message.parts:
+            if isinstance(part, ToolReturnPart) and part.tool_name in {"submit_command", "run_command"}:
+                count += 1
+        card_counts[turn.id] = count
+        for part in message.parts:
+            if isinstance(part, TaskEvent) and part.stage == 2:
+                before_wake = turn.task_update and count == 0
+                notices.setdefault(part.job_id, TaskNotice(
+                    at=turn.created_at if before_wake else message.timestamp,
+                    turn_id=None if before_wake else turn.id, attempt=turn.attempt,
+                    activity_index=min(count, len(turn.activity))))
+    return notices
+
+
 def session_detail(record: ConversationRecord, entries: Sequence[ConversationEntry], summary: SessionSummary,
                    live_turns: Mapping[tuple[str, str], Turn]) -> SessionDetail:
     prompts: dict[str, str] = {}
+    started: dict[str, datetime] = {}
     responses: dict[str, list[ModelResponse]] = {}
     task_ids: dict[str, dict[str, str]] = {}
     turns: dict[str, Turn] = {}
@@ -74,6 +99,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
         if isinstance(message, ModelRequest):
             if prompt := user_text(message):
                 prompts[message.run_id] = prompt
+                started.setdefault(message.run_id, message.timestamp)
             for part in message.parts:
                 if (isinstance(part, ToolReturnPart) and part.tool_name == "submit_command"
                         and isinstance(part.content, dict) and isinstance(part.content.get("id"), str)):
@@ -89,10 +115,10 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
             else:
                 turn = turns[tid] = Turn(
                     id=tid, user=prompts.pop(tid), task_update=metadata.get("moegal_task_update", False),
-                    assistant=message.text or "", thinking=message.thinking or "",
+                    assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""), thinking=message.thinking or "",
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
-                    created_at=metadata.get("moegal_sent_at", message.timestamp),
+                    created_at=metadata.get("moegal_sent_at", started[tid]),
                 )
                 steps = responses.pop(tid, [])
                 ids = task_ids.pop(tid, {})

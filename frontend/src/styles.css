@@ -251,7 +251,7 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 @media (max-width: 767px) {
   .desktop-sidebar { display: none; }
   .mobile-only { display: inline-flex; }
-  .masthead { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem; height: 3.65rem; padding: 0 .65rem; }
+  .masthead { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) minmax(2.75rem, max-content); height: 3.65rem; padding: 0 .65rem; }
   .thread-title { text-align: center; }
   .rail-icon { width: 2.75rem; height: 2.75rem; }
   .history-row, .sidebar-new { min-height: 2.75rem; }

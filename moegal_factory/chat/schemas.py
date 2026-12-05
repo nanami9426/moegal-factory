@@ -20,7 +20,17 @@ class SessionList(BaseModel):
     sessions: list[SessionSummary]
 
 
+class TaskNotice(BaseModel):
+    at: datetime
+    turn_id: str | None = None
+    attempt: int = 1
+    activity_index: int = 0
+    text_offset: int = 0
+
+
 class BackgroundTask(BaseModel):
+    notice: TaskNotice | None = None
+    queued_at: float | None = None
     id: str
     command: str
     description: str
@@ -57,6 +67,7 @@ class Turn(BaseModel):
 
 
 class SessionDetail(SessionSummary):
+    unattached_tasks: list[BackgroundTask] = Field(default_factory=list)
     tasks_pending: bool = False
     turns: list[Turn]
 

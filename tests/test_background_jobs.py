@@ -185,6 +185,12 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             release.set()
         await asyncio.gather(*manager._workers)
         saved, = (await client.get(path)).json()["turns"]
+        self.assertEqual([t["notice"] for t in live["tasks"]], [t["notice"] for t in saved["tasks"]])
+        for task in saved["tasks"]:
+            notice = task["notice"]
+            self.assertEqual(notice["turn_id"], saved["id"])
+            self.assertIn(notice["activity_index"], (1, 2))
+            self.assertEqual(notice["text_offset"], 0)
         self.assertEqual(live["status"], "streaming")
         self.assertEqual(saved["assistant"], "最终答复。")
         self.assertEqual(len(receipts), 2)
@@ -201,12 +207,73 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
                 entry.message.metadata["moegal_executions"][0]["preamble"] = "先提交后台任务。改用前台。"
         legacy, = session_detail(record, entries, session_summary(record, {}, []), {}).turns
         self.assertEqual([item.model_dump() for item in legacy.activity], saved["activity"])
+        await manager.jobs.pool.execute("UPDATE moegal_jobs SET notice=NULL WHERE session_id=$1", key)
+        restored, = (await client.get(path)).json()["turns"]
+        for task in restored["tasks"]:
+            self.assertEqual(task["notice"]["turn_id"], saved["id"])
+            self.assertEqual(task["notice"]["activity_index"], 2)
         for turn in (live, saved):
             items = turn["activity"]
             self.assertEqual([(a["kind"], a["preamble"]) for a in items],
                              [("task", "先提交后台任务。"), ("task", ""), ("command", "改用前台。")])
             self.assertEqual([a["id"] for a in items], [r["id"] for r in receipts] + [turn["executions"][0]["id"]])
             self.assertTrue(all(t["result"]["phase"] == "submit" for t in turn["tasks"]))
+
+    async def test_completion_is_visible_before_dependent_text_and_keeps_its_position_after_reload(self):
+        await self.enterAsyncContext(test_services())
+        inspect_result, release = asyncio.Event(), asyncio.Event()
+        state = "running"
+
+        def node(request):
+            return httpx.Response(200, json=dict(state=state, queued=False, admitted=1, started=2,
+                result={"stdout": "done", "exit_code": 0} if state == "completed" else None))
+
+        requests = 0
+        async def stream(messages, _):
+            nonlocal requests, state
+            requests += 1
+            if requests == 1:
+                yield {0: DeltaToolCall(name="submit_command", tool_call_id="task", json_args='{"description":"导出","command":"render"}')}
+            elif requests == 2:
+                yield "我来看看🎨"
+                state = "completed"
+                yield {0: DeltaToolCall(name="list_tasks", tool_call_id="list", json_args="{}")}
+            else:
+                self.assertIn("done", repr(messages[-1].parts))
+                inspect_result.set()
+                await release.wait()
+                yield "导出成功。"
+
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(stream_function=stream))))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
+            lambda *_: ModelResponse(parts=[TextPart("导出")])))))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        manager = app.state.sessions
+        manager.sandbox = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://node", transport=httpx.MockTransport(node)))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app)))
+        (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+        session, tid = uuid4(), str(uuid4())
+        path = f"/sessions/{session}"
+        (await client.put(path + "/turns/" + tid, json={"message": "开始", "create_session": True})).raise_for_status()
+        try:
+            await asyncio.wait_for(inspect_result.wait(), 20)
+            owner = (await client.get("/auth/me")).json()["id"]
+            stream_events = manager.events(session, owner)
+            try:
+                snapshot = json.loads((await anext(stream_events)).removeprefix("data: "))
+            finally:
+                await stream_events.aclose()
+            turn, = snapshot["session"]["turns"]
+            self.assertEqual(turn["assistant"], "我来看看🎨")
+            notice = turn["tasks"][0]["notice"]
+            self.assertEqual((notice["turn_id"], notice["activity_index"], notice["text_offset"]), (tid, 1, len(turn["assistant"])))
+        finally:
+            release.set()
+        await asyncio.gather(*manager._workers)
+        saved, = (await client.get(path)).json()["turns"]
+        self.assertEqual(saved["tasks"][0]["notice"], notice)
+        self.assertEqual(saved["assistant"], "我来看看🎨导出成功。")
 
     async def test_lost_receipt_retries_same_job_and_fast_result_reaches_next_model_request(self):
         settings = await self.enterAsyncContext(test_services())
@@ -325,12 +392,19 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         async with app.router.lifespan_context(app):
             manager = app.state.sessions
             manager.sandbox = sandbox
+            await manager.poll_jobs(None, None)
+            prior = (await client.get(path)).json()
+            notice = prior["turns"][0]["tasks"][0]["notice"]
+            self.assertIsNone(notice["turn_id"])
+            self.assertEqual([stage for _, stage, _ in events], [1])
             await manager.poll_jobs(app.state.agent, app.state.catalog)
             await asyncio.gather(*manager._workers)
             await manager.poll_jobs(app.state.agent, app.state.catalog)
             self.assertFalse(manager._workers)
             detail = (await client.get(path)).json()
             self.assertFalse(detail["tasks_pending"])
+            self.assertEqual(detail["turns"][0]["tasks"][0]["notice"], notice)
+            self.assertLessEqual(notice["at"], detail["turns"][-1]["created_at"])
             self.assertEqual([(t["assistant"], t["task_update"]) for t in detail["turns"][-1:]], [("处理完毕", True)])
             self.assertEqual([stage for _, stage, _ in events], [1, 2])
             self.assertEqual(events[-1][2]["result"]["stdout"], "render finished")

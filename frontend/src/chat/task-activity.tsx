@@ -14,9 +14,26 @@ function time(seconds: number) {
   return new Date(seconds * 1000).toLocaleTimeString()
 }
 
-export function TaskActivity({ task, sessionId }: { task: BackgroundTask; sessionId: string }) {
+type TaskProps = { task: BackgroundTask; sessionId: string }
+
+export function isActiveTask(task: BackgroundTask) {
+  return ["submitting", "queued", "starting", "running"].includes(task.state)
+}
+
+export function taskLabel(task: BackgroundTask) {
+  return task.state === "failed" && (task.result?.phase === "submit" || (!task.result?.phase && task.admitted == null && !task.queued))
+    ? "提交失败" : labels[task.state]
+}
+
+export function taskTone(task: BackgroundTask) {
+  if (task.state === "failed") return "error"
+  if (task.state === "completed") return "success"
+  if (task.state === "queued" || task.state === "submitting") return "waiting"
+  return isActiveTask(task) ? "active" : "warning"
+}
+
+export function TaskDetails({ task, sessionId }: TaskProps) {
   const { request } = useAccount()
-  const [open, setOpen] = useState(false)
   const [entries, setEntries] = useState<LogEntry[]>([])
   const [truncated, setTruncated] = useState(false)
   const [logError, setLogError] = useState(false)
@@ -24,10 +41,10 @@ export function TaskActivity({ task, sessionId }: { task: BackgroundTask; sessio
   const [cancelling, setCancelling] = useState(false)
   const last = useRef(0)
   const path = sessionPath(sessionId) + "/tasks/" + encodeURIComponent(task.id)
-  const rejected = task.state === "failed" && task.admitted == null && !task.queued
-  const active = ["submitting", "queued", "starting", "running"].includes(task.state)
+  const rejected = taskLabel(task) === "提交失败"
+  const active = isActiveTask(task)
   useEffect(() => {
-    if (!open || rejected) return
+    if (rejected) return
     const controller = new AbortController()
     let timer: number | undefined
     async function refresh() {
@@ -52,7 +69,7 @@ export function TaskActivity({ task, sessionId }: { task: BackgroundTask; sessio
     }
     void refresh()
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [open, path, active, rejected, request])
+  }, [path, active, rejected, request])
 
   async function cancel() {
     setCancelling(true)
@@ -65,38 +82,53 @@ export function TaskActivity({ task, sessionId }: { task: BackgroundTask; sessio
     }
   }
 
-  const tone = active ? "active" : task.state === "failed" ? "error" : task.state === "completed" ? "muted" : "warning"
+  const result = task.result
+  return <div className="command-details task-details">
+    <dl className="command-input"><dt className="sr-only">后台命令</dt>
+      <dd><span className="command-prompt" aria-hidden="true" /><pre>{task.command}</pre></dd></dl>
+    <div className="task-times">
+      <span>{time(task.queued_at ?? task.created)} {task.queued ? "排队" : "创建"}</span>
+      {task.admitted != null && <span>{time(task.admitted)} 已提交</span>}
+      {task.started != null && <span>{time(task.started)} 开始执行</span>}
+      {task.notice && <span>{new Date(task.notice.at).toLocaleTimeString()} {taskLabel(task)}</span>}
+      {result?.exit_code != null && <span>退出码 {result.exit_code}</span>}
+    </div>
+    {truncated && <p className="command-truncated">仅显示最近的日志</p>}
+    {entries.length > 0 && <pre className="task-log" aria-label="任务日志">{entries.map(entry =>
+      <span key={entry.seq} className={entry.stream === "stderr" ? "log-stderr" : undefined}>
+        <span className="log-time">{time(entry.at)} {entry.stream} </span>{entry.content}
+      </span>)}</pre>}
+    {result && <dl className="task-result">
+      {(["stdout", "stderr"] as const).map(stream => {
+        const content = result[stream]
+        if (!content || content === entries.filter(e => e.stream === stream).map(e => e.content).join("")) return null
+        return <div key={stream}><dt>{stream === "stdout" ? "标准输出" : "标准错误"}</dt>
+          <dd><pre className={stream === "stderr" ? "command-error" : undefined}>{content}</pre></dd></div>
+      })}
+    </dl>}
+    {!entries.length && !result?.stdout && !result?.stderr && !logError && <p className="task-empty-output">暂无输出</p>}
+    {result?.truncated && <p className="command-truncated">输出已截断</p>}
+    {logError && <p role="status">日志连接中断，正在重连…</p>}
+    {active && <div className="task-actions">
+      <button type="button" disabled={cancelling || task.cancel_requested} onClick={cancel}>
+        {cancelling || task.cancel_requested ? "正在取消…" : "取消任务"}
+      </button>
+      {cancelError && <span role="alert">取消失败，请重试。</span>}
+    </div>}
+  </div>
+}
+
+export function TaskActivity({ task, sessionId }: TaskProps) {
+  const [open, setOpen] = useState(false)
   return (
     <details className="command-activity" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary>
         {task.state === "queued" ? <Clock3 className="command-icon" /> : <SquareTerminal className="command-icon" />}
         <span className="command-preview">{task.description}</span>
-        <span className="command-status" data-tone={tone}>{rejected ? "提交失败" : labels[task.state]}</span>
+        <span className="command-status" data-tone={taskTone(task)}>{taskLabel(task)}</span>
         <ChevronRight className="command-chevron" aria-hidden="true" />
       </summary>
-      {open && <div className="command-details">
-        <dl className="command-input"><dt className="sr-only">后台命令</dt>
-          <dd><span className="command-prompt" aria-hidden="true" /><pre>{task.command}</pre></dd></dl>
-        <div className="task-times">
-          {task.queued && <span>{time(task.created)} 排队</span>}
-          {task.admitted && <span>{time(task.admitted)} 已提交</span>}
-          {task.started && <span>{time(task.started)} 开始执行</span>}
-          {task.result?.exit_code != null && <span>退出码 {task.result.exit_code}</span>}
-        </div>
-        {truncated && <p className="command-truncated">仅显示最近的日志</p>}
-        {entries.length > 0 ? <pre className="task-log" aria-label="任务日志">{entries.map(entry =>
-          <span key={entry.seq} className={entry.stream === "stderr" ? "log-stderr" : undefined}>
-            <span className="log-time">{time(entry.at)} {entry.stream} </span>{entry.content}
-          </span>)}</pre> : task.result && <pre>{[task.result.stdout, task.result.stderr].filter(Boolean).join("\n")}</pre>}
-        {!entries.length && task.result?.truncated && <p className="command-truncated">输出已截断</p>}
-        {logError && <p role="status">日志连接中断，正在重连…</p>}
-        {active && <div className="task-actions">
-          <button type="button" disabled={cancelling || task.cancel_requested} onClick={cancel}>
-            {cancelling || task.cancel_requested ? "正在取消…" : "取消任务"}
-          </button>
-          {cancelError && <span role="alert">取消失败，请重试。</span>}
-        </div>}
-      </div>}
+      {open && <TaskDetails sessionId={sessionId} task={task} />}
     </details>
   )
 }

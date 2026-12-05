@@ -10,7 +10,7 @@ const proxy = apiProxy("http://127.0.0.1:5000")
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   // Keep the first message on the same prebundled React instance as the composer.
-  optimizeDeps: { include: ["@base-ui/react/tooltip"] },
+  optimizeDeps: { include: ["@base-ui/react/tooltip", "@base-ui/react/popover"] },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {
     rolldownOptions: {

@@ -21,8 +21,8 @@ from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..workspaces.store import Workspaces
 from .events import SessionChanges
 from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
-from .history import first_title, session_detail, session_summary
-from .schemas import BackgroundTask, ChatRequest, ChatResponse, SessionDetail, SessionList, ToolActivity, Turn, TurnInput
+from .history import delivered_task_notices, first_title, session_detail, session_summary
+from .schemas import BackgroundTask, ChatRequest, ChatResponse, SessionDetail, SessionList, TaskNotice, ToolActivity, Turn, TurnInput
 from .store import ChatStore, SessionDeleted, UnknownSession
 from .workspace import select_workspace
 
@@ -36,7 +36,8 @@ class Sessions:
         self.sandbox = sandbox
         self.workspaces = workspaces
         self.store = store
-        self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify)
+        self._running: dict[str, Turn] = {}
+        self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify, self._notice_position)
         self._title_agent = title_agent
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -44,6 +45,16 @@ class Sessions:
         self._live: dict[tuple[str, str], Turn] = {}
         self._workers: dict[asyncio.Task[Any], tuple[str, str, UUID | None]] = {}
         self._titles: dict[str, asyncio.Task[None]] = {}
+
+    def _notice_position(self, key: str) -> dict:
+        turn = self._running.get(key)
+        if turn is None:
+            # A newly accepted turn may still be waiting for its session lock.
+            turn = next((t for (session, _), t in self._live.items() if session == key and t.status == "streaming"), None)
+        if turn is None:
+            return {}
+        return {"turn_id": turn.id, "attempt": turn.attempt, "activity_index": len(turn.activity),
+                "text_offset": len(turn.assistant)}
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())
@@ -121,9 +132,20 @@ class Sessions:
         summary = session_summary(record, self._live, self._titles)
         detail = session_detail(record, entries, summary, self._live)
         turns = {turn.id: turn for turn in detail.turns}
+        delivered = delivered_task_notices(entries, turns)
         for row in await self.jobs.rows(record.scope, record.conversation_id):
+            task = BackgroundTask.model_validate(task_view(row))
+            if row["notice"]:
+                task.notice = TaskNotice.model_validate_json(row["notice"])
+            placement = delivered.get(task.id)
+            if placement and (not task.notice or (not task.notice.turn_id and placement.turn_id
+                    and turns[placement.turn_id].created_at <= task.notice.at)):
+                # Legacy events and non-streaming /chat runs have no live cursor.
+                task.notice = placement.model_copy(update={"at": task.notice.at}) if task.notice else placement
             if origin := turns.get(row["turn_id"]):
-                origin.tasks = [*origin.tasks, BackgroundTask.model_validate(task_view(row))]
+                origin.tasks = [*origin.tasks, task]
+            else:
+                detail.unattached_tasks.append(task)
             wake = turns.get(wake_id(row["id"]))
             if row["state"] in ACTIVE or (row["delivered"] < 2 and not wake):
                 detail.tasks_pending = True
@@ -269,9 +291,12 @@ class Sessions:
         self._start_reply(key, self._stream_reply(run, turn, record.title), run.owner, run.files.workspace_id if run.files else None)
         self._notify(key)
         turns = [t for t in detail.turns if t.id != turn.id] if detail else []
+        previous = next((t for t in detail.turns if t.id == turn.id), None) if detail else None
+        view = turn.model_copy(update={"tasks": previous.tasks}) if previous else turn.model_copy()
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
                              tasks_pending=bool(detail and detail.tasks_pending),
-                             turns=sorted([*turns, turn.model_copy()], key=lambda t: t.created_at))
+                             unattached_tasks=detail.unattached_tasks if detail else [],
+                             turns=sorted([*turns, view], key=lambda t: t.created_at))
 
     async def _generate_turn(self, run: ChatRun, turn: Turn, conversation: Conversation):
         if turn.attempt > 1 and turn.executions:
@@ -309,7 +334,11 @@ class Sessions:
                 conversation = await self.store.load(key, scope=run.owner)
                 assert conversation is not None
                 first = not conversation.messages
-                result = await self._generate_turn(run, turn, conversation)
+                self._running[key] = turn
+                try:
+                    result = await self._generate_turn(run, turn, conversation)
+                finally:
+                    del self._running[key]
                 if result.response.state != "complete" or not result.output.strip():
                     raise UnexpectedModelBehavior("Incomplete model response")
                 result.response.metadata = {
@@ -318,8 +347,13 @@ class Sessions:
                     "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
                     "moegal_task_update": turn.task_update, "moegal_activity": [item.model_dump() for item in turn.activity],
                 }
+                # Text before calls such as list_tasks has no tool card to hold it.
+                # Keep that text so live notice offsets still refer to the same reply after reload.
+                if turn.assistant.endswith(result.output) and len(turn.assistant) > len(result.output):
+                    result.response.metadata["moegal_reply_prefix"] = turn.assistant[:-len(result.output)]
                 await self.store.save(result)
-                turn.assistant, turn.status = result.output, "completed"
+                turn.assistant = result.response.metadata.get("moegal_reply_prefix", "") + result.output
+                turn.status = "completed"
                 if first and not turn.task_update:
                     self._start_title(key, turn.user, result.output, expected_title=expected_title)
         except asyncio.CancelledError:

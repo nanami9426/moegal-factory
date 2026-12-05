@@ -3,6 +3,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 from weakref import WeakValueDictionary
 
@@ -50,12 +51,14 @@ def task_view(row):
     snapshot = json.loads(row["snapshot"])
     return {"id": row["id"], "command": row["command"], "description": row["description"],
             "state": row["state"], "created": row["created"].timestamp(), "queued": snapshot.get("queued", False),
+            "queued_at": snapshot.get("created") if snapshot.get("queued") else None,
             "admitted": snapshot.get("admitted"), "started": snapshot.get("started"),
             "cancel_requested": row["cancel_requested"], "result": snapshot.get("result")}
 
 
 class JobQueue:
-    def __init__(self, pool, client, notify):
+    def __init__(self, pool, client, notify, notice_position=None):
+        self.notice_position = notice_position
         self.pool, self.client, self.notify = pool, client, notify
         self.locks = WeakValueDictionary()
         self.poll_slots = asyncio.Semaphore(8)
@@ -117,9 +120,13 @@ class JobQueue:
                 await self.pool.execute("DELETE FROM moegal_jobs WHERE id=$1 AND discarded", job)
                 return None
             if snapshot != json.loads(row["snapshot"]) or row["cancel_requested"]:
-                row = await self.pool.fetchrow("""UPDATE moegal_jobs SET state=$2,snapshot=$3,
+                notice = None
+                if state in TERMINAL and row["notice"] is None:
+                    position = self.notice_position(row["session_id"]) if self.notice_position else {}
+                    notice = json.dumps({"at": datetime.now(UTC).isoformat(), **position})
+                row = await self.pool.fetchrow("""UPDATE moegal_jobs SET state=$2,snapshot=$3,notice=COALESCE(notice,$5),
                     cancel_requested=CASE WHEN $4 AND NOT discarded THEN false ELSE cancel_requested END
-                    WHERE id=$1 RETURNING *""", job, state, json.dumps(snapshot), row["cancel_requested"] and state in TERMINAL)
+                    WHERE id=$1 RETURNING *""", job, state, json.dumps(snapshot), row["cancel_requested"] and state in TERMINAL, notice)
                 self.notify(row["session_id"])
             return row
 

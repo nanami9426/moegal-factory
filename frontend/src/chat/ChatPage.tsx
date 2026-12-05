@@ -4,6 +4,7 @@ import { MessageCircle, Plus, RotateCcw } from "lucide-react"
 import { ChatComposer } from "@/chat/chat-composer"
 import { ChatShell } from "@/chat/chat-shell"
 import { ChatThread } from "@/chat/chat-thread"
+import { TaskPanel, type TaskPanelHandle } from "@/chat/task-panel"
 import { ModelSelector } from "@/models/model-selector"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/chat/use-chat"
@@ -14,6 +15,7 @@ export function ChatPage() {
   const projects = useProjects()
   const chat = useChat(projects)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const panelRef = useRef<TaskPanelHandle>(null)
   const hasMessages = chat.turns.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
   const missing = chat.detailStatus === "missing"
@@ -39,16 +41,19 @@ export function ChatPage() {
   }
 
   const lastTurn = chat.turns.at(-1)
-  const taskStates = chat.turns.flatMap(turn => turn.tasks?.map(task => task.id + task.state) ?? [])
+  const tasks = [...chat.turns.flatMap(turn => turn.tasks ?? []), ...chat.unattachedTasks]
+  const taskStates = tasks.map(task => task.id + task.state)
   const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
 
   return (
     <ChatShell workspaceId={chat.workspaceId} projects={projects} composerRef={inputRef} onCreated={projectCreated}
       fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
+      taskPanel={chat.sessionId && <TaskPanel key={chat.sessionId} ref={panelRef} sessionId={chat.sessionId} tasks={tasks} loaded={chat.tasksLoaded} />}
       onSelect={chat.openSession} onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread sessionId={chat.sessionId} turns={chat.turns} onRetry={chat.retryTurn}
+          <ChatThread sessionId={chat.sessionId} turns={chat.turns} tasks={tasks} onShowTask={id => panelRef.current?.showTask(id)}
+            onRetry={chat.retryTurn}
             canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
           <section className="welcome" aria-labelledby="welcome-title">

@@ -246,10 +246,10 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
   const unconfirmed = id ? tab.outbox[id] : undefined
   const turns = [...(visible?.turns ?? [])]
   if (unconfirmed && !error) {
-    const optimistic: Turn = { ...unconfirmed, status: "streaming", assistant: "" }
+    const optimistic: Turn = { ...unconfirmed, created_at: unconfirmed.sentAt, status: "streaming", assistant: "" }
     const index = turns.findIndex(t => t.id === unconfirmed.id)
     if (index < 0) turns.push(optimistic)
-    else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = optimistic
+    else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = { ...turns[index], ...optimistic, created_at: turns[index].created_at }
   }
   const busy = (!!unconfirmed && !error) || turns.some(t => t.status === "streaming" && !t.task_update)
 
@@ -321,7 +321,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     sessionId: id, workspaceId: tab.workspaceId ?? null, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
     setDraft, newChat, selectWorkspace, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
-    models, selectedModel,
+    models, selectedModel, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
     selectModel: (modelId: string) => save({ ...current.current, modelId }),
     reloadDetail: () => { if (id) void loadDetail(id) },
   }

@@ -31,6 +31,10 @@ async def initialize(pool: asyncpg.Pool):
                 cancel_requested boolean NOT NULL DEFAULT false, discarded boolean NOT NULL DEFAULT false,
                 confirm_later boolean NOT NULL DEFAULT false
             );
+            ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS notice jsonb;
+            UPDATE moegal_jobs SET notice=jsonb_build_object('at', now())
+                WHERE notice IS NULL AND delivered < 2 AND NOT discarded
+                  AND state IN ('completed','failed','timed_out','cancelled','interrupted');
             CREATE INDEX IF NOT EXISTS moegal_jobs_session ON moegal_jobs(owner,session_id,created);
             CREATE INDEX IF NOT EXISTS moegal_jobs_pending ON moegal_jobs(created) WHERE delivered < 2;
             CREATE INDEX IF NOT EXISTS moegal_jobs_poll ON moegal_jobs(created)
