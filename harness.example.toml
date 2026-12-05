@@ -22,6 +22,9 @@ user = "moegal-forward"
 port = 22
 database_port = 5432
 filesystem_port = 5001
+sandbox_port = 5002
 
 [sandbox]
 enabled = false
+url = "http://127.0.0.1:5002"
+token = ""

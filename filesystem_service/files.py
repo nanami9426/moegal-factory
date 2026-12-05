@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import UUID
 
+from .locking import gateway_lock
 from .contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
 
 MAX_TEXT_BYTES = 256 * 1024
@@ -53,7 +54,11 @@ def path_parts(path: str, allow_root: bool) -> list[str]:
 def read_text_bytes(target: Path) -> tuple[bytes, str]:
     if not stat.S_ISREG(safe_stat(target).st_mode):
         raise WorkspaceError(422, "请选择文本文件。")
-    with target.open("rb") as stream:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(target, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise WorkspaceError(403, "工作区只支持普通文件。")
         data = stream.read(MAX_TEXT_BYTES + 1)
     if len(data) > MAX_TEXT_BYTES:
         raise WorkspaceError(413, "文本文件上限为 256 KiB。")
@@ -73,8 +78,13 @@ class WorkspaceFiles:
     workspace_id: UUID
     lock: Lock
 
+    shared_storage: bool = False
+
+    def locked(self):
+        return gateway_lock(self.root, self.owner, self.workspace_id, self.lock, self.shared_storage)
+
     def _path(self, parts: list[str], *, make_parents: bool = False) -> Path:
-        # Only this service creates entries below root. No tools can create links or rename directories.
+        # The cross-process project lease excludes sandbox writers during this traversal.
         target = self.root
         safe_stat(target)
         if (target / ".removed" / self.owner / str(self.workspace_id)).exists():
@@ -91,23 +101,45 @@ class WorkspaceFiles:
                 raise WorkspaceError(409, "父路径必须是目录。")
         return target / parts[-1] if parts else target
 
+    @contextmanager
+    def target(self, parts, *, make_parents=False):
+        if not self.shared_storage or not parts:
+            yield self._path(parts, make_parents=make_parents)
+            return
+        # Anchor each lookup to the opened directory. /proc/self/fd also anchors
+        # NamedTemporaryFile and os.replace to that same parent on Linux.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(self._path([]), flags)
+        try:
+            for name in parts[:-1]:
+                if make_parents:
+                    try:
+                        os.mkdir(name, mode=0o700, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                child = os.open(name, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            yield Path("/proc/self/fd") / str(fd) / parts[-1]
+        finally:
+            os.close(fd)
+
     def list_directory(self, path: str = "") -> list[DirectoryEntry]:
-        with self.lock, file_errors():
-            target = self._path(path_parts(path, allow_root=True))
+        with self.locked(), file_errors(), self.target(path_parts(path, allow_root=True)) as target:
             if not stat.S_ISDIR(safe_stat(target).st_mode):
                 raise WorkspaceError(422, "请选择目录。")
             entries = []
             for child in target.iterdir():
                 try:
+                    child.name.encode("utf-8")
                     info = safe_stat(child)
-                except WorkspaceError:
+                except (UnicodeError, WorkspaceError):
                     continue
                 entries.append(DirectoryEntry(name=child.name, kind="directory" if stat.S_ISDIR(info.st_mode) else "file"))
             return sorted(entries, key=lambda entry: (entry.kind, entry.name.casefold()))
 
     def read_file(self, path: str) -> TextFile:
-        with self.lock, file_errors():
-            target = self._path(path_parts(path, allow_root=False))
+        with self.locked(), file_errors(), self.target(path_parts(path, allow_root=False)) as target:
             data, content = read_text_bytes(target)
             return TextFile(path=path, version=hashlib.sha256(data).hexdigest(), content=content)
 
@@ -121,8 +153,7 @@ class WorkspaceFiles:
             raise WorkspaceError(415, "仅支持 UTF-8 文本文件。")
         if len(data) > MAX_TEXT_BYTES:
             raise WorkspaceError(413, "文本文件上限为 256 KiB。")
-        with self.lock, file_errors():
-            target = self._path(parts, make_parents=expected_version is None)
+        with self.locked(), file_errors(), self.target(parts, make_parents=expected_version is None) as target:
             try:
                 safe_stat(target)
             except FileNotFoundError:

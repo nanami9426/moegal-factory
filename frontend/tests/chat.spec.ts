@@ -479,3 +479,16 @@ test.describe("on a touch screen", () => {
     await expect(notice).toBeInViewport()
   })
 })
+
+test("opens a saved command result after reload", async ({ page, history }) => {
+  const session = history.save("验证项目", "已执行")
+  session.turns[0].executions = [{ id: "cmd", command: "echo hello", status: "completed",
+    stdout: "hello", stderr: "warning", exit_code: 7, truncated: true }]
+  await page.goto("/")
+  await page.getByRole("button", { name: session.title, exact: true }).click()
+  await page.reload()
+  await page.getByText("命令执行 · 退出码 7").click()
+  await expect(page.getByText("echo hello", { exact: true })).toBeVisible()
+  await expect(page.getByText("warning", { exact: true })).toBeVisible()
+  await expect(page.getByText("输出已截断")).toBeVisible()
+})

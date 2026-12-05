@@ -1,0 +1,189 @@
+"""OpenSandbox owns instance lifecycle. An offline instance only receives commands over Docker exec."""
+import asyncio
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
+from secrets import token_urlsafe
+
+import httpx
+from opensandbox.adapters.factory import AdapterFactory
+from opensandbox.config import ConnectionConfig
+from opensandbox.models.sandboxes import Host, SandboxImageSpec, Volume
+
+from .config import STATE
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, timeout=20).strip()
+
+
+def quota_volume(root):
+    if not root.is_mount() or output("findmnt", "-n", "-o", "FSTYPE", "-T", root) != "xfs":
+        raise RuntimeError(f"Required XFS mount unavailable: {root}")
+    if "Enforcement: ON" not in output("xfs_quota", "-x", "-c", "state -p", root):
+        raise RuntimeError(f"Project quotas disabled: {root}")
+
+
+class Runtime:
+    def __init__(self, config, service):
+        self.config = config
+        self.service = service
+        user = pwd.getpwnam(config.account)
+        self.identity = f"{user.pw_uid}:{user.pw_gid}"
+        self.uid, self.gid = user.pw_uid, user.pw_gid
+
+    def check(self):
+        quota_volume(self.config.root)
+        info = json.loads(output("docker", "info", "--format", "{{json .}}"))
+        quota_volume(Path(info["DockerRootDir"]))
+        image_user = output("docker", "image", "inspect", "--format", "{{.Config.User}}", self.config.image)
+        if info["Driver"] != "overlay2" or "runsc" not in info["Runtimes"] or image_user != self.identity or self.uid == 0:
+            raise RuntimeError("Docker storage, gVisor runtime or sandbox image user is misconfigured")
+
+    def project(self, owner, project):
+        root = self.config.root
+        directory = root / str(owner) / str(project)
+        if (directory.resolve() != directory or not directory.is_dir()
+                or (root / ".removed" / str(owner) / str(project)).exists()):
+            raise FileNotFoundError("Project unavailable")
+        return directory
+
+    def quota(self, db, owner, project):
+        directory = self.project(owner, project)
+        quota_volume(self.config.root)
+        if not re.fullmatch(r"[/A-Za-z0-9_.-]+", str(directory)):
+            raise ValueError("Unsupported workspace root for XFS project setup")
+        db.execute("INSERT OR IGNORE INTO projects(owner,project) VALUES(?,?)", (owner, project))
+        number, = db.execute("SELECT id FROM projects WHERE owner=? AND project=?", (owner, project)).fetchone()
+        number += 10000
+        def quota(command):
+            answer = output("xfs_quota", "-x", "-c", command, self.config.root)
+            return answer
+        quota(f"limit -p bhard=256m ihard=16384 {number}")
+        attrs = output("xfs_io", "-r", "-c", "stat", directory)
+        if f"fsxattr.projid = {number}\n" not in attrs:
+            quota(f"project -s -p {directory} {number}")
+        if f"fsxattr.projid = {number}\n" not in output("xfs_io", "-r", "-c", "stat", directory):
+            raise RuntimeError("Project quota assignment failed")
+        for option, hard in (("-b", 262144), ("-i", 16384)):
+            report = quota(f"quota -p -v -N {option} {number}").splitlines()
+            if not any(len(fields := line.split()) >= 4 and fields[3] == str(hard) for line in report):
+                raise RuntimeError("Project quota limits are unavailable")
+
+    async def create(self, turn, directory):
+        mounts = [Volume(name="project", host=Host(path=str(directory)), mount_path="/workspace")] if directory else []
+        result = await self.service.create_sandbox(
+            spec=SandboxImageSpec(image=self.config.image), entrypoint=["sleep", "infinity"],
+            env={}, metadata={"moegal.turn": turn}, timeout=timedelta(minutes=5),
+            resource={"cpu": "500m", "memory": "512Mi", "disk": "128Mi"},
+            network_policy=None, extensions={}, volumes=mounts,
+        )
+        return result.id
+
+    def containers(self, turn):
+        return output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label=moegal.turn={turn}").split()
+
+    def inspect(self, turn, sid, directory):
+        ids = self.containers(turn)
+        if len(ids) != 1:
+            raise RuntimeError("Expected one OpenSandbox container")
+        data, = json.loads(output("docker", "inspect", ids[0]))
+        config, host = data["Config"], data["HostConfig"]
+        mounts = [(m["Source"], m["Destination"], m["RW"]) for m in data["Mounts"]]
+        if (config["Labels"].get("opensandbox.io/id") != sid or config["User"] != self.identity
+                or not data["State"]["Running"] or host["Privileged"] or host["Runtime"] != "runsc"
+                or host["NetworkMode"] != "none" or host["CapAdd"] or "ALL" not in host["CapDrop"]
+                or not any("no-new-privileges" in o for o in host["SecurityOpt"])
+                or host["NanoCpus"] != 500000000 or host["Memory"] != 512 * 1024**2
+                or host["PidsLimit"] != 128 or int(host["StorageOpt"]["size"]) != 128 * 1024**2
+                or mounts != ([(str(directory), "/workspace", True)] if directory else [])):
+            raise RuntimeError("Sandbox failed runtime isolation checks")
+        return ids[0]
+
+    async def execute(self, container, command, seconds):
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "exec", "--user", self.identity, "--workdir", "/workspace", container,
+            "/bin/bash", "-c", command, stdin=subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        async def capture(stream):
+            data = bytearray()
+            truncated = False
+            while chunk := await stream.read(16384):
+                available = 8192 - len(data)
+                data.extend(chunk[:available])
+                truncated |= len(chunk) > available
+            return data.decode("utf-8", "replace"), truncated
+        try:
+            async with asyncio.timeout(seconds):
+                stdout, stderr, code = await asyncio.gather(capture(proc.stdout), capture(proc.stderr), proc.wait())
+            return dict(status="completed", stdout=stdout[0], stderr=stderr[0], exit_code=code,
+                        truncated=stdout[1] or stderr[1])
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await asyncio.gather(proc.stdout.read(65536), proc.stderr.read(65536), return_exceptions=True)
+                await proc.wait()
+
+
+@asynccontextmanager
+async def control(config):
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    token = token_urlsafe(36)
+    path = STATE / "opensandbox.toml"
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", config.control_port))
+    path.write_text(f'''[server]
+host = "127.0.0.1"
+port = {config.control_port}
+api_key = "{token}"
+[runtime]
+type = "docker"
+execd_image = "opensandbox/execd:v1.1.0"
+[docker]
+network_mode = "none"
+publish_host = "127.0.0.1"
+host_ip = "127.0.0.1"
+no_new_privileges = true
+drop_capabilities = ["ALL"]
+pids_limit = 128
+[secure_runtime]
+type = "gvisor"
+docker_runtime = "runsc"
+[storage]
+allowed_host_paths = [{json.dumps(str(config.root))}]
+''', encoding="utf-8")
+    path.chmod(0o600)
+    binary = Path(sys.executable).with_name("opensandbox-server")
+    proc = await asyncio.create_subprocess_exec(binary, "--config", path, env={**os.environ, "HOME": str(STATE)})
+    conn = ConnectionConfig(domain=f"127.0.0.1:{config.control_port}", api_key=token,
+                            request_timeout=timedelta(seconds=45)).with_transport_if_missing()
+    try:
+        async with httpx.AsyncClient(trust_env=False) as http:
+            for _ in range(150):
+                if proc.returncode is not None:
+                    raise RuntimeError("OpenSandbox control plane failed to start")
+                try:
+                    r = await http.get(f"http://127.0.0.1:{config.control_port}/health", timeout=1)
+                    if r.is_success:
+                        break
+                except httpx.TransportError:
+                    pass
+                await asyncio.sleep(.2)
+            else:
+                raise RuntimeError("OpenSandbox startup timed out")
+        runtime = Runtime(config, AdapterFactory(conn).create_sandbox_service())
+        runtime.check()
+        yield runtime
+    finally:
+        await conn.close_transport_if_owned()
+        if proc.returncode is None:
+            proc.terminate()
+            await proc.wait()

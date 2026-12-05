@@ -12,6 +12,9 @@ class Settings:
     workspace_root: Path
     token: str = field(repr=False)
 
+    quota_url: str = ""
+    quota_token: str = field(default="", repr=False)
+
     @classmethod
     def load(cls):
         if not CONFIG.is_file():
@@ -28,4 +31,5 @@ class Settings:
         host, port = data["server"]["host"], data["server"]["port"]
         if not host or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError("无效的监听地址或端口")
-        return cls(host, port, root.resolve(), storage["token"])
+        quota = data.get("sandbox", {})
+        return cls(host, port, root.resolve(), storage["token"], quota.get("url", ""), quota.get("token", ""))

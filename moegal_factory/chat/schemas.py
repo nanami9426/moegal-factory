@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from ..harness.shell import Execution
 from ..models.catalog import ModelOption
 
 
@@ -24,6 +25,7 @@ class Turn(BaseModel):
     user: str
     assistant: str
     thinking: str = ""
+    executions: list[Execution] = Field(default_factory=list)
     model: ModelOption
     status: Literal["streaming", "completed", "failed"] = "completed"
     attempt: int = 1

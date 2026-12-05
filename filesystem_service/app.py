@@ -1,4 +1,7 @@
 import secrets
+import os
+import stat
+import urllib.request
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,10 +27,14 @@ class WriteText(BaseModel):
 def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        app.state.quota_url = ""
         if root is None or token is None:
             settings = Settings.load()
             app.state.root = settings.workspace_root
             app.state.token = settings.token
+            app.state.quota_url, app.state.quota_token = settings.quota_url, settings.quota_token
+            if settings.quota_url and not settings.workspace_root.is_mount():
+                raise ValueError("Configured quota volume is not mounted")
         else:
             app.state.root = root.resolve()
             app.state.token = token
@@ -56,14 +63,14 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     def workspace(owner: UUID, project: UUID):
         with registry_lock:
             lock = locks.setdefault(project, Lock())
-        return WorkspaceFiles(api.state.root, str(owner), project, lock)
+        return WorkspaceFiles(api.state.root, str(owner), project, lock, bool(api.state.quota_url))
 
     base = "/workspaces/{owner}/{project}"
 
     @api.put(base, status_code=204)
     def ensure(owner: UUID, project: UUID):
         files = workspace(owner, project)
-        with files.lock, file_errors():
+        with files.locked(), file_errors():
             if (files.root / ".removed" / str(owner) / str(project)).exists():
                 raise WorkspaceError(410, "项目已删除。")
             safe_stat(files.root)
@@ -73,12 +80,21 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             target = parent / str(project)
             target.mkdir(exist_ok=True)
             safe_stat(target)
+            if api.state.quota_url:
+                url = f"{api.state.quota_url}/quota/{owner}/{project}"
+                request = urllib.request.Request(url, method="PUT", headers={
+                    "Authorization": "Bearer " + api.state.quota_token})
+                try:
+                    with urllib.request.urlopen(request, timeout=5):
+                        pass
+                except OSError:
+                    raise WorkspaceError(503, "项目配额设置失败。") from None
         return Response(status_code=204)
 
     @api.delete(base, status_code=204)
     def remove(owner: UUID, project: UUID):
         files = workspace(owner, project)
-        with files.lock, file_errors():
+        with files.locked(), file_errors():
             parent = files.root / str(owner)
             target = parent / str(project)
             marker = files.root / ".removed" / str(owner) / str(project)
@@ -89,6 +105,15 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
                 safe_stat(target)
             except FileNotFoundError:
                 return Response(status_code=204)
+            if files.shared_storage:
+                # A command may have removed directory permissions. Restore owner
+                # traversal under the exclusive lease before the fd-safe rmtree.
+                target.chmod(0o700)
+                for folder, directories, _ in os.walk(target, followlinks=False):
+                    for name in directories:
+                        child = Path(folder) / name
+                        if stat.S_ISDIR(child.lstat().st_mode):
+                            child.chmod(0o700)
             shutil.rmtree(target)
         return Response(status_code=204)
 

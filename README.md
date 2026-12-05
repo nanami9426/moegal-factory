@@ -39,8 +39,9 @@ journalctl -u moegal-harness -n 50
 | `harness.toml` 的 `[server]` | 网页与 API 的监听主机、端口，外部站点来源和 HTTPS Cookie 设置。 |
 | `[database]` | `dsn` 连接正式库，`test_dsn` 仅在运行测试时填写，使用独立数据库。连接串中的密码按 URL 规则编码。 |
 | `[filesystem]` | `url` 是 Harness 能访问的网关地址，`token` 取自服务器的 `filesystem.toml`。 |
-| `[model]` 与 `[sandbox]` | `api_key` 用于 DeepSeek 聊天和模型列表；`sandbox.enabled` 当前设为 `false`。 |
-| `[ssh]` 和 `.local/ssh/` | 可选隧道的 ECS 主机、登录用户、SSH 端口、两个远端服务端口，以及私钥和主机公钥。 |
+| `[model]` 与 `[sandbox]` | `api_key` 用于 DeepSeek 聊天和模型列表。`sandbox.enabled` 启用执行工具；`url` 与 `token` 指向内部沙箱协调器。 |
+| `[ssh]` 和 `.local/ssh/` | 可选隧道的 ECS 主机、登录用户、SSH 端口、各服务的远端端口，以及私钥和主机公钥。 |
+| `sandbox_service/sandbox.toml` | OpenSandbox 内部端口、认证令牌、镜像、运行账号和项目卷路径。 |
 | `filesystem_service/filesystem.toml` | 文件服务部署机的监听地址、服务令牌、外部工作区绝对路径。 |
 
 模板见 [Harness 配置](harness.example.toml)。配置的查找位置由代码所在目录决定。全新安装需要提供实际凭证；更新项目代码会保留本机的真实配置。
@@ -53,17 +54,18 @@ Harness 在 ECS 宿主机运行或可通过私网直接访问时，设置 `ssh.e
 |---|---|
 | `database.dsn` 的主机和端口 | `127.0.0.1:15432` |
 | `filesystem.url` | `http://127.0.0.1:15001` |
+| `sandbox.url` 与 `ssh.sandbox_port`（启用执行工具时） | `http://127.0.0.1:15002`、`5002` |
 | `ssh.enabled`、`ssh.host`、`ssh.user` | `true`、ECS 的 SSH 主机名或 IP、`moegal-forward` |
 | `ssh.port`、`ssh.database_port`、`ssh.filesystem_port` | `22`、`5432`、`5001` |
 
-首次接入时，在项目内创建 `.local/ssh/`，执行 `ssh-keygen -t ed25519 -f .local/ssh/id_ed25519`。无人值守服务使用专用密钥，私钥只给运行账号读取。由 ECS 管理员将公钥加入专用转发账号的 `authorized_keys`，限制为这两个目的端口，例如公钥行前缀 `restrict,port-forwarding,permitopen="127.0.0.1:5432",permitopen="127.0.0.1:5001"`。管理员还应将该账号限制为仅可本地转发并禁用交互会话。
+首次接入时，在项目内创建 `.local/ssh/`，执行 `ssh-keygen -t ed25519 -f .local/ssh/id_ed25519`。无人值守服务使用专用密钥，私钥只给运行账号读取。由 ECS 管理员将公钥加入专用转发账号的 `authorized_keys`，限制为所启用服务的目的端口，例如公钥行前缀 `restrict,port-forwarding,permitopen="127.0.0.1:5432",permitopen="127.0.0.1:5001",permitopen="127.0.0.1:5002"`。管理员还应将该账号限制为仅可本地转发并禁用交互会话。
 
 从已信任的管理连接取得服务器的 SSH 主机公钥（如 `/etc/ssh/ssh_host_ed25519_key.pub`），在项目内的 `.local/ssh/known_hosts` 写入一行 `主机名 ssh-ed25519 公钥内容`。非默认 SSH 端口使用 `[主机名]:端口`。启动 Harness 会建立隧道；运行中断线会重连。端口已占用、主机指纹或认证失败会显示原因。
 
 ### Filesystem 和 Sandbox
 
 - [Filesystem 新机部署、配置字段和接口验证](filesystem_service/README.md)
-- [Sandbox 部署入口与实现状态](sandbox_service/README.md)
+- [OpenSandbox 部署、挂载、配额与验证](sandbox_service/README.md)
 
 ## 开发导航
 
@@ -105,7 +107,7 @@ npm --prefix frontend run test:e2e
 
 账号、登录会话以及聊天和项目元数据保存在 Harness 配置指定的 PostgreSQL 数据库。HTTPS 部署时设置 `server.secure_cookie = true`。如果反向代理改写 Host，请将 `server.public_origin` 设为浏览器中的完整站点来源（协议与主机，可带端口，末尾无斜杠）。
 
-## 项目工作区（无沙箱模式）
+## 项目工作区
 
 登录后，在侧栏「项目」旁点「创建项目」，在弹窗中填写项目名称。点项目名展开聊天列表，点项目行最右侧的方框铅笔开始该项目的新聊天。点铅笔左侧的「⋯」再选「移除项目」，确认后会永久删除该项目、项目内的所有聊天和工作区文件。侧栏顶部的「新对话」打开普通聊天，「最近」只显示普通聊天。
 

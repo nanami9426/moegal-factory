@@ -1,5 +1,79 @@
-# Sandbox 沙箱服务
+# OpenSandbox 执行服务
 
-本目录预留给后续的执行服务。当前 Harness 支持直接使用 Filesystem，`harness.toml` 中保持 `[sandbox]` 的 `enabled = false`。
+用户登录 Harness 后在聊天框提交任务。模型需要执行命令时调用 `run_command(command)`。Harness 根据已鉴权的会话确定用户和项目，只把命令交给 Sandbox。普通问答可以全程不创建实例。
 
-在仓库根目录使用统一入口 `python deploy.py sandbox status`。当前 `init`、`start`、`install` 和 `status` 都会提示“Sandbox 尚未实现”并返回非零退出码。
+| 聊天位置 | 沙箱内的 /workspace | 回复结束后 |
+|---|---|---|
+| 普通会话 | 空目录，同一轮命令共享 | 回收整个容器 |
+| 项目会话 | 读写挂载 Filesystem 上该用户的项目目录 | 回收容器，项目文件保留，包括删除和失败命令已写入的内容 |
+
+项目沙箱持有独占租约。在执行期间，网页文件面板可能提示工作区正在使用，结束后可以刷新。每条命令独立启动 Bash，初始目录为 `/workspace`。内置 Python 3.11。容器默认离线，每轮最多 5 分钟，每条命令最多 60 秒，每个输出流保留前 8 KiB。当前单机只接纳一个活跃沙箱。每轮上限 16 条，每个账号每小时最多 60 条。聊天中的「命令执行」可展开查看命令、输出和退出码。
+
+## 新机部署
+
+本版执行节点使用 Linux、systemd、Docker Engine、gVisor systrap 和开启项目配额的 XFS。Windows 可以运行 Harness 并通过 SSH 使用 ECS。也可在支持 systemd、loop、XFS 项目配额及 gVisor 的 WSL2 发行版内安装执行节点，项目数据放在 Linux 文件系统。具体发行版用下文的实机检查验收。持久化模式要求本机能看到 Filesystem 的同一个项目卷。当前的独占租约与 XFS 配额实现面向同机部署。
+
+1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs 及 util-linux。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。安装 [gVisor 的官方发布包](https://gvisor.dev/docs/user_guide/install/)，校验发布包附带的 SHA-512。镜像使用 `python:3.11-slim-bookworm` 和 `opensandbox/execd:v1.1.0`。
+2. 在新执行节点上准备存储。以下命令为新建的 Docker 数据和项目卷分别预留 6 GiB、4 GiB，并登记到 fstab。Docker 须使用传统 `overlay2`，写层配额依赖 XFS。确认主机有足够空间。已有 Docker 数据或工作区请先按下节迁移。
+
+   ```sh
+   sudo python3 -m sandbox_service.host volume docker /var/lib/docker
+   sudo python3 -m sandbox_service.host volume projects /srv/moegal/workspaces
+   sudo chown moegal-files:moegal-files /srv/moegal/workspaces
+   sudo chmod 700 /srv/moegal/workspaces
+   ```
+
+3. 在 Docker 主机的 `/etc/docker/daemon.json` 中合并下面的设置，再启动 Docker。若 Docker 已承载其他容器，请先安排其维护窗口。配置 systemd 的 Docker 单元依赖 `/var/lib/docker` 挂载（`RequiresMountsFor=/var/lib/docker` 和 `ConditionPathIsMountPoint=/var/lib/docker`）。
+
+   ```json
+   {
+     "storage-driver": "overlay2",
+     "runtimes": {"runsc": {"path": "/usr/local/bin/runsc", "runtimeArgs": ["--platform=systrap"]}},
+     "log-driver": "json-file",
+     "log-opts": {"max-size": "1m", "max-file": "2"}
+   }
+   ```
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now docker
+   sudo docker pull python:3.11-slim-bookworm
+   sudo docker pull opensandbox/execd:v1.1.0
+   ```
+
+   离线主机可以用其他机器从同一来源拉取对应 Linux 架构的镜像，再通过 `docker save`、SSH、`docker load` 导入。
+
+4. 运行下列命令。编辑生成的 `sandbox_service/sandbox.toml`，保证 `workspace_root` 与 Filesystem 配置一致。首次安装会根据 `moegal-files` 的 UID/GID 构建运行镜像。协调器持有 Docker 管理和 XFS 配额权限，因此由 systemd 以 root 启动，控制接口仅监听回环地址。用户命令在 gVisor 容器内以 `moegal-files` 对应的非 root UID 执行。
+
+   ```sh
+   sudo python3 deploy.py sandbox init
+   sudo python3 -m sandbox_service.host link-filesystem
+   sudo python3 deploy.py sandbox install
+   sudo python3 deploy.py filesystem install
+   sudo python3 deploy.py sandbox status
+   sudo sandbox_service/.venv/bin/python -m sandbox_service.smoke
+   ```
+
+5. 填写 Harness 的 `[sandbox]`，设 `enabled = true`，把 `token` 设为 Sandbox 私有配置里的令牌。两者同机时 `url = "http://127.0.0.1:5002"`；通过 SSH 时可使用 `url = "http://127.0.0.1:15002"`、`ssh.sandbox_port = 5002`，并在已有专用转发公钥上增加 `permitopen="127.0.0.1:5002"`。重启 Harness。前端仍只访问 Harness 网页端口。
+
+## 文件和配置
+
+| 位置 | 管理内容 |
+|---|---|
+| `sandbox_service/sandbox.toml` | 协调器的回环地址、服务令牌、私有控制面端口、运行镜像、Filesystem 账号、宿主项目卷的位置。模板见 [sandbox.example.toml](sandbox.example.toml)。 |
+| `sandbox_service/.local/` | 自动生成的 OpenSandbox 控制面配置、元数据和轮次/命令登记库。随项目私有配置一同备份。 |
+| `filesystem_service/filesystem.toml` | 文件根目录和服务令牌。`link-filesystem` 填入仅能设置配额的内部凭证及地址。 |
+| 外部 XFS 工作区 | 用户/项目目录、删除标记、租约和项目配额编号数据库。每个项目最多 256 MiB、16384 个 inode。备份整个卷。 |
+| `/var/lib/moegal-sandbox/*.xfs` | 使用项目工具新建的固定大小卷镜像。Docker 镜像/可写层与用户工作区分卷。 |
+
+## 已有工作区迁移与回退
+
+先在独立的 XFS 测试卷验证两种模式与配额。切换时停止 Filesystem 与 Sandbox，确认已无带 `moegal.turn` 标签的容器。在暂挂的新卷上用 `rsync -aHAX --numeric-ids` 复制整个工作区（含隐藏项），再用 `rsync -aHAXnci --numeric-ids` 比较文件内容、属主和权限。将新卷改挂到原路径并按卷镜像路径更新 fstab。保留原目录的数据。对已有活跃项目调用协调器受鉴权的 `PUT /quota/{owner}/{project}` 初始化配额，检查服务状态后重新开放访问。
+
+回退时先停止两个服务并排空容器，将新卷中的当前文件、删除状态与权限同步到回退目录。使用单独的只读备份保留切换前数据，核对校验和以及删除差异后再切换挂载。回退至无沙箱的旧版还需要关闭 Harness 的沙箱开关。直接卸载新卷会隐藏切换后用户的修改。
+
+## 运维与验收
+
+`python3 deploy.py sandbox start` 在前台启动，`install` 更新常驻服务，`status` 检查带鉴权的协调器。更新时拉取 Git、重新运行 `install`，用 `journalctl -u moegal-sandbox` 查看启动与回收错误。运行上面的 `smoke` 会创建两个一次性项目，使用真实容器验证隔离、持久化、硬配额和退出码，最后清理测试目录。
+
+OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出，容器使用 `network_mode=none`。每次执行前会核验 gVisor、非特权身份、无 capabilities、挂载源和资源限制（0.5 CPU、512 MiB、128 个 PID、128 MiB 写层）。控制面和协调器都只监听 ECS 回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。

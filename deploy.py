@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 FS = ROOT / "filesystem_service"
 WEB = ROOT / "frontend"
 LOCAL = ROOT / ".local"
-PROJECTS = {"harness": ROOT, "filesystem": FS}
+PROJECTS = {"harness": ROOT, "filesystem": FS, "sandbox": ROOT / "sandbox_service"}
 ACCOUNTS = {"harness": "moegal-harness", "filesystem": "moegal-files"}
 
 
@@ -76,6 +76,9 @@ def read_config(role):
     if role == "filesystem":
         from filesystem_service.config import Settings
         Settings.load()
+    elif role == "sandbox":
+        from sandbox_service.config import Settings
+        Settings.load()
     elif "CHANGE_ME" in config["database"]["dsn"] or config["filesystem"]["token"] in ("", "CHANGE_ME"):
         raise ValueError(f"请在 {path} 填入真实数据库连接串和 Filesystem 令牌")
     return config
@@ -129,8 +132,8 @@ def http_status(host, port, route, token="", https=False):
 def local_health(role, config):
     server = config["server"]
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(server["host"], server["host"])
-    if role == "filesystem":
-        return http_status(host, server["port"], "/health", config["filesystem"]["token"])
+    if role in {"sandbox", "filesystem"}:
+        return http_status(host, server["port"], "/health", config[role]["token"])
     return http_status(host, server["port"], "/openapi.json")
 
 
@@ -164,6 +167,16 @@ def status(role, config):
         except OSError:
             print("Filesystem 未连通")
             good = False
+        if config.get("sandbox", {}).get("enabled"):
+            sb = urlsplit(config["sandbox"]["url"])
+            try:
+                code = http_status(sb.hostname, sb.port, sb.path.rstrip("/") + "/health",
+                                   config["sandbox"]["token"], sb.scheme == "https")
+                print(f"Sandbox {sb.hostname} HTTP {code}")
+                good = good and code == 200
+            except OSError:
+                print("Sandbox 未连通")
+                good = False
     return 0 if good else 1
 
 
@@ -253,12 +266,10 @@ def unit_path(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=[*PROJECTS, "sandbox"])
+    parser.add_argument("role", choices=PROJECTS)
     parser.add_argument("action", choices=["init", "start", "install", "status"])
     args = parser.parse_args()
     role, action = args.role, args.action
-    if role == "sandbox":
-        raise ValueError("Sandbox 尚未实现，见 sandbox_service/README.md")
     if action == "init":
         initialize(role)
         return 0
@@ -268,7 +279,18 @@ def main():
     if action == "install" and (sys.platform != "linux" or os.getuid() != 0):
         raise ValueError("install 需要在 Linux systemd 主机上以 root 运行")
     python = prepare(role, system_service=action == "install")
-    module = "moegal_factory" if role == "harness" else "filesystem_service"
+    module = "moegal_factory" if role == "harness" else role + "_service"
+    if role == "sandbox" and action == "install":
+        from sandbox_service.install import install as install_sandbox
+        install_sandbox(python)
+        for _ in range(90):
+            try:
+                if local_health(role, config) == 200:
+                    return 0
+            except OSError:
+                pass
+            time.sleep(.5)
+        raise ValueError("Sandbox 未就绪，运行 journalctl -u moegal-sandbox -n 50")
     if action == "install":
         install(role, config, python, module)
         return 0

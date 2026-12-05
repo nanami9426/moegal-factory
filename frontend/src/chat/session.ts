@@ -1,6 +1,17 @@
 import { isModelOption, type ModelOption } from "@/models/use-model-catalog"
 
+export interface Execution {
+  id: string
+  command: string
+  status: "running" | "completed" | "interrupted" | "failed"
+  stdout: string
+  stderr: string
+  exit_code: number | null
+  truncated: boolean
+}
+
 export interface Turn {
+  executions?: Execution[]
   id: string
   user: string
   assistant: string

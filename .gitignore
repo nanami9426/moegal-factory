@@ -13,3 +13,6 @@ data/workspaces/
 /filesystem_service/filesystem.toml
 /.local/
 /filesystem_service/.local/
+
+/sandbox_service/sandbox.toml
+/sandbox_service/.local/

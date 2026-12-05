@@ -1,0 +1,10 @@
+[server]
+host = "127.0.0.1"
+port = 5002
+
+[sandbox]
+token = "GENERATE_ON_INIT"
+workspace_root = "/srv/moegal/workspaces"
+filesystem_account = "moegal-files"
+control_port = 5003
+image = "moegal-sandbox:python311"

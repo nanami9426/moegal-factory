@@ -33,10 +33,13 @@ class Tunnel(BaseModel):
     user: str = "moegal-forward"
     port: int = Field(default=22, ge=1, le=65535)
     database_port: int = Field(default=5432, ge=1, le=65535)
+    sandbox_port: int = Field(default=5002, ge=1, le=65535)
     filesystem_port: int = Field(default=5001, ge=1, le=65535)
 
 
 class Sandbox(BaseModel):
+    url: str = "http://127.0.0.1:5002"
+    token: SecretStr = SecretStr("")
     enabled: bool = False
 
 
@@ -56,6 +59,6 @@ class Settings(BaseModel):
             raise FileNotFoundError(f"请先运行 python deploy.py harness init，配置 {path}")
         with path.open("rb") as stream:
             settings = cls.model_validate(tomllib.load(stream))
-        if settings.sandbox.enabled:
-            raise ValueError("Sandbox 尚未实现")
+        if settings.sandbox.enabled and not settings.sandbox.token.get_secret_value():
+            raise ValueError("请在 harness.toml 配置 Sandbox 令牌")
         return settings

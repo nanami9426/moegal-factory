@@ -78,6 +78,16 @@ export function ChatThread({ turns, onRetry, canRetry }: ThreadProps) {
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
+                    {turn.executions?.map(card => (
+                      <details className="execution-card" key={card.id}>
+                        <summary>命令执行 · {card.status === "running" ? "运行中" : card.status === "completed"
+                          ? `退出码 ${card.exit_code}` : card.status === "interrupted" ? "已中断" : "失败"}</summary>
+                        <pre><code>{card.command}</code></pre>
+                        {card.stdout && <><strong>标准输出</strong><pre>{card.stdout}</pre></>}
+                        {card.stderr && <><strong>标准错误</strong><pre>{card.stderr}</pre></>}
+                        {card.truncated && <small>输出已截断</small>}
+                      </details>
+                    ))}
                     {turn.assistant && (
                       <>
                         <Suspense fallback={<div className="markdown plain-reply">{turn.assistant}</div>}>

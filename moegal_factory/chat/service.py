@@ -14,6 +14,7 @@ from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextP
 from pydantic_ai.models.openai import OpenAIChatModel
 
 from ..harness.run import ChatRun
+from ..harness.shell import ShellTurn
 from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..workspaces.store import Workspaces
 from .events import SessionChanges
@@ -28,7 +29,8 @@ ModelResolver = Callable[[], Awaitable[tuple[ModelOption, OpenAIChatModel | None
 
 
 class Sessions:
-    def __init__(self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces):
+    def __init__(self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces, sandbox=None):
+        self.sandbox = sandbox
         self.workspaces = workspaces
         self.store = store
         self._title_agent = title_agent
@@ -135,10 +137,16 @@ class Sessions:
                 existing_title = record.title if record else None
             choice, model = await resolve_model()
 
-            run = ChatRun(agent, owner, key, model, files)
+            executions = []
+            async def changed():
+                pass
+            shell = ShellTurn(self.sandbox, owner, str(files.workspace_id) if files else None,
+                              executions, changed) if self.sandbox else None
+            run = ChatRun(agent, owner, key, model, files, shell)
             result = await run.reply(body.message, conversation)
 
-            result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump()}
+            result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
+                                        "moegal_executions": [card.model_dump() for card in executions]}
             if files and record is None:
                 result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
             await self.store.save(result, scope=owner)
@@ -178,7 +186,18 @@ class Sessions:
                     choice, model = selection
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
                                 attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC))
-                    return await self._queue_turn(ChatRun(agent, owner, key, model, files), record, detail, turn)
+                    async def changed():
+                        self._notify(key)
+                        async with self._edits.setdefault(key, asyncio.Lock()):
+                            current = await self.store.owned_record(key, owner)
+                            metadata = dict(current.metadata or {}) if current else {}
+                            pending = metadata.get("moegal_turns", {})
+                            if tid in pending and pending[tid]["attempt"] == turn.attempt:
+                                pending[tid] = turn.model_dump(mode="json")
+                                await self.store.update(key, metadata=metadata)
+                    shell = ShellTurn(self.sandbox, owner, str(files.workspace_id) if files else None,
+                                      turn.executions, changed) if self.sandbox else None
+                    return await self._queue_turn(ChatRun(agent, owner, key, model, files, shell), record, detail, turn)
             # Model discovery can wait on the upstream. Allow a delete or retry to win during that wait.
             selection = await resolve_model()
 
@@ -229,6 +248,7 @@ class Sessions:
                     raise ValueError("Incomplete model response")
                 result.response.metadata = {
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
+                    "moegal_executions": [card.model_dump() for card in turn.executions],
                     "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
                 }
                 await self.store.save(result)

@@ -65,3 +65,7 @@ PY
 - 重启：`sudo systemctl restart moegal-filesystem`。修改工作区路径或升级代码后，执行 `git pull --ff-only`（仅升级时）及 `sudo python3 ../deploy.py filesystem install`。
 - 前台调试：在独立测试克隆中运行 `python3 ../deploy.py filesystem start`，使用该克隆自己的 TOML、端口和工作区。运行账号需要对测试目录有读写权限。
 - 备份：保存私有 TOML 和整个外部工作区。完整恢复应用时，配套恢复 Harness 使用的 PostgreSQL 数据库，保持用户和项目 UUID 对应。
+
+## 与沙箱共享工作区
+
+启用项目沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。文件操作与沙箱使用同一个独占租约，沙箱释放后，文件面板可读取命令写入的内容。部署步骤和存量工作区切换见 [Sandbox README](../sandbox_service/README.md)。

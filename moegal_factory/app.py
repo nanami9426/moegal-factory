@@ -76,7 +76,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.catalog = ModelCatalog(provider)
         store = ChatStore(pool)
         await store.install_guard()
-        sessions = Sessions(store, title_agent, app.state.workspaces)
+        sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox)) if settings.sandbox.enabled else None
+        sessions = Sessions(store, title_agent, app.state.workspaces, sandbox)
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))
         try:

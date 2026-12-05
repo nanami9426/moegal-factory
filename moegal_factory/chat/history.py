@@ -50,6 +50,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 turns[message.run_id] = Turn(
                     id=message.run_id, user=prompts.pop(message.run_id),
                     assistant=message.text or "", thinking=message.thinking or "",
+                    executions=metadata.get("moegal_executions", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
                     created_at=metadata.get("moegal_sent_at", message.timestamp),
                 )
@@ -60,6 +61,9 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
         turn = live.model_copy() if live else Turn.model_validate(value)
         if live is None and turn.status == "streaming":
             turn.status, turn.error = "failed", "interrupted"
+            for card in turn.executions:
+                if card.status == "running":
+                    card.status = "interrupted"
         turns[tid] = turn
     return SessionDetail(**summary.model_dump(),
                          turns=sorted(turns.values(), key=lambda turn: turn.created_at))

@@ -233,3 +233,8 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+.execution-card { margin-block: .65rem; border: 1px solid var(--border, #ddd); border-radius: .5rem; padding: .5rem .75rem; }
+.execution-card summary { cursor: pointer; font-size: .875rem; }
+.execution-card pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow-y: auto; font-size: .85rem; }
+.execution-card strong, .execution-card small { font-size: .8rem; }

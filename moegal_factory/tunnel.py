@@ -17,7 +17,13 @@ def forwarding(settings: Settings):
         raise ValueError("启用 SSH 时，DSN 和 Filesystem URL 需要显式指定 127.0.0.1 和本地端口")
     if db.port == fs.port:
         raise ValueError("数据库和文件服务需要不同的本地端口")
-    return [(db.port, settings.ssh.database_port), (fs.port, settings.ssh.filesystem_port)]
+    ports = [(db.port, settings.ssh.database_port), (fs.port, settings.ssh.filesystem_port)]
+    if settings.sandbox.enabled:
+        sb = urlsplit(settings.sandbox.url)
+        if sb.hostname != "127.0.0.1" or not sb.port or sb.port in (db.port, fs.port):
+            raise ValueError("SSH Sandbox URL 需要独立的本机回环端口")
+        ports.append((sb.port, settings.ssh.sandbox_port))
+    return ports
 
 
 def listening(port):
