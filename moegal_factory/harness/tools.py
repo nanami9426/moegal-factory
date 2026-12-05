@@ -71,7 +71,8 @@ async def prepare_tools(
             + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
                "只有需要查询进度时才调用 list_tasks。按工具给出的中文回执告知用户。"
                if jobs is not None else "")
-            + ("项目文件由前后台任务共享。前台命令首次执行后，本轮使用命令访问项目文件。"
+            + ("项目内的 run_command 和 submit_command 共享项目文件。首次调用 run_command 后，"
+               "直至当前回复结束，所有项目文件操作均通过 run_command 完成，因为沙箱此时持有工作区的独占租约。"
                if project else "前台沙箱在本轮结束后回收，每个后台任务的临时沙箱在任务结束后回收。")
         ))
 
