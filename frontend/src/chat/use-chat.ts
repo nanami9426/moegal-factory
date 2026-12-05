@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useAccount } from "@/auth/session"
 import { useModelCatalog } from "@/models/use-model-catalog"
 import type { useProjects } from "@/workspaces/use-projects"
-import { byActivity, isDetail, sessionPath, type SessionDetail, type Turn } from "./session"
+import { byActivity, isDetail, isStopReceipt, sessionPath, type SessionDetail, type StopReceipt, type Turn } from "./session"
 import { includesSubmission, submitTurn, type Submission } from "./submissions"
 import { homeDraftKey, useTabState } from "./tab-state"
 import { useSessionStream } from "./use-session-stream"
@@ -27,7 +27,8 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
   const id = tab.sessionId
   const visible = detail?.session_id === id ? detail : null
   const needsStream = !!visible && detailStatus !== "missing"
-    && (visible.title_pending || visible.tasks_pending || !!visible.queued_messages?.length || visible.turns.some(turn => turn.status === "streaming"))
+    && (visible.title_pending || visible.tasks_pending || visible.last_stop?.outcome === "stopping"
+      || !!visible.queued_messages?.length || visible.turns.some(turn => turn.status === "streaming"))
   const history = useSessions(needsStream ? id : null)
   const { upsert, remove, wasRemoved, refresh: refreshHistory } = history
   const models = useModelCatalog()
@@ -261,7 +262,23 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     if (index < 0) turns.push(optimistic)
     else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = { ...turns[index], ...optimistic, created_at: turns[index].created_at }
   }
-  const busy = (!!unconfirmed && !error) || !!visible?.queued_messages?.length || turns.some(t => t.status === "streaming")
+  const stopping = visible?.last_stop?.outcome === "stopping"
+  const busy = stopping || (!!unconfirmed && !error) || !!visible?.queued_messages?.length || turns.some(t => t.status === "streaming")
+
+  async function stopChat(operation: string): Promise<StopReceipt> {
+    if (!id) throw new Error("会话不存在。")
+    const response = await accountFetch(sessionPath(id) + "/stops/" + encodeURIComponent(operation), { method: "PUT" })
+    if (!response.ok) throw new Error("暂时无法确认中止结果，请重试。")
+    const receipt = await response.json()
+    if (!isStopReceipt(receipt)) throw new Error("无法读取中止结果。")
+    if (current.current.sessionId === id) {
+      // SSE 可能比 HTTP 回执先到，已经确认的最终状态不能退回“正在中止”。
+      setDetail(previous => previous?.session_id === id && !(previous.last_stop?.id === receipt.id
+        && previous.last_stop.outcome !== "stopping") ? { ...previous, last_stop: receipt } : previous)
+      void loadDetail(id)
+    }
+    return receipt
+  }
 
   async function cancelQueued(messageId: string, restore: boolean) {
     if (!id) return false
@@ -358,7 +375,8 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "items" |
     sessionId: id, workspaceId: tab.workspaceId ?? null, turns, draft, busy, error, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
     submitting: !!unconfirmed && !error,
     needsDeliveryRetry: !!error && !!unconfirmed?.uncertain && draft.trim() !== unconfirmed.user,
-    queuedMessages: visible?.queued_messages ?? [], cancelQueued,
+    queuedMessages: visible?.queued_messages ?? [], cancelQueued, stopChat, lastStop: visible?.last_stop,
+    hasLiveReply: visible?.turns.some(turn => turn.status === "streaming"),
     setDraft, newChat, selectWorkspace, openSession, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],

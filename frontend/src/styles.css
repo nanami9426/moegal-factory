@@ -135,6 +135,15 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
   transition: border-color .18s, box-shadow .18s;
 }
 .composer:focus-within { border-color: #ab94b9; box-shadow: 0 0 0 3px #bca4ca1c, 0 6px 26px #452d5009; }
+.stopped-reply { margin: .5rem 0 0; color: #716776; font-size: .85rem; }
+.stop-toast {
+  position: fixed; z-index: 100; top: max(1rem, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: .75rem; width: max-content; max-width: calc(100% - 2rem);
+  padding: .5rem .6rem .5rem .9rem; border: 1px solid #ded7e0; border-radius: .75rem; background: #fffefd;
+  color: #403946; font-size: .88rem; box-shadow: 0 .2rem 1rem #32233c21;
+}
+.stop-toast button { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: .4rem; }
+.stop-toast button:hover { background: #f1edf2; }
 .composer textarea {
   width: 100%; min-height: 3.4rem; max-height: min(12rem, 26dvh); padding: 1.05rem 1.15rem .65rem;
   flex: none; color: var(--ink); background: transparent; border: 0; border-radius: inherit;

@@ -7,7 +7,7 @@ from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 from ..auth.http import authenticated_stream
 from ..auth.routes import CurrentUser
 from ..models.selection import chat_catalog, select_model, unavailable_model
-from .schemas import ChatRequest, ChatResponse, SessionDetail, SessionList, TurnInput
+from .schemas import ChatRequest, ChatResponse, SessionDetail, SessionList, StopReceipt, TurnInput
 from .service import Sessions
 
 router = APIRouter()
@@ -53,6 +53,11 @@ async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request:
     if detail is None:
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail
+
+
+@router.put("/sessions/{session_id}/stops/{operation_id}", summary="中止当前聊天的回复和任务")
+async def stop_chat(session_id: UUID, operation_id: UUID, request: Request, user: CurrentUser) -> StopReceipt:
+    return await request.app.state.sessions.stop(user.id, str(session_id), str(operation_id))
 
 
 @router.delete("/sessions/{session_id}/queued-messages/{turn_id}", status_code=204, summary="取消待发送消息")

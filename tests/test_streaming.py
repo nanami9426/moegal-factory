@@ -14,6 +14,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
 
 from moegal_factory.models.selection import select_model
+from moegal_factory.chat.stops import UserStopEvent
 from tests.services import test_services
 from moegal_factory.app import app
 
@@ -150,6 +151,74 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [[self.question]])
         conflict = await self.client.put(self.submit, json={**self.body, "message": "不同内容"})
         self.assertEqual(conflict.status_code, 409)
+
+    async def test_stop_preserves_partial_reply_and_delivers_notice_only_on_next_user_turn(self):
+        self.first_chunk.set()
+        self.release_title.set()
+        await self.client.put(self.submit, json=self.body)
+        async with self.events() as event:
+            while True:
+                update = await event()
+                if "第一段" in str(update):
+                    break
+        queued_id = str(uuid4())
+        queued_url = f"{self.session}/turns/{queued_id}"
+        await self.client.put(queued_url, json={"message": "排队的提问"})
+        stop_url = f"{self.session}/stops/{uuid4()}"
+        receipt = await self.client.put(stop_url)
+        self.assertEqual(receipt.json()["outcome"], "stopping")
+        await self.client.get(self.session + "/events")
+        detail = (await self.client.get(self.session)).json()
+        self.assertEqual(detail["queued_messages"], [])
+        self.assertEqual(detail["last_stop"]["outcome"], "stopped")
+        self.assertEqual([(t["assistant"], t["error"]) for t in detail["turns"]], [("第一段", "user_stopped")])
+        self.assertEqual((await self.client.put(queued_url, json={"message": "排队的提问"})).status_code, 409)
+        await self.harness.aclose()
+        await self.harness.enter_async_context(app.router.lifespan_context(app))
+        for question in ["接下来", "再来"]:
+            await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": question})
+            self.assertEqual((await self.client.put(stop_url)).json()["outcome"], "stopped")
+            self.last_chunk.set()
+            await self.client.get(self.session + "/events")
+        key = self.session.split("/")[-1]
+        store = app.state.sessions.store
+        history = await store.read_history((await store.read_record(key)).head_id)
+        notices = [(entry.message.run_id, part.content) for entry in history for part in entry.message.parts
+                   if isinstance(part, UserStopEvent)]
+        turns = (await self.client.get(self.session)).json()["turns"]
+        self.assertEqual(notices, [(turns[1]["id"], "用户已中止上一轮工作。请根据用户本次的新消息继续。")])
+        self.assertEqual([t["status"] for t in turns], ["failed", "completed", "completed"])
+        already_done = await self.client.put(f"{self.session}/stops/{uuid4()}")
+        self.assertEqual(already_done.json()["outcome"], "finished")
+
+    async def test_stop_clears_a_waiting_submission_without_creating_a_stop_notice(self):
+        self.first_chunk.set()
+        self.last_chunk.set()
+        self.release_title.set()
+        await self.client.put(self.submit, json=self.body)
+        await self.client.get(self.session + "/events")
+        looking, release = asyncio.Event(), asyncio.Event()
+        async def slow_selection(*args):
+            looking.set()
+            await release.wait()
+            return await select_model(*args)
+        url = f"{self.session}/turns/{uuid4()}"
+        with patch("moegal_factory.chat.routes.select_model", slow_selection):
+            delayed = asyncio.create_task(self.client.put(url, json={"message": "等待提交"}))
+            try:
+                await asyncio.wait_for(looking.wait(), 5)
+                cancelled = await self.client.put(f"{self.session}/stops/{uuid4()}")
+                self.assertEqual(cancelled.json()["outcome"], "queue_cleared")
+            finally:
+                release.set()
+            self.assertEqual((await delayed).json()["detail"]["code"], "message_cancelled")
+        self.assertEqual((await self.client.put(url, json={"message": "等待提交"})).status_code, 409)
+        await self.client.put(f"{self.session}/turns/{uuid4()}", json={"message": "新的问题"})
+        await self.client.get(self.session + "/events")
+        key = self.session.split("/")[-1]
+        store = app.state.sessions.store
+        history = await store.read_history((await store.read_record(key)).head_id)
+        self.assertFalse(any(isinstance(p, UserStopEvent) for entry in history for p in entry.message.parts))
 
     async def test_partial_failure_and_explicit_idempotent_retry(self):
         self.first_chunk.set()
@@ -290,6 +359,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await other.get("/sessions")).json()["sessions"], [])
             requests = [
                 other.get(self.session), other.get(self.session + "/events"), other.delete(self.session),
+                other.put(f"{self.session}/stops/{uuid4()}"),
                 other.put(self.submit, json=self.body), other.put(self.submit, json={**self.body, "attempt": 2}),
                 other.post("/chat", json={"message": "continue", "session_id": self.session.rsplit("/", 1)[1]}),
             ]

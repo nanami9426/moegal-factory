@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
-import { ArrowUp, ListEnd, LoaderCircle, Trash2, Undo2 } from "lucide-react"
+import { ArrowUp, ListEnd, LoaderCircle, Square, Trash2, Undo2 } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import type { QueuedMessage } from "./session"
@@ -47,6 +47,9 @@ interface ComposerProps {
   draft: string
   busy: boolean
   submitting: boolean
+  canStop: boolean
+  stopping: boolean
+  onStop: () => void
   expired: boolean
   hasModel: boolean
   children: ReactNode
@@ -55,9 +58,10 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, busy, submitting, expired, hasModel, children, inputRef, onDraft, onSend }: ComposerProps) {
+export function ChatComposer({ draft, busy, submitting, canStop, stopping, expired, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
   const composing = useRef(false)
   const compositionEndedAt = useRef(-Infinity)
+  const showStop = !draft.trim() && (canStop || stopping)
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.shiftKey) return
@@ -91,12 +95,16 @@ export function ChatComposer({ draft, busy, submitting, expired, hasModel, child
         />
         <InputGroupAddon align="block-end" className="composer-tools">
           {children}
-          <InputGroupButton
+          {showStop ? <InputGroupButton type="button" size="icon-sm" className="send-button"
+            aria-label={stopping ? "正在中止" : "中止当前聊天"} title={stopping ? "正在中止" : "中止当前聊天"}
+            disabled={stopping} onClick={onStop}>
+            {stopping ? <LoaderCircle className="spinner" /> : <Square size={15} fill="currentColor" />}
+          </InputGroupButton> : <InputGroupButton
             type="submit" size="icon-sm" className="send-button" aria-label="发送消息"
             title={busy ? "加入待发送队列" : "发送消息"} disabled={submitting || expired || !draft.trim() || !hasModel}
           >
-            {submitting ? <LoaderCircle className="spinner" /> : busy ? <ListEnd /> : <ArrowUp />}
-          </InputGroupButton>
+            {submitting ? <LoaderCircle className="spinner" /> : busy || canStop ? <ListEnd /> : <ArrowUp />}
+          </InputGroupButton>}
         </InputGroupAddon>
       </InputGroup>
     </form>

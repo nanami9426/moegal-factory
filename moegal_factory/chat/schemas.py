@@ -65,7 +65,7 @@ class Turn(BaseModel):
     attempt: int = 1
     created_at: datetime
     thinking_started_at: datetime | None = None
-    error: Literal["generation_failed", "model_unavailable", "interrupted"] | None = None
+    error: Literal["generation_failed", "model_unavailable", "interrupted", "user_stopped"] | None = None
 
 
 class QueuedMessage(BaseModel):
@@ -74,7 +74,13 @@ class QueuedMessage(BaseModel):
     model: ModelOption
 
 
+class StopReceipt(BaseModel):
+    id: str
+    outcome: Literal["stopping", "stopped", "finished", "queue_cleared"]
+
+
 class SessionDetail(SessionSummary):
+    last_stop: StopReceipt | None = None
     queued_messages: list[QueuedMessage] = Field(default_factory=list)
     unattached_tasks: list[BackgroundTask] = Field(default_factory=list)
     tasks_pending: bool = False

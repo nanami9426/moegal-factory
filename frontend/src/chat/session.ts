@@ -62,7 +62,18 @@ export interface SessionSummary {
   title_pending: boolean
 }
 
+export interface StopReceipt {
+  id: string
+  outcome: "stopping" | "stopped" | "finished" | "queue_cleared"
+}
+
+export function isStopReceipt(value: unknown): value is StopReceipt {
+  return !!value && typeof value === "object" && "id" in value && typeof value.id === "string"
+    && "outcome" in value && ["stopping", "stopped", "finished", "queue_cleared"].includes(String(value.outcome))
+}
+
 export interface SessionDetail extends SessionSummary {
+  last_stop?: StopReceipt | null
   queued_messages?: QueuedMessage[]
   unattached_tasks?: BackgroundTask[]
   tasks_pending?: boolean
@@ -100,6 +111,7 @@ export function isTurn(value: unknown): value is Turn {
 
 export function isDetail(value: unknown, id: string): value is SessionDetail {
   return isSummary(value) && value.session_id === id
+    && (!("last_stop" in value) || value.last_stop == null || isStopReceipt(value.last_stop))
     && (!("queued_messages" in value) || (Array.isArray(value.queued_messages) && value.queued_messages.every(
       item => item && typeof item.id === "string" && typeof item.user === "string" && isModelOption(item.model))))
     && "turns" in value && Array.isArray(value.turns) && value.turns.every(isTurn)

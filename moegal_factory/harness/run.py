@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent, Conversation
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.toolsets import FunctionToolset
@@ -25,10 +26,11 @@ class ChatRun:
     files: WorkspaceFiles | None
     tools: AbstractAsyncContextManager[list[FunctionToolset]]
     jobs: "RunJobs | None" = None
+    stop_context: AbstractCapability | None = None
 
     @property
     def capabilities(self):
-        return [self.jobs] if self.jobs else []
+        return [capability for capability in (self.jobs, self.stop_context) if capability is not None]
 
     async def reply(self, prompt: str, conversation: Conversation):
         async with self.tools as toolsets:

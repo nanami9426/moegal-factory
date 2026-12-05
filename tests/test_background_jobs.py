@@ -139,6 +139,98 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundChat(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_stop_confirms_remote_outcomes_and_retries_cleanup(self):
+        await self.enterAsyncContext(test_services())
+        foreground_started = asyncio.Event()
+        online = True
+        closed_shells = []
+        states = {}
+        calls = 0
+
+        async def node(request):
+            path = request.url.path
+            if path.startswith("/jobs/"):
+                job = path.split("/")[-1]
+                if request.method == "PUT":
+                    states[job] = "running" if not states else "queued"
+                elif request.method == "DELETE":
+                    if not online:
+                        raise httpx.ConnectError("offline")
+                    if states[job] != "completed":
+                        states[job] = "cancelled"
+                state = states[job]
+                return httpx.Response(200, json={"id": job, "state": state, "queued": state == "queued",
+                    "started": 1 if state == "running" else None, "result": {"stdout": "done"} if state == "completed" else None})
+            if request.method == "PUT":
+                foreground_started.set()
+                await asyncio.Event().wait()
+            if not online:
+                raise httpx.ConnectError("offline")
+            closed_shells.append(path)
+            return httpx.Response(204)
+
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                yield {i: DeltaToolCall(name="submit_command", tool_call_id=f"job-{i}",
+                       json_args=json.dumps({"command": f"sleep {30+i}", "description": f"后台等待 {i}"})) for i in range(2)}
+            elif calls == 2:
+                yield "前台也开始执行。"
+                yield {0: DeltaToolCall(name="run_command", tool_call_id="fg", json_args='{"command":"sleep 20"}')}
+            else:
+                yield "完成"
+
+        async def pause_monitor(_):
+            await asyncio.Event().wait()
+        self.enterContext(patch("moegal_factory.app.monitor_jobs", pause_monitor))
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(stream_function=stream))))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
+            lambda *_: ModelResponse(parts=[TextPart("等待任务")])))))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        manager = app.state.sessions
+        manager.sandbox = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://node", transport=httpx.MockTransport(node)))
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app)))
+        (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+        path = "/sessions/" + str(uuid4())
+        (await client.put(path + "/turns/" + str(uuid4()), json={"message": "开始", "create_session": True})).raise_for_status()
+        await asyncio.wait_for(foreground_started.wait(), 30)
+        self.assertEqual(set(states.values()), {"running", "queued"})
+        online = False
+        stop_url = path + "/stops/" + str(uuid4())
+        self.assertEqual((await client.put(stop_url)).json()["outcome"], "stopping")
+        await asyncio.gather(*manager._workers, return_exceptions=True)
+        await manager.jobs.poll()
+        await manager.reconcile_stops()
+        self.assertEqual((await client.put(stop_url)).json()["outcome"], "stopping")
+        online = True
+        await manager.jobs.poll()
+        await manager.reconcile_stops()
+        self.assertTrue(closed_shells)
+        self.assertEqual((await client.put(stop_url)).json()["outcome"], "stopped")
+        await manager.poll_jobs(app.state.agent, app.state.catalog)
+        turn, = (await client.get(path)).json()["turns"]
+        self.assertEqual((turn["error"], turn["executions"][0]["status"]), ("user_stopped", "interrupted"))
+        self.assertEqual([job["state"] for job in turn["tasks"]], ["cancelled", "cancelled"])
+        self.assertEqual(calls, 2)
+
+        # 页面仍显示运行中，但沙箱在确认之前自然完成，不能把它记为“用户中止”。
+        key, tid, job = (str(uuid4()) for _ in range(3))
+        other = "/sessions/" + key
+        await client.put(other + "/turns/" + tid, json={"message": "另一个聊天", "create_session": True})
+        await asyncio.gather(*manager._workers)
+        owner = (await client.get("/auth/me")).json()["id"]
+        await manager.jobs.register(job, owner, key, tid, None, "deepseek-flash", "任务", "sleep 1", "已完成的等待")
+        await manager.jobs.sync(job)
+        states[job] = "completed"
+        other_stop = other + "/stops/" + str(uuid4())
+        await client.put(other_stop)
+        await manager.jobs.poll()
+        await manager.reconcile_stops()
+        self.assertEqual((await client.put(other_stop)).json()["outcome"], "finished")
+        self.assertFalse((await client.get(other)).json()["turns"][0]["tasks"][0]["ended_by_user"])
+
     async def test_mixed_call_order_during_stream_and_after_save(self):
         await self.enterAsyncContext(test_services())
         command_started, release = asyncio.Event(), asyncio.Event()

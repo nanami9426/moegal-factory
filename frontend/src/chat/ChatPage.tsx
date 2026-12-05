@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { MessageCircle, Plus, RotateCcw } from "lucide-react"
 
 import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
 import { ChatShell } from "@/chat/chat-shell"
 import { ChatThread } from "@/chat/chat-thread"
+import { isActiveTask } from "./task-activity"
+import { StopChatDialog, StopToast } from "./stop-chat"
+import type { StopReceipt } from "./session"
 import { TaskPanel } from "@/chat/task-panel"
 import { TaskSidebar } from "@/chat/task-sidebar"
 import { TaskActionDialog, type TaskAction } from "@/chat/task-action-dialog"
@@ -22,9 +25,15 @@ export function ChatPage() {
   const origin = useRef<HTMLElement | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [action, setAction] = useState<TaskAction | null>(null)
+  const [stopDialog, setStopDialog] = useState<string | null>(null)
+  const [stopResult, setStopResult] = useState<StopReceipt | null>(null)
+  const dismissToast = useCallback(() => setStopResult(null), [])
+  const receipt = stopResult && chat.lastStop?.id === stopResult.id ? chat.lastStop : stopResult
   useEffect(() => {
     setSelectedId(null)
     setAction(null)
+    setStopDialog(null)
+    setStopResult(null)
   }, [chat.sessionId])
 
   function showTask(id: string) {
@@ -113,6 +122,8 @@ export function ChatPage() {
           <MessageQueue key={chat.sessionId} messages={chat.queuedMessages} onCancel={chat.cancelQueued} inputRef={inputRef} />
           <ChatComposer
             draft={chat.draft} busy={chat.busy} submitting={chat.submitting} expired={missing}
+            canStop={!!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
+            stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
           >
@@ -124,6 +135,9 @@ export function ChatPage() {
           </ChatComposer>
         </div>
       </main>
+      {stopDialog && stopDialog === chat.sessionId && <StopChatDialog input={inputRef} onStop={chat.stopChat}
+        onClose={() => setStopDialog(null)} onResult={result => { setStopDialog(null); setStopResult(result) }} />}
+      {receipt && receipt.outcome !== "stopping" && <StopToast key={receipt.id} outcome={receipt.outcome} onClose={dismissToast} />}
       {selected && chat.sessionId && <TaskSidebar task={selected} sessionId={chat.sessionId} sidebar={sidebar}
         onClose={closeSidebar} onStop={() => setAction({ kind: "stop", id: selected.id })} />}
       {action && actionTask && chat.sessionId && <TaskActionDialog key={action.id} action={action} task={actionTask}

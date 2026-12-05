@@ -138,6 +138,8 @@ Harness 启动时在已配置的 UTF-8 PostgreSQL 数据库中初始化表结构
 
 Agent 正在回复或生成任务更新时，后续提问按提交顺序显示在输入框上方。点击「撤销」会把指定消息放回输入框并覆盖草稿，点击「删除」只取消这条消息。Harness 会在上一轮结束后自动处理队首，关闭页面后也会继续。仅有后台命令在运行时，可以直接提问或查询进度。
 
+当前会话还有工作时，清空输入框会显示方形中止按钮。确认后，Harness 停止确认时的回复、前台命令及后台任务，并清空待发送消息。已输出的文字和执行记录会保留。实际中止工作后，用户下次提问时模型会收到中止提示。若工作已自然完成，页面只显示完成提示。
+
 在侧栏对话旁点击「⋯」并选择「删除对话」，确认后会永久清除该对话的消息，并停止正在生成的回复和标题。删除当前对话后回到新对话页，其他已打开的标签页也会同步更新。
 
 已发送的提问、模型回答和代码块都有复制图标，悬停时显示「复制」。复制回答会保留 Markdown 格式，并排除单独展示的思考内容。点击代码块右上角的图标可单独复制该段代码。流式输出时也可以复制点击时已显示的内容。
@@ -154,5 +156,6 @@ Agent 正在回复或生成任务更新时，后续提问按提交顺序显示�
 | `GET /sessions/{session_id}/events` | SSE 连接先发送含会话详情的 `snapshot`。思考内容通过 `thinking_delta` 推送，正文通过 `delta` 推送，两者都包含 `turn_id` 和 `text`。开始推理时的快照包含本轮的 `thinking_started_at`。完成、失败和标题更新也会推送快照。重新连接可获取最新状态。会话被删除时推送 `deleted` 并关闭连接。 |
 | `GET /sessions` | 返回 `sessions` 数组，包含会话 ID、标题、最近活动时间和标题生成状态。 |
 | `GET /sessions/{session_id}` | 返回会话摘要、按时间排列的 `turns` 和按提交顺序排列的 `queued_messages`。待发送项包含 `id`、`user` 和 `model`，开始处理后进入 `turns`。每轮包含提问、思考文本 `thinking`、回答正文 `assistant`、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。 |
+| `PUT /sessions/{session_id}/stops/{operation_id}` | 确认中止本会话。每次确认生成一个 UUID，重试沿用同一 ID。回执包含 `id` 和 `outcome`，会话快照的 `last_stop` 推送最终结果。`stopping` 表示等待停止，`stopped` 表示实际中止，`finished` 表示工作已结束，`queue_cleared` 表示只取消了待发送消息。 |
 | `DELETE /sessions/{session_id}/queued-messages/{turn_id}` | 取消一条待发送消息。成功或重复取消返回 204，已开始处理返回 409。 |
 | `DELETE /sessions/{session_id}` | 删除会话并取消正在执行和排队的生成任务。成功或重复删除均返回 204。之后读取详情返回 404，重发该会话的 `PUT` 返回 410。 |

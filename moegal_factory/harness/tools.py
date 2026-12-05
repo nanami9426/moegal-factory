@@ -30,6 +30,7 @@ def _file_errors():
 async def prepare_tools(
     *, files: WorkspaceFiles | None, sandbox: httpx.AsyncClient | None, owner: str,
     executions: list[Execution], on_change: Callable[[], Awaitable[None]] = _ignore_changes, jobs=None,
+    active_shells: dict[ShellTurn, str] | None = None, session_id: str = "",
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
     toolsets: list[FunctionToolset] = []
@@ -63,6 +64,8 @@ async def prepare_tools(
     if sandbox is not None:
         project = str(files.workspace_id) if files is not None else None
         shell = ShellTurn(sandbox, owner, project, executions, on_change)
+        if active_shells is not None:
+            active_shells[shell] = session_id
         command_tools = FunctionToolset(sequential=True, instructions=(
             "命令在离线沙箱的 /workspace 执行。短命令使用 run_command，最长 60 秒。"
             + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
@@ -103,4 +106,8 @@ async def prepare_tools(
         yield toolsets
     finally:
         if shell is not None:
-            await shell.close()
+            try:
+                await shell.close()
+            finally:
+                if active_shells is not None:
+                    active_shells.pop(shell, None)

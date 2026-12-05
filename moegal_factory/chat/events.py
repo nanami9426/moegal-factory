@@ -33,7 +33,8 @@ class SessionChanges:
                     continue
                 offsets = {t.id: (len(t.thinking), len(t.assistant)) for t in detail.turns if t.status == "streaming"}
                 yield 'data: {"type":"snapshot","session":' + detail.model_dump_json() + '}\n\n'
-                if not offsets and not detail.title_pending and not detail.tasks_pending and not detail.queued_messages:
+                stopping = detail.last_stop and detail.last_stop.outcome == "stopping"
+                if not offsets and not detail.title_pending and not detail.tasks_pending and not detail.queued_messages and not stopping:
                     return
             else:
                 for tid, (thinking_offset, answer_offset) in offsets.items():

@@ -23,6 +23,15 @@ async def initialize(pool: asyncpg.Pool):
             CREATE INDEX IF NOT EXISTS workspaces_owner ON workspaces(owner_id, created_at);
             CREATE TABLE IF NOT EXISTS moegal_deleted_workspaces (id text PRIMARY KEY, owner_id text NOT NULL);
             CREATE TABLE IF NOT EXISTS moegal_deleted_sessions (session_id text PRIMARY KEY, owner text NOT NULL);
+            CREATE TABLE IF NOT EXISTS moegal_chat_stops (
+                session_id text NOT NULL, id text NOT NULL, owner text NOT NULL,
+                confirmed_at timestamptz NOT NULL,
+                outcome text NOT NULL, interrupted_reply boolean NOT NULL, cleared boolean NOT NULL,
+                jobs text[] NOT NULL, shells text[] NOT NULL, aliases text[] NOT NULL DEFAULT '{}',
+                delivered boolean NOT NULL DEFAULT false,
+                PRIMARY KEY(session_id,id)
+            );
+            CREATE INDEX IF NOT EXISTS moegal_stops_pending ON moegal_chat_stops(session_id) WHERE outcome='stopping';
             CREATE TABLE IF NOT EXISTS moegal_jobs (
                 id text PRIMARY KEY, owner text NOT NULL, session_id text NOT NULL, turn_id text NOT NULL,
                 project text, model text NOT NULL, prompt text NOT NULL, command text NOT NULL, description text NOT NULL,
@@ -33,6 +42,7 @@ async def initialize(pool: asyncpg.Pool):
             );
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS notice jsonb;
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS list_hidden boolean NOT NULL DEFAULT false;
+            ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS suppress_wake boolean NOT NULL DEFAULT false;
             UPDATE moegal_jobs SET notice=jsonb_build_object('at', now())
                 WHERE notice IS NULL AND delivered < 2 AND NOT discarded
                   AND state IN ('completed','failed','timed_out','cancelled','interrupted');

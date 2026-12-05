@@ -80,6 +80,8 @@ class JobQueue:
             await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", key)
             if await db.fetchval("SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", key):
                 raise HTTPException(410, "会话已删除。")
+            if await db.fetchval("SELECT 1 FROM moegal_chat_stops WHERE session_id=$1 AND outcome='stopping'", key):
+                raise HTTPException(409, "会话正在中止。")
             if project and not await db.fetchval("""SELECT 1 FROM workspaces WHERE id=$1 AND owner_id=$2
                                                     AND state='active' FOR SHARE""", project, owner):
                 raise HTTPException(410, "项目已删除。")

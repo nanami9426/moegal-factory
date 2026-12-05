@@ -58,6 +58,20 @@ async def monitor_jobs(app):
         await asyncio.sleep(1)
 
 
+async def monitor_stops(sessions):
+    while True:
+        sessions.stop_changed.clear()
+        try:
+            pending = await sessions.reconcile_stops()
+        except Exception:
+            logging.getLogger(__name__).exception("Chat stop reconciliation will retry")
+            pending = True
+        try:
+            await asyncio.wait_for(sessions.stop_changed.wait(), timeout=1 if pending else 30)
+        except TimeoutError:
+            pass
+
+
 async def dispatch_messages(app):
     sessions = app.state.sessions
     while True:
@@ -104,14 +118,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))
         jobs = asyncio.create_task(monitor_jobs(app))
+        stops = asyncio.create_task(monitor_stops(sessions))
         messages = asyncio.create_task(dispatch_messages(app))
         try:
             yield
         finally:
             recovery.cancel()
             jobs.cancel()
+            stops.cancel()
             messages.cancel()
-            await asyncio.gather(recovery, jobs, messages, return_exceptions=True)
+            await asyncio.gather(recovery, jobs, stops, messages, return_exceptions=True)
             await sessions.close()
 
 
