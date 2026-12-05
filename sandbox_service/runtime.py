@@ -45,7 +45,9 @@ class Runtime:
         info = json.loads(output("docker", "info", "--format", "{{json .}}"))
         quota_volume(Path(info["DockerRootDir"]))
         image_user = output("docker", "image", "inspect", "--format", "{{.Config.User}}", self.config.image)
-        if info["Driver"] != "overlay2" or "runsc" not in info["Runtimes"] or image_user != self.identity or self.uid == 0:
+        args = info["Runtimes"].get("runsc", {}).get("runtimeArgs", [])
+        if (info["Driver"] != "overlay2" or "--platform=systrap" not in args or "--overlay2=none" not in args
+                or image_user != self.identity or self.uid == 0):
             raise RuntimeError("Docker storage, gVisor runtime or sandbox image user is misconfigured")
 
     def project(self, owner, project):

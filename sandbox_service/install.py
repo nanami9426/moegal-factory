@@ -39,7 +39,7 @@ RestartSec=3
 UMask=0077
 ProtectHome=true
 NoNewPrivileges=true
-KillMode=control-group
+KillMode=mixed
 TimeoutStopSec=80
 
 [Install]

@@ -3,6 +3,10 @@ import argparse
 import hashlib
 import json
 import os
+import platform
+import shutil
+import tempfile
+import urllib.request
 import re
 import subprocess
 import tomllib
@@ -30,15 +34,86 @@ def volume(name, target, size):
         raise ValueError("Mount target contains data. Follow the migration procedure in README")
     VOLUMES.mkdir(mode=0o700, exist_ok=True)
     if not image.exists():
-        with image.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
+        with tempfile.NamedTemporaryFile(dir=VOLUMES) as stream:
             os.posix_fallocate(stream.fileno(), 0, size * 1024**3)
-        subprocess.run(["mkfs.xfs", image], check=True)
+            subprocess.run(["mkfs.xfs", stream.name], check=True)
+            os.link(stream.name, image)
+    if subprocess.check_output(["losetup", "-j", image]).strip():
+        raise ValueError("The volume is already attached to another loop device")
     subprocess.run(["mount", "-o", "loop,prjquota", image, target], check=True)
     if mount not in fstab.read_text().splitlines():
         with fstab.open("a") as f:
             f.write("\n" + mount + "\n")
     subprocess.run(["systemctl", "daemon-reload"], check=True)
+
+
+def install_gvisor():
+    if Path("/usr/local/bin/runsc").exists():
+        return
+    arch = platform.machine()
+    if arch not in {"x86_64", "aarch64"}:
+        raise ValueError("Unsupported gVisor architecture")
+    release = "https://storage.googleapis.com/gvisor/releases/release/20261130.0/" + arch
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "gvisor.tar.bz2"
+        with urllib.request.urlopen(release + "/" + archive.name, timeout=90) as src, archive.open("wb") as dest:
+            shutil.copyfileobj(src, dest)
+        with urllib.request.urlopen(release + "/" + archive.name + ".sha512", timeout=20) as src:
+            expected = src.read(1024).decode().split()[0]
+        with archive.open("rb") as src:
+            if hashlib.file_digest(src, "sha512").hexdigest() != expected:
+                raise ValueError("gVisor release checksum mismatch")
+        subprocess.run(["tar", "-xjf", archive, "--no-same-owner", "-C", "/usr/local/bin"], check=True)
+
+
+def configure_runtime():
+    data = Path("/var/lib/docker")
+    if not data.is_mount():
+        raise ValueError("First prepare Docker's dedicated XFS volume")
+    install_gvisor()
+    daemon = Path("/etc/docker/daemon.json")
+    config = json.loads(daemon.read_text()) if daemon.exists() else {}
+    before = json.dumps(config, sort_keys=True)
+    if config.get("storage-driver", "overlay2") != "overlay2" or config.get("data-root", str(data)) != str(data):
+        raise ValueError("Existing Docker storage configuration points to a different driver or volume")
+    runtimes = config.setdefault("runtimes", {})
+    profile = runtimes.setdefault("runsc", {"path": "/usr/local/bin/runsc"})
+    if profile.get("path") != "/usr/local/bin/runsc":
+        raise ValueError("Existing runsc profile uses a different runtime binary")
+    args = profile.setdefault("runtimeArgs", [])
+    for flag in ("--platform=systrap", "--overlay2=none"):
+        if any(x.startswith(flag.split("=")[0] + "=") and x != flag for x in args):
+            raise ValueError("Existing runsc profile has an incompatible isolation option")
+        if flag not in args:
+            args.append(flag)
+    features = config.setdefault("features", {})
+    if features.get("containerd-snapshotter") is True:
+        raise ValueError("A dedicated Docker node using the classic image store is required")
+    features["containerd-snapshotter"] = False
+    config["storage-driver"] = "overlay2"
+    config["log-driver"] = "json-file"
+    config.setdefault("log-opts", {}).update({"max-size": "1m", "max-file": "2"})
+    changed = before != json.dumps(config, sort_keys=True)
+    running = subprocess.run(["systemctl", "is-active", "--quiet", "docker"]).returncode == 0
+    if running and changed and subprocess.check_output(["docker", "ps", "-q"]).strip():
+        raise ValueError("Drain active containers before changing the Docker runtime")
+    if changed:
+        daemon.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=daemon.parent, delete=False) as tmp:
+            json.dump(config, tmp, indent=2)
+            tmp.write("\n")
+        pending = Path(tmp.name)
+        try:
+            subprocess.run(["dockerd", "--validate", "--config-file", pending], check=True)
+            pending.replace(daemon)
+        finally:
+            pending.unlink(missing_ok=True)
+    dropin = Path("/etc/systemd/system/docker.service.d/moegal-storage.conf")
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    dropin.write_text("[Unit]\nRequiresMountsFor=/var/lib/docker\nConditionPathIsMountPoint=/var/lib/docker\n")
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "enable", "docker"], check=True)
+    subprocess.run(["systemctl", "restart" if changed and running else "start", "docker"], check=True)
 
 
 def link_filesystem():
@@ -64,9 +139,12 @@ if __name__ == "__main__":
     create = actions.add_parser("volume")
     create.add_argument("name", choices=("docker", "projects"))
     create.add_argument("target", type=Path)
+    actions.add_parser("runtime")
     actions.add_parser("link-filesystem")
     args = parser.parse_args()
     if args.action == "volume":
         volume(args.name, args.target, 6 if args.name == "docker" else 4)
+    elif args.action == "runtime":
+        configure_runtime()
     else:
         link_filesystem()

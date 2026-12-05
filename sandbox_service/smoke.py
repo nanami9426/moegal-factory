@@ -39,6 +39,9 @@ def main():
         assert check["stdout"].splitlines() == ["/workspace", str(user.pw_uid)], check
         assert execute(ephemeral, "cat temporary").json()["stdout"] == "local\n"
         assert execute(new(other), "true").status_code == 409
+        for target in ("/workspace", "/tmp"):
+            quota = execute(ephemeral, f"fallocate -l 160M {target}/over-limit").json()
+            assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
         close(ephemeral)
         fresh = new(other)
         assert execute(fresh, "test ! -e temporary").json()["exit_code"] == 0

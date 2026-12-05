@@ -13,7 +13,7 @@
 
 本版执行节点使用 Linux、systemd、Docker Engine、gVisor systrap 和开启项目配额的 XFS。Windows 可以运行 Harness 并通过 SSH 使用 ECS。也可在支持 systemd、loop、XFS 项目配额及 gVisor 的 WSL2 发行版内安装执行节点，项目数据放在 Linux 文件系统。具体发行版用下文的实机检查验收。持久化模式要求本机能看到 Filesystem 的同一个项目卷。当前的独占租约与 XFS 配额实现面向同机部署。
 
-1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs 及 util-linux。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。安装 [gVisor 的官方发布包](https://gvisor.dev/docs/user_guide/install/)，校验发布包附带的 SHA-512。镜像使用 `python:3.11-slim-bookworm` 和 `opensandbox/execd:v1.1.0`。
+1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs 及 util-linux。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。项目工具可从 [gVisor 官方发布源](https://gvisor.dev/docs/user_guide/install/) 安装运行时并校验 SHA-512。镜像使用 `python:3.11-slim-bookworm` 和 `opensandbox/execd:v1.1.0`。
 2. 在新执行节点上准备存储。以下命令为新建的 Docker 数据和项目卷分别预留 6 GiB、4 GiB，并登记到 fstab。Docker 须使用传统 `overlay2`，写层配额依赖 XFS。确认主机有足够空间。已有 Docker 数据或工作区请先按下节迁移。
 
    ```sh
@@ -23,20 +23,10 @@
    sudo chmod 700 /srv/moegal/workspaces
    ```
 
-3. 在 Docker 主机的 `/etc/docker/daemon.json` 中合并下面的设置，再启动 Docker。若 Docker 已承载其他容器，请先安排其维护窗口。配置 systemd 的 Docker 单元依赖 `/var/lib/docker` 挂载（`RequiresMountsFor=/var/lib/docker` 和 `ConditionPathIsMountPoint=/var/lib/docker`）。
-
-   ```json
-   {
-     "storage-driver": "overlay2",
-     "runtimes": {"runsc": {"path": "/usr/local/bin/runsc", "runtimeArgs": ["--platform=systrap"]}},
-     "log-driver": "json-file",
-     "log-opts": {"max-size": "1m", "max-file": "2"}
-   }
-   ```
+3. 配置 Docker 并准备镜像。`host runtime` 安装缺少的 gVisor 二进制，合并 `/etc/docker/daemon.json` 中的 systrap、写层和日志限额设置，登记 Docker 的 systemd 数据卷依赖并启动服务。现有 Docker 节点需要在维护窗口排空容器。
 
    ```sh
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now docker
+   sudo python3 -m sandbox_service.host runtime
    sudo docker pull python:3.11-slim-bookworm
    sudo docker pull opensandbox/execd:v1.1.0
    ```
