@@ -484,7 +484,7 @@ test("opens a saved command result after reload", async ({ page, history }) => {
   const session = history.save("验证项目", "已执行")
   const command = "python -m pytest " + "tests/example/".repeat(12) + "test_chat.py\nexit 7"
   const description = "逐个验证工作区中的聊天测试用例并汇总失败原因"
-  const stdout = "Collecting tests…\n".repeat(80)
+  const stdout = "  " + "entry  ".repeat(100) + "\n" + "Collecting tests…\n".repeat(80)
   session.turns[0].executions = [
     { id: "cmd", command, description, preamble: "先检查测试用例。", status: "completed", stdout, stderr: "warning", exit_code: 7, truncated: true },
     { id: "build", command: "npm run build", preamble: "再尝试构建。", status: "failed", stdout: "", stderr: "沙箱不可用。", exit_code: null, truncated: false },
@@ -514,6 +514,12 @@ test("opens a saved command result after reload", async ({ page, history }) => {
     const output = details.locator("pre").nth(1)
     await expect(output).toBeVisible()
     expect(await output.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    expect(await output.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+    if (width === 375) {
+      const input = details.locator("pre").first()
+      await expect(input).toHaveCSS("white-space", "pre-wrap")
+      expect(await input.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    }
     await expect(details.getByText("warning", { exact: true })).toBeVisible()
     await expect(details.getByText("输出已截断")).toBeVisible()
     expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -540,14 +546,16 @@ test("keeps a command open as its running snapshot completes", async ({ page, hi
   await page.getByRole("button", { name: session.title, exact: true }).click()
   const row = page.getByRole("list", { name: "命令执行记录" }).locator("details")
   await row.locator("summary").getByText("运行中").click()
-  await expect(row.getByText("命令", { exact: true })).toBeVisible()
-  await expect(row.getByText("标准输出")).toHaveCount(0)
+  await expect(row.locator("pre code")).toHaveText("python -m pytest -q")
+  await expect(row.locator(".command-result")).toHaveCount(0)
   Object.assign(turn.executions[0], { status: "completed", exit_code: 0, stdout: "8 passed" })
   turn.status = "completed"
   turn.assistant = "测试通过。"
   finish()
   await expect(row.locator("summary")).toContainText("已完成")
-  await expect(row.getByText("8 passed")).toBeVisible()
+  const result = row.locator(".command-result")
+  await expect(result).toHaveCSS("border-top-width", "1px")
+  await expect(result.getByText("8 passed")).toBeVisible()
   await expect(row.getByText("标准错误")).toHaveCount(0)
   await expect(page.locator(".assistant-message").locator(".markdown, summary")).toHaveText([
     "先运行测试。", "运行测试已完成", "测试通过。",

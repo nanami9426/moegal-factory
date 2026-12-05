@@ -214,17 +214,25 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
   border-inline-start: 1px solid #ded8e1; color: #756d79; font-size: .76rem; white-space: nowrap; }
 .command-status svg { width: .85rem; height: .85rem; }
 .command-status[data-tone=active] { color: var(--plum); }
-.command-status[data-tone=warning], .command-truncated { color: #815a32; }
+.command-status[data-tone=warning] { color: #815a32; }
 .command-status[data-tone=error] { color: var(--color-destructive); }
-.command-details { margin: .125rem .4rem .5rem .85rem; padding: .25rem .85rem;
-  border-inline-start: 2px solid #ded7e2; }
-.command-details dt, .command-truncated { font-size: .75rem; line-height: 1.5; }
-.command-details dt { margin-bottom: .15rem; color: #6f6475; font-weight: 550; }
-.command-details dd + dt, .command-truncated { margin-top: .65rem; }
-.command-details pre {
-  max-height: min(18rem, 35dvh); overflow: auto; overscroll-behavior: contain;
-  white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; line-height: 1.6;
+.command-details {
+  margin: .2rem .4rem .65rem; padding: .7rem .9rem; overflow: hidden;
+  border-radius: .5rem; color-scheme: dark; background: #202124; color: #c9cdd2;
+  font: .82rem/1.6 var(--font-mono);
 }
+.command-details pre {
+  min-width: 0; max-height: min(18rem, 35dvh); overflow: auto; overscroll-behavior: contain;
+  white-space: pre; overflow-wrap: normal; font: inherit;
+}
+.command-input { color: #f4f5f6; }
+.command-input dd { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1ch; }
+.command-prompt { color: #9ad6a4; user-select: none; }
+.command-prompt::before { content: "$"; }
+.command-result { margin-top: .5rem; border-top: 1px solid #686c72; padding-top: .5rem; }
+.command-result dd + dt, .command-result dl + .command-truncated { margin-top: .35rem; }
+.command-error { color: #ffaaa2; font-weight: 600; }
+.command-truncated { color: #e9bd75; }
 .spinner { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes breathe { 0%, 30% { opacity: .35; } to { opacity: 1; } }
@@ -250,6 +258,7 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
   .composer-dock, .is-empty .composer-dock { margin-bottom: 0; padding-top: .5rem; }
   .thread-content { padding-top: 1.4rem; }
   .command-activity summary { min-height: 2.75rem; }
+  .command-input pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   button.send-button { width: 2.75rem; height: 2.75rem; }
   button.composer-picker, .model-menu [role=menuitemradio] { min-height: 2.75rem; }
   .user-bubble { max-width: 90%; }

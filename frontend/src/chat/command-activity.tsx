@@ -1,4 +1,4 @@
-import { ChevronRight, LoaderCircle, Terminal } from "lucide-react"
+import { ChevronRight, LoaderCircle, SquareTerminal } from "lucide-react"
 
 import type { Execution } from "./session"
 
@@ -38,7 +38,7 @@ export function CommandActivity({ execution }: { execution: Execution }) {
   return (
     <details className="command-activity">
       <summary>
-        <Terminal className="command-icon" aria-hidden="true" />
+        <SquareTerminal className="command-icon" aria-hidden="true" />
         <span className="command-preview">{commandTitle(execution)}</span>
         <span className="command-status" data-tone={tone}>
           {execution.status === "running" && <LoaderCircle className="spinner" aria-hidden="true" />}
@@ -47,13 +47,24 @@ export function CommandActivity({ execution }: { execution: Execution }) {
         <ChevronRight className="command-chevron" aria-hidden="true" />
       </summary>
       <div className="command-details">
-        <dl>
-          <dt>命令</dt>
-          <dd><pre><code>{command}</code></pre></dd>
-          {stdout && <><dt>标准输出</dt><dd><pre>{stdout}</pre></dd></>}
-          {stderr && <><dt>标准错误</dt><dd><pre>{stderr}</pre></dd></>}
+        <dl className="command-input">
+          <dt className="sr-only">命令</dt>
+          <dd>
+            <span className="command-prompt" aria-hidden="true" />
+            <pre><code>{command}</code></pre>
+          </dd>
         </dl>
-        {truncated && <p className="command-truncated">输出已截断</p>}
+        {(stdout || stderr || truncated) && (
+          <div className="command-result">
+            {(stdout || stderr) && (
+              <dl>
+                {stdout && <><dt className="sr-only">标准输出</dt><dd><pre>{stdout}</pre></dd></>}
+                {stderr && <><dt className="command-error">标准错误</dt><dd><pre>{stderr}</pre></dd></>}
+              </dl>
+            )}
+            {truncated && <p className="command-truncated">输出已截断</p>}
+          </div>
+        )}
       </div>
     </details>
   )
