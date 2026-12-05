@@ -6,6 +6,21 @@ const usage = {
   cache_read_tokens: 20736, system_tokens: 1600, tool_tokens: 8200,
 }
 
+test("clicking inside the usage card keeps it open", async ({ page, history }) => {
+  const chat = history.save("你好", "收到")
+  Object.assign(chat, { context_usage: usage })
+  await page.goto("/c/" + chat.session_id)
+  const trigger = page.getByRole("button", { name: /^上下文用量/ })
+  const card = page.getByRole("dialog", { name: "上下文用量明细" })
+  await trigger.click()
+  await card.getByText("Token 用量").click()
+  await expect(card).toBeVisible()
+  await card.getByText("31,969 tok").dblclick()
+  await expect(card).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(card).toBeHidden()
+})
+
 test("shows the measured call and its composition on hover, focus and reload", async ({ page, history }) => {
   const chat = history.save("你好", "收到")
   Object.assign(chat, { context_usage: usage })
@@ -48,6 +63,8 @@ test.describe("touch", () => {
     await page.goto("/c/" + chat.session_id)
     await page.getByRole("button", { name: "上下文用量", exact: true }).tap()
     const card = page.getByRole("dialog", { name: "上下文用量明细" })
+    await expect(card).toBeVisible()
+    await card.getByText("Token 用量").tap()
     await expect(card).toBeVisible()
     await expect(card.locator("dd")).toHaveText(["—", "—", "—", "—", "—", "—", "515 tok"])
     const bounds = await card.boundingBox()

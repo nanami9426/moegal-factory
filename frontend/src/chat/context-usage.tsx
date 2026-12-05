@@ -66,8 +66,7 @@ export function ContextUsageIndicator({ usage, newChat, selectedModelId }: {
   return <Popover.Root open={open} onOpenChange={setOpen} triggerId={triggerId} modal={false}>
     <Popover.Trigger id={triggerId} ref={trigger} type="button" className="usage-trigger" openOnHover delay={180} closeDelay={100}
       aria-label={used === null ? "上下文用量" : "上下文用量，已用 " + percent(used)}
-      onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setOpen(true) }}
-      onBlur={() => setOpen(false)}>
+      onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setOpen(true) }}>
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
         <circle cx="9" cy="9" r="6.8" strokeWidth="2.2" className="usage-ring-track"
           strokeDasharray={used === null && !newChat ? "2.8 1.4" : undefined} />
