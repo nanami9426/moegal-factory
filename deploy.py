@@ -194,9 +194,13 @@ def install(role, config, python, module):
     os.chown(path, 0, user.pw_gid)
     path.chmod(0o640)
     writable = ""
+    mount_dependency = ""
     if role == "filesystem":
         from filesystem_service.config import Settings
-        workspace = Settings.load().workspace_root
+        file_settings = Settings.load()
+        workspace = file_settings.workspace_root
+        if file_settings.quota_url:
+            mount_dependency = f"RequiresMountsFor={unit_path(workspace)}\nConditionPathIsMountPoint={unit_path(workspace)}"
         if workspace.exists() and workspace.stat().st_uid != user.pw_uid and any(workspace.iterdir()):
             raise ValueError("现有非空工作区必须已由 moegal-files 持有，请核对路径与属主")
         workspace.mkdir(parents=True, exist_ok=True)
@@ -217,6 +221,7 @@ def install(role, config, python, module):
 Description=Moegal {role}
 After=network-online.target
 Wants=network-online.target
+{mount_dependency}
 
 [Service]
 User={account}

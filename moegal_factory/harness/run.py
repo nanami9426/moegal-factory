@@ -19,7 +19,6 @@ class ChatRun:
     session_id: str
     model: OpenAIChatModel | None
     files: WorkspaceFiles | None = None
-
     shell: ShellTurn | None = None
 
     def toolsets(self) -> list[FunctionToolset]:
@@ -31,7 +30,6 @@ class ChatRun:
     async def reply(self, prompt: str, conversation: Conversation):
         try:
             return await self.agent.run(prompt, conversation=conversation, model=self.model, toolsets=self.toolsets())
-
         finally:
             if self.shell:
                 await self.shell.close()

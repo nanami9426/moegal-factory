@@ -2,7 +2,7 @@
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -12,6 +12,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from moegal_factory.app import app, filesystem_client
 from moegal_factory.config import Settings
+from moegal_factory.harness.shell import Execution, ShellTurn
 from tests.services import test_services
 
 
@@ -33,6 +34,17 @@ async def stream(messages, info):
 
 
 class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retry_preserves_previous_command_without_contacting_the_service(self):
+        previous = Execution(id=str(uuid4()), command="echo 1 >> result", status="completed", exit_code=0)
+        client = AsyncMock()
+        turn = ShellTurn(client, str(uuid4()), None, [previous], AsyncMock())
+        tool = turn.tools().tools["run_command"].function
+        self.assertEqual((await tool(previous.command))["exit_code"], 0)
+        self.assertEqual((await tool("other command"))["status"], "interrupted")
+        await turn.close()
+        client.put.assert_not_called()
+        client.delete.assert_not_called()
+
     async def test_authenticated_chat_and_stream_history(self):
         live = Settings.load() if os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1" else None
         requests = []

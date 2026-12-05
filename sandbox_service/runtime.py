@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import socket
+import signal
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -96,9 +97,12 @@ class Runtime:
             raise RuntimeError("Expected one OpenSandbox container")
         data, = json.loads(output("docker", "inspect", ids[0]))
         config, host = data["Config"], data["HostConfig"]
+        log_config = host["LogConfig"]
         mounts = [(m["Source"], m["Destination"], m["RW"]) for m in data["Mounts"]]
         if (config["Labels"].get("opensandbox.io/id") != sid or config["User"] != self.identity
                 or not data["State"]["Running"] or host["Privileged"] or host["Runtime"] != "runsc"
+                or log_config["Type"] != "json-file" or log_config["Config"].get("max-size") != "1m"
+                or log_config["Config"].get("max-file") != "2"
                 or host["NetworkMode"] != "none" or host["CapAdd"] or "ALL" not in host["CapDrop"]
                 or not any("no-new-privileges" in o for o in host["SecurityOpt"])
                 or host["NanoCpus"] != 500000000 or host["Memory"] != 512 * 1024**2
@@ -119,7 +123,7 @@ class Runtime:
                 available = 8192 - len(data)
                 data.extend(chunk[:available])
                 truncated |= len(chunk) > available
-            return data.decode("utf-8", "replace"), truncated
+            return data.decode("utf-8", "replace").replace("\x00", "\ufffd"), truncated
         try:
             async with asyncio.timeout(seconds):
                 stdout, stderr, code = await asyncio.gather(capture(proc.stdout), capture(proc.stderr), proc.wait())
@@ -163,6 +167,11 @@ allowed_host_paths = [{json.dumps(str(config.root))}]
     path.chmod(0o600)
     binary = Path(sys.executable).with_name("opensandbox-server")
     proc = await asyncio.create_subprocess_exec(binary, "--config", path, env={**os.environ, "HOME": str(STATE)})
+    async def supervise():
+        await proc.wait()
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    watcher = asyncio.create_task(supervise())
     conn = ConnectionConfig(domain=f"127.0.0.1:{config.control_port}", api_key=token,
                             request_timeout=timedelta(seconds=45)).with_transport_if_missing()
     try:
@@ -183,6 +192,8 @@ allowed_host_paths = [{json.dumps(str(config.root))}]
         runtime.check()
         yield runtime
     finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
         await conn.close_transport_if_owned()
         if proc.returncode is None:
             proc.terminate()

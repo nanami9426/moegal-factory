@@ -34,7 +34,7 @@ ConditionPathIsMountPoint={unit_path(config.root)}
 WorkingDirectory={unit_path(DIRECTORY.parent)}
 Environment="HOME={unit_path(STATE)}"
 ExecStart="{unit_path(python)}" -m sandbox_service
-Restart=on-failure
+Restart=always
 RestartSec=3
 UMask=0077
 ProtectHome=true

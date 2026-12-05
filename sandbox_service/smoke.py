@@ -1,5 +1,7 @@
 """On-host integration checks in two disposable projects. Run with the coordinator venv."""
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 from uuid import uuid4
 
@@ -55,6 +57,7 @@ print(socket.if_nameindex())
 try: socket.create_connection(('198.51.100.1', 443), 1)
 except OSError as e: print(e.errno)
 PY""", project).json()
+        assert network["stdout"].splitlines()[-1] in {"101", "113"}, network
         assert "lo" in network["stdout"] and "eth0" not in network["stdout"] and network["exit_code"] == 0, network
         capped = execute(persistent, "python -c 'print(1_000_000 * chr(120))'", project).json()
         assert capped["truncated"] and len(capped["stdout"]) == 8192, capped["status"]
@@ -66,6 +69,16 @@ PY""", project).json()
         again = new(owner)
         assert execute(again, "cat result; rm result", project).json()["stdout"] == "saved\n"
         close(again)
+        active = new(owner)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(execute, active, "touch running; sleep 45; touch finished", project)
+            deadline = time.monotonic() + 30
+            while not (paths[0] / "running").exists() and time.monotonic() < deadline:
+                time.sleep(.1)
+            assert (paths[0] / "running").exists()
+            client.delete(f"/projects/{owner}/{project}/sandboxes").raise_for_status()
+            assert future.result(timeout=10).json()["status"] == "interrupted"
+        assert not (paths[0] / "finished").exists()
         assert not (paths[0] / "result").exists()
         print("PASS  authentication, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
               "quota enforcement, idempotency, offline network, output bound, cleanup")

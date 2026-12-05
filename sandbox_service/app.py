@@ -214,6 +214,10 @@ app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)], docs_url=Non
 
 @app.get("/health")
 def health():
+    try:
+        app.state.manager.runtime.check()
+    except Exception:
+        raise HTTPException(503, "沙箱运行环境不可用。") from None
     return {"service": "sandbox"}
 
 
@@ -235,4 +239,15 @@ async def run(owner: UUID, turn: UUID, call: UUID, body: Command):
 @app.delete("/turns/{owner}/{turn}")
 async def close(owner: UUID, turn: UUID):
     await app.state.manager.close(str(owner), str(turn))
+    return Response(status_code=204)
+
+@app.delete("/projects/{owner}/{project}/sandboxes")
+async def close_project(owner: UUID, project: UUID):
+    manager = app.state.manager
+    rows = manager.db.execute("SELECT turn FROM turns WHERE owner=? AND project=? AND closed<>1",
+                              (str(owner), str(project))).fetchall()
+    for row in rows:
+        await manager.close(str(owner), row["turn"])
+        if manager.row(row["turn"])["closed"] != 1:
+            raise HTTPException(409, "等待沙箱回收。")
     return Response(status_code=204)

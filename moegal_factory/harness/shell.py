@@ -25,17 +25,26 @@ class ShellTurn:
         self.client, self.project = client, project
         self.path = f"/turns/{owner}/{uuid4()}"
         self.executions, self.changed = executions, changed
+        self.previous = {card.command: card for card in executions}
+        self.started = False
         self.uncertain = False
 
     def tools(self):
         async def run_command(command: Annotated[str, Field(min_length=1, max_length=8192)]) -> dict:
             """在离线 Linux 沙箱的 /workspace 执行 Bash，可使用 Python 3.11。同一回复复用沙箱。"""
+            if "\x00" in command:
+                return {"status": "failed", "stderr": "命令不能包含空字符。"}
+            if self.previous:
+                if prior := self.previous.get(command):
+                    return prior.model_dump(exclude={"id", "command"})
+                return {"status": "interrupted", "stderr": "此轮已执行过命令。请根据已有结果回复，新增命令需要新一轮提问。"}
             if self.uncertain or len(self.executions) >= 16:
                 return {"status": "failed", "stderr": "本轮执行已结束。"}
             card = Execution(id=str(uuid4()), command=command)
             self.executions.append(card)
             await self.changed()
             try:
+                self.started = True
                 r = await self.client.put(self.path + "/commands/" + card.id,
                                           json={"command": command, "project": self.project}, timeout=120)
                 if r.is_success:
@@ -63,7 +72,7 @@ class ShellTurn:
         ))
 
     async def close(self):
-        if self.executions:
+        if self.started:
             try:
                 r = await self.client.delete(self.path, timeout=15)
                 r.raise_for_status()

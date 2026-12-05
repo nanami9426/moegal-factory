@@ -7,12 +7,14 @@ from typing import Any, TypeVar
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
+import httpx
 from pydantic_ai import Agent, Conversation
 from pydantic_ai.conversation_store import ConversationConflict, ConversationRecord
 from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta
 from pydantic_ai.models.openai import OpenAIChatModel
 
+from filesystem_service.contracts import WorkspaceError
 from ..harness.run import ChatRun
 from ..harness.shell import ShellTurn
 from ..models.catalog import DEFAULT_MODEL, ModelOption
@@ -73,7 +75,17 @@ class Sessions:
         keys.update(key for key, account, project in self._workers.values() if account == owner and project == workspace_id)
         for key in keys:
             await self.delete(UUID(key), owner)
-        await self.workspaces.finish_removal(owner, workspace_id)
+        try:
+            await self.workspaces.finish_removal(owner, workspace_id)
+        except WorkspaceError as exc:
+            if exc.status != 409 or not self.sandbox:
+                raise
+            try:
+                response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
+                response.raise_for_status()
+            except httpx.HTTPError:
+                raise WorkspaceError(503, "项目正在等待沙箱回收。") from None
+            await self.workspaces.finish_removal(owner, workspace_id)
 
     def _notify(self, key: str, *, snapshot: bool = True) -> None:
         if channel := self._channels.get(key):
@@ -185,7 +197,8 @@ class Sessions:
                 if selection is not None:
                     choice, model = selection
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
-                                attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC))
+                                attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC),
+                                executions=existing.executions if existing else [])
                     async def changed():
                         self._notify(key)
                         async with self._edits.setdefault(key, asyncio.Lock()):
