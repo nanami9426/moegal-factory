@@ -1,0 +1,55 @@
+import { expect } from "@playwright/test"
+import { flash, test, turnRoute } from "./chat-fixture"
+
+test("slash command coexists with a queue on mobile and retries the same operation", async ({ page, history }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  const session = history.save("旧问题", "旧回答")
+  const queued = { id: crypto.randomUUID(), user: "排队的问题", model: flash }
+  Object.assign(session, { queued_messages: [queued] })
+  const ids: string[] = []
+  await page.route("**/sessions/*/compact", async route => {
+    const body = route.request().postDataJSON()
+    expect(body.model).toBe(flash.id)
+    ids.push(body.request_id)
+    if (ids.length === 1) return route.abort()
+    Object.assign(session, { compaction_status: "completed",
+      last_compaction: { at: "2026-12-06T07:00:00Z", trigger: "manual", before_tokens: 1600, after_tokens: 240 } })
+    return route.fulfill({ status: 202, json: session })
+  })
+  await page.goto("/c/" + session.session_id)
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("/")
+  const command = page.getByRole("button", { name: /压缩上下文/ })
+  const queue = page.getByRole("list", { name: "待发送消息" })
+  await expect(command).toBeVisible()
+  expect((await queue.boundingBox())!.y + (await queue.boundingBox())!.height).toBeLessThan((await command.boundingBox())!.y)
+  await input.dispatchEvent("compositionstart")
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true })
+  await expect(input).toHaveValue("/")
+  expect(ids).toHaveLength(0)
+  await input.dispatchEvent("compositionend")
+  await command.click()
+  await expect(page.getByText("暂时无法确认压缩请求，请重试。")).toBeVisible()
+  await expect(input).toHaveValue("/")
+  await input.press("Enter")
+  await expect(input).toHaveValue("")
+  expect(ids[0]).toBeTruthy()
+  expect(ids).toEqual([ids[0], ids[0]])
+  await expect(queue).toContainText(queued.user)
+  await page.getByRole("button", { name: "上下文用量", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "上下文用量明细" })).toContainText("1,600 tok → 240 tok")
+})
+
+test("empty chats disable compaction and paths remain regular messages", async ({ page, history }) => {
+  await page.route(turnRoute, route => history.reply(route, "收到"))
+  await page.goto("/")
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("/")
+  await expect(page.getByRole("button", { name: /压缩上下文/ })).toBeDisabled()
+  await input.press("Escape")
+  await expect(page.getByRole("toolbar", { name: "聊天命令" })).toBeHidden()
+  await input.fill("/workspace/file")
+  await expect(page.getByRole("toolbar", { name: "聊天命令" })).toBeHidden()
+  await input.press("Enter")
+  await expect(page.locator(".markdown").last()).toHaveText("收到")
+})

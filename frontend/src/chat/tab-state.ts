@@ -4,6 +4,7 @@ import { isSubmission, type Submission } from "./submissions"
 interface TabState {
   modelSessionId?: string | null
   drafts: Record<string, string>
+  compactRequests?: Record<string, string>
   outbox: Record<string, Submission>
   modelId?: string | null
   modelPreview?: boolean
@@ -34,7 +35,9 @@ function restoreTab(storageKey: string): TabState {
         && (data.modelSessionId == null || typeof data.modelSessionId === "string")
         && data.outbox && typeof data.outbox === "object" && !Array.isArray(data.outbox)
         && Object.values(data.outbox).every(isSubmission)) {
-        return { drafts: data.drafts, outbox: data.outbox, modelId: data.modelId,
+        const compactRequests = data.compactRequests && typeof data.compactRequests === "object"
+          && Object.values(data.compactRequests).every(v => typeof v === "string") ? data.compactRequests : {}
+        return { drafts: data.drafts, compactRequests, outbox: data.outbox, modelId: data.modelId,
           modelSessionId: data.modelSessionId, modelPreview: data.modelPreview === true }
       }
     }

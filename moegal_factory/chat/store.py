@@ -1,13 +1,15 @@
+import json
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import asyncpg
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelResponse
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 from filesystem_service.contracts import WorkspaceError
+from ..harness.compaction import ContextCompaction
 from .history import first_title, user_text
 from .jobs import TaskEvent
 from .stops import UserStopEvent
@@ -42,6 +44,12 @@ class ChatStore(PostgresConversationStore):
             await db.execute("""
                 CREATE INDEX IF NOT EXISTS moegal_queued_sessions ON moegal_conv_records(conversation_id)
                     WHERE metadata::jsonb ? 'moegal_queue';
+                CREATE INDEX IF NOT EXISTS moegal_compacting_sessions ON moegal_conv_records(conversation_id)
+                    WHERE metadata::jsonb ? 'moegal_compact_pending';
+                CREATE TABLE IF NOT EXISTS moegal_context_checkpoints (
+                    session_id text PRIMARY KEY REFERENCES moegal_conv_records(conversation_id) ON DELETE CASCADE,
+                    head_id text NOT NULL, messages text NOT NULL
+                );
                 CREATE OR REPLACE FUNCTION moegal_check_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$
                 DECLARE project text := NEW.metadata::jsonb ->> 'workspace_id';
                 BEGIN
@@ -61,7 +69,39 @@ class ChatStore(PostgresConversationStore):
 
     async def queued_sessions(self):
         return await self._pool.fetch("""SELECT conversation_id, scope FROM moegal_conv_records
-                                         WHERE metadata::jsonb ? 'moegal_queue'""")
+                                         WHERE metadata::jsonb ? 'moegal_queue'
+                                            OR metadata::jsonb ? 'moegal_compact_pending'""")
+
+    async def compaction(self, key, choice):
+        view = None
+        row = await self._pool.fetchrow("""SELECT c.messages FROM moegal_context_checkpoints c
+            JOIN moegal_conv_records r ON r.conversation_id=c.session_id WHERE c.session_id=$1
+            AND (r.head_id=c.head_id OR EXISTS (
+                WITH RECURSIVE chain(id) AS (SELECT r.head_id UNION ALL
+                    SELECT e.parent_id FROM moegal_conv_entries e JOIN chain ON e.id=chain.id
+                    WHERE chain.id<>c.head_id AND e.parent_id IS NOT NULL)
+                SELECT 1 FROM chain WHERE id=c.head_id))""", key)
+        if row:
+            view = ModelMessagesTypeAdapter.validate_json(row["messages"])
+        return ContextCompaction(choice, key, view)
+
+    async def save_reply(self, result, context, *, scope=None):
+        if context.stats is None:
+            return await self.save(result, scope=scope)
+        async with self._pool.acquire() as db, db.transaction():
+            store = ChatStore(TransactionPool(db))
+            entries = await store.save(result, scope=scope)
+            await self.write_checkpoint(db, context.session_id, entries[-1].id, context)
+            return entries
+
+    @staticmethod
+    async def write_checkpoint(db, key, head_id, context):
+        await db.execute("""INSERT INTO moegal_context_checkpoints(session_id,head_id,messages) VALUES($1,$2,$3)
+            ON CONFLICT(session_id) DO UPDATE SET head_id=excluded.head_id,messages=excluded.messages""",
+                         key, head_id, ModelMessagesTypeAdapter.dump_json(context.view).decode())
+        await db.execute("""UPDATE moegal_conv_records SET metadata=(coalesce(metadata::jsonb,'{}')
+            || $2::jsonb)::text WHERE conversation_id=$1""", key,
+                         json.dumps({"moegal_last_compaction": context.stats.model_dump(mode="json")}))
 
     async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
         rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records

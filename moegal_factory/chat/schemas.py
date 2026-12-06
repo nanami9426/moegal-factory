@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StringConstraints
 
 from ..harness.shell import Execution
+from ..harness.compaction import CompactionStats
 from ..models.catalog import ModelOption
 from ..models.usage import ContextUsage
 
@@ -67,7 +68,7 @@ class Turn(BaseModel):
     attempt: int = 1
     created_at: datetime
     thinking_started_at: datetime | None = None
-    error: Literal["generation_failed", "model_unavailable", "interrupted", "user_stopped"] | None = None
+    error: Literal["generation_failed", "model_unavailable", "context_window_full", "interrupted", "user_stopped"] | None = None
 
 
 class QueuedMessage(BaseModel):
@@ -82,6 +83,8 @@ class StopReceipt(BaseModel):
 
 
 class SessionDetail(SessionSummary):
+    compaction_status: Literal["queued", "running", "completed", "unchanged", "failed"] | None = None
+    last_compaction: CompactionStats | None = None
     context_usage: ContextUsage | None = None
     last_reply_model: ModelOption | None = None
     last_stop: StopReceipt | None = None
@@ -104,6 +107,11 @@ class TurnInput(MessageInput):
 
 class ChatRequest(MessageInput):
     session_id: UUID | None = None
+
+
+class CompactRequest(BaseModel):
+    request_id: UUID
+    model: str | None = None
 
 
 class ChatResponse(BaseModel):

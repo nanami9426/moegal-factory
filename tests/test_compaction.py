@@ -1,0 +1,234 @@
+import asyncio
+import unittest
+from uuid import uuid4
+from unittest.mock import patch
+
+import httpx
+from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import CompactionPart, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
+
+from moegal_factory.app import app
+from moegal_factory.harness.compaction import ContextCompaction, ContextWindowFull, _prune
+from moegal_factory.models.catalog import ModelOption
+from tests.services import test_services
+
+
+def parts(messages, kind):
+    return [p for m in messages for p in m.parts if isinstance(p, kind)]
+
+
+def history():
+    return [ModelRequest(parts=[UserPromptPart("旧问题")]), ModelResponse(parts=[TextPart("旧回答" * 1000)]),
+            ModelRequest(parts=[UserPromptPart("最近的问题")]), ModelResponse(parts=[TextPart("最近的回答")])]
+
+
+class CompactionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_current_prompt_cannot_be_reduced(self):
+        calls = []
+        def reject(messages, _info):
+            calls.append(messages)
+            raise ModelHTTPError(400, "test", {"code": "context_length_exceeded"})
+        cap = ContextCompaction(ModelOption(id="test", name="test", context_window=500), "test")
+        with self.assertRaises(ContextWindowFull):
+            await Agent(FunctionModel(reject)).run("当前提问" * 100, capabilities=[cap])
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(cap.stats)
+
+    def test_only_old_versioned_reads_and_logs_are_pruned(self):
+        def read(version):
+            return ToolReturnPart("read_file", {"path": "a", "version": version, "content": "x" * 500})
+        raw = [ModelRequest(parts=[read("1"), read("2"), ToolReturnPart("run_command", {
+            "status": "failed", "exit_code": 1, "stderr": "top" + "x" * 3000 + "bottom"})]),
+               ModelRequest(parts=[read("2")])]
+        older, recent = _prune(raw, 1)
+        self.assertEqual(older.parts[0], raw[0].parts[0])
+        self.assertLess(len(older.parts[1].content["content"]), 100)
+        self.assertEqual(raw[0].parts[1].content["content"], "x" * 500)
+        log = older.parts[2].content
+        self.assertEqual((log["exit_code"], log["status"]), (1, "failed"))
+        self.assertTrue(log["stderr"].startswith("top") and log["stderr"].endswith("bottom"))
+        self.assertIs(recent, raw[-1])
+
+    async def test_overflow_retries_after_tool_return_without_reexecuting_tool(self):
+        calls = []
+        executions = []
+
+        def respond(messages, info):
+            if not info.function_tools:
+                return ModelResponse(parts=[TextPart("旧问答摘要")])
+            if not parts(messages, ToolReturnPart):
+                return ModelResponse(parts=[ToolCallPart("execute", {}, tool_call_id="one")])
+            calls.append(messages)
+            if not parts(messages, CompactionPart):
+                raise ModelHTTPError(400, "test", {"code": "context_length_exceeded"})
+            return ModelResponse(parts=[TextPart("完成")])
+
+        cap = ContextCompaction(ModelOption(id="test", name="test", context_window=100000), "test")
+        agent = Agent(FunctionModel(respond))
+        @agent.tool_plain
+        def execute() -> str:
+            executions.append(1)
+            return "已执行"
+        result = await agent.run("当前任务", message_history=history(), capabilities=[cap])
+        self.assertEqual((len(calls), executions, result.output), (2, [1], "完成"))
+        self.assertEqual(cap.stats.trigger, "overflow")
+        self.assertIn("当前任务", [p.content for p in parts(calls[-1], UserPromptPart)])
+        self.assertEqual([p.tool_call_id for p in parts(calls[-1], ToolCallPart)], ["one"])
+        self.assertFalse(parts(result.conversation.messages, CompactionPart))
+
+    async def test_auto_checkpoint_reusable_with_canonical_messages(self):
+        seen = []
+        raw = history()
+        def respond(messages, info):
+            if "旧回答" in str(parts(messages, UserPromptPart)[-1].content):
+                return ModelResponse(parts=[TextPart("历史摘要")])
+            seen.append(messages)
+            return ModelResponse(parts=[TextPart("继续")])
+        choice = ModelOption(id="test", name="test", context_window=1000)
+        cap = ContextCompaction(choice, "test")
+        agent = Agent(FunctionModel(respond))
+        result = await agent.run("下一问", message_history=raw, capabilities=[cap])
+        self.assertEqual(cap.stats.trigger, "auto")
+        self.assertLess(cap.stats.after_tokens, cap.stats.before_tokens)
+        self.assertTrue(parts(seen[-1], CompactionPart))
+        restored = ContextCompaction(choice, "test", cap.view)
+        await agent.run("再次继续", conversation=result.conversation, capabilities=[restored])
+        self.assertEqual(len(parts(seen[-1], CompactionPart)), 1)
+        self.assertFalse(parts(result.conversation.messages, CompactionPart))
+
+
+class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        await self.enterAsyncContext(test_services())
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
+            lambda m, i: ModelResponse(parts=[TextPart("测试")])))))
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test"))
+
+    async def first_chat(self):
+        (await self.client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+        response = await self.client.post("/chat", json={"message": "第一问"})
+        response.raise_for_status()
+        return response.json()["session_id"]
+
+    async def test_auto_checkpoint_commits_with_streamed_turn(self):
+        seen = []
+        def respond(messages, info):
+            prompt = parts(messages, UserPromptPart)[-1].content
+            if prompt == "第一问":
+                return ModelResponse(parts=[TextPart("旧答复。" * 500)], usage=RequestUsage(input_tokens=30, output_tokens=1900))
+            if "<message" in prompt:
+                return ModelResponse(parts=[TextPart("交接摘要")])
+            seen.append(messages)
+            return ModelResponse(parts=[TextPart("继续")])
+        async def stream(messages, info):
+            seen.append(messages)
+            yield "本轮完成"
+        agent = Agent(FunctionModel(respond, stream_function=stream))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
+        choice = ModelOption(id="deepseek-flash", name="测试模型", context_window=1000)
+        self.enterContext(patch("moegal_factory.chat.routes.select_model", return_value=(choice, None)))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        client = self.client
+        sid = await self.first_chat()
+        path = "/sessions/" + sid
+        (await client.put(path + "/turns/" + str(uuid4()), json={"message": "第二问"})).raise_for_status()
+        async with asyncio.timeout(20):
+            while (detail := (await client.get(path)).json())["turns"][-1]["status"] == "streaming":
+                await asyncio.sleep(.05)
+        self.assertEqual(detail["turns"][-1]["status"], "completed")
+        self.assertEqual(detail["last_compaction"]["trigger"], "auto")
+        (await client.post("/chat", json={"session_id": sid, "message": "第三问"})).raise_for_status()
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(len(parts(messages, CompactionPart)) == 1 for messages in seen))
+        self.assertEqual(detail["turns"][0]["assistant"], "旧答复。" * 500)
+
+    async def test_reply_then_one_manual_compaction_then_queued_message(self):
+        events = []
+        reply_started, finish_reply = asyncio.Event(), asyncio.Event()
+        summary_started, finish_summary = asyncio.Event(), asyncio.Event()
+        async def respond(messages, info):
+            prompt = parts(messages, UserPromptPart)[-1].content
+            if "<message" in prompt:
+                events.append("摘要")
+                summary_started.set()
+                await finish_summary.wait()
+                return ModelResponse(parts=[TextPart("摘要完成")])
+            return ModelResponse(parts=[TextPart("旧结果。" * 500)])
+        async def stream(messages, info):
+            prompt = parts(messages, UserPromptPart)[-1].content
+            events.append(prompt)
+            if prompt == "处理中":
+                reply_started.set()
+                await finish_reply.wait()
+            else:
+                self.assertTrue(parts(messages, CompactionPart))
+            yield "回复完成"
+        agent = Agent(FunctionModel(respond, stream_function=stream))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        client = self.client
+        sid = await self.first_chat()
+        path = "/sessions/" + sid
+        async with asyncio.timeout(30):
+            (await client.put(path + "/turns/" + str(uuid4()), json={"message": "处理中"})).raise_for_status()
+            await reply_started.wait()
+            queued = await client.put(path + "/turns/" + str(uuid4()), json={"message": "排队"})
+            self.assertEqual(len(queued.json()["queued_messages"]), 1)
+            for _ in range(2):
+                op = await client.post(path + "/compact", json={"request_id": str(uuid4())})
+                self.assertEqual(op.json()["compaction_status"], "queued")
+            finish_reply.set()
+            await summary_started.wait()
+            detail = (await client.get(path)).json()
+            self.assertEqual(detail["compaction_status"], "running")
+            self.assertEqual(len(detail["queued_messages"]), 1)
+            finish_summary.set()
+            while len(detail["turns"]) < 3 or detail["turns"][-1]["status"] == "streaming":
+                await asyncio.sleep(.05)
+                detail = (await client.get(path)).json()
+        self.assertEqual(detail["turns"][-1]["status"], "completed")
+        self.assertEqual(events, ["处理中", "摘要", "排队"])
+
+    async def test_restart_uses_checkpoint_and_preserves_transcript(self):
+        summaries = []
+        interrupted = asyncio.Event()
+        seen = []
+        old = "第一轮记录。" * 300
+        async def respond(messages, _info):
+            prompt = parts(messages, UserPromptPart)[-1].content
+            if "<message" in prompt:
+                summaries.append(prompt)
+                if len(summaries) == 1:
+                    interrupted.set()
+                    await asyncio.Event().wait()
+                return ModelResponse(parts=[TextPart("交接摘要")])
+            seen.append(messages)
+            return ModelResponse(parts=[TextPart(old if prompt == "第一问" else "完成")])
+        agent = Agent(FunctionModel(respond))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
+        client = self.client
+        async with app.router.lifespan_context(app):
+            sid = await self.first_chat()
+            path = "/sessions/" + sid
+            (await client.post("/chat", json={"session_id": sid, "message": "第二问"})).raise_for_status()
+            operation = {"request_id": str(uuid4())}
+            self.assertEqual((await client.post(path + "/compact", json=operation)).status_code, 202)
+            await asyncio.wait_for(interrupted.wait(), timeout=15)
+        async with app.router.lifespan_context(app):
+            async with asyncio.timeout(25):
+                while (detail := (await client.get(path)).json())["compaction_status"] in ("queued", "running"):
+                    await asyncio.sleep(.05)
+            self.assertEqual(detail["compaction_status"], "completed")
+            self.assertEqual(detail["turns"][0]["assistant"], old)
+            self.assertEqual(detail["last_compaction"]["trigger"], "manual")
+        async with app.router.lifespan_context(app):
+            response = await client.post(path + "/compact", json=operation)
+            self.assertEqual(response.json()["compaction_status"], "completed")
+            (await client.post("/chat", json={"session_id": sid, "message": "继续"})).raise_for_status()
+            self.assertEqual(len(summaries), 2)
+            self.assertEqual([p.content for p in parts(seen[-1], CompactionPart)], ["交接摘要"])
+            self.assertEqual(len((await client.get(path)).json()["turns"]), 3)

@@ -44,12 +44,15 @@ async def write_stop(db, key, metadata, receipt):
 
 
 def clear_waiting(metadata, selecting):
+    compact = metadata.pop("moegal_compact_pending", None)
+    if compact:
+        metadata.pop("moegal_compact_status", None)
     queue = metadata.pop("moegal_queue", [])
     cleared = [item["id"] for item in queue] + selecting
     if cleared:
         # 保留取消过的消息 ID，浏览器丢失回执后重发原 PUT 时不会重新入队。
         metadata.setdefault("moegal_cancelled_messages", []).extend(dict.fromkeys(cleared))
-    return bool(cleared)
+    return bool(cleared or compact)
 
 
 async def begin_stop(db, record, operation, turns, interrupted, shells, selecting):

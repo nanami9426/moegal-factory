@@ -1,5 +1,5 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
-import { ArrowUp, ListEnd, LoaderCircle, Square, Trash2, Undo2 } from "lucide-react"
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2 } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import type { QueuedMessage } from "./session"
@@ -48,6 +48,8 @@ interface ComposerProps {
   busy: boolean
   submitting: boolean
   canStop: boolean
+  canCompact: boolean
+  onCompact: () => Promise<void>
   stopping: boolean
   onStop: () => void
   hasModel: boolean
@@ -57,16 +59,41 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, busy, submitting, canStop, stopping, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
   const composing = useRef(false)
+  const toolbarId = useId()
+  const [dismissed, setDismissed] = useState(false)
+  const [requesting, setRequesting] = useState(false)
+  const [error, setError] = useState("")
+  const menu = !dismissed && draft.startsWith("/") && "/compact".startsWith(draft.toLowerCase())
+  const commandDisabled = !hasModel || !canCompact || requesting || submitting || stopping
+  async function selectCommand() {
+    if (commandDisabled) return
+    setRequesting(true)
+    setError("")
+    const field = inputRef.current
+    try {
+      await onCompact()
+      if (field?.isConnected && document.activeElement === document.body) field.focus({ preventScroll: true })
+    } catch {
+      setError("暂时无法确认压缩请求，请重试。")
+    } finally {
+      setRequesting(false)
+    }
+  }
   const compositionEndedAt = useRef(-Infinity)
   const showStop = !draft.trim() && (canStop || stopping)
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || event.shiftKey) return
     // Some IMEs end composition just before dispatching the confirming Enter.
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
       || performance.now() - compositionEndedAt.current < 30) return
+    if (menu && event.key === "Escape") {
+      event.preventDefault()
+      setDismissed(true)
+      return
+    }
+    if (event.key !== "Enter" || event.shiftKey) return
     event.preventDefault()
     event.currentTarget.form?.requestSubmit()
   }
@@ -74,16 +101,24 @@ export function ChatComposer({ draft, busy, submitting, canStop, stopping, hasMo
   return (
     <form className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
-      if (!submitting && hasModel && draft.trim()) onSend()
+      if (menu) void selectCommand()
+      else if (!submitting && hasModel && draft.trim()) onSend()
     }}>
+      {error && <p className="chat-notice" role="alert">{error}</p>}
+      {menu && <div id={toolbarId} className="slash-menu" role="toolbar" aria-label="聊天命令">
+        <button type="button" disabled={commandDisabled} onClick={() => void selectCommand()}>
+          <Minimize2 size={16} aria-hidden="true" /><span>压缩上下文</span><code>/compact</code>
+        </button>
+      </div>}
       <InputGroup className="composer">
         <InputGroupTextarea
           ref={inputRef}
           aria-label="消息"
+          aria-controls={menu ? toolbarId : undefined}
           placeholder="给 Moegal 发消息…"
           rows={1}
           value={draft}
-          onChange={event => onDraft(event.target.value)}
+          onChange={event => { setDismissed(false); setError(""); onDraft(event.target.value) }}
           onCompositionStart={() => { composing.current = true }}
           onCompositionEnd={() => {
             composing.current = false
@@ -98,8 +133,8 @@ export function ChatComposer({ draft, busy, submitting, canStop, stopping, hasMo
             disabled={stopping} onClick={onStop}>
             {stopping ? <LoaderCircle className="spinner" /> : <Square size={15} fill="currentColor" />}
           </InputGroupButton> : <InputGroupButton
-            type="submit" size="icon-sm" className="send-button" aria-label="发送消息"
-            title={busy ? "加入待发送队列" : "发送消息"} disabled={submitting || !draft.trim() || !hasModel}
+            type="submit" size="icon-sm" className="send-button" aria-label={menu ? "执行当前命令" : "发送消息"}
+            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || !draft.trim() || !hasModel}
           >
             {submitting ? <LoaderCircle className="spinner" /> : busy || canStop ? <ListEnd /> : <ArrowUp />}
           </InputGroupButton>}

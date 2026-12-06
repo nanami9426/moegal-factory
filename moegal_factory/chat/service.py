@@ -17,6 +17,7 @@ from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextP
 from pydantic_ai.models.openai import OpenAIChatModel
 
 from filesystem_service.contracts import WorkspaceError
+from ..harness.compaction import ContextWindowFull
 from ..harness.run import ChatRun
 from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
@@ -50,6 +51,7 @@ class Sessions:
         self._workers: dict[asyncio.Task[Any], tuple[str, str, UUID | None]] = {}
         self._worker_turns: dict[asyncio.Task, Turn] = {}
         self._saving_replies: set[asyncio.Task] = set()
+        self._compact_workers: dict[str, asyncio.Task] = {}
         self._active_shells = {}
         self._selecting: dict[tuple[str, str], int] = {}
         self.queue_changed = asyncio.Event()
@@ -176,7 +178,7 @@ class Sessions:
             return await self._detail(record) if record is not None else None
 
     async def reply(self, owner: str, body: ChatRequest, agent: Agent[None, str],
-                    resolve_model: ModelResolver) -> ChatResponse | None:
+                    resolve_model: ModelResolver, catalog=None) -> ChatResponse | None:
         session_id = body.session_id or uuid4()
         key = str(session_id)
         async with self._edits.setdefault(key, asyncio.Lock()):
@@ -186,6 +188,8 @@ class Sessions:
                     raise UnknownSession
                 if is_stopping(record):
                     raise HTTPException(409, "会话正在中止。")
+                if operation := (record.metadata or {}).get("moegal_compact_pending"):
+                    self._start_compaction(record, operation, agent, catalog)
             pending = self._generate_reply(key, owner, body, agent, resolve_model)
             worker = self._start_reply(key, pending, owner, body.workspace_id if body.session_id is None else None)
         try:
@@ -228,7 +232,7 @@ class Sessions:
                                   active_shells=self._active_shells, session_id=key)
             previous = switched_from(last_user_model(conversation.messages), choice)
             run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)),
-                          switched_from=previous)
+                          switched_from=previous, compaction=await self.store.compaction(key, choice))
             result = await run.reply(body.message, conversation)
 
             result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
@@ -237,7 +241,7 @@ class Sessions:
                 result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
             self._saving_replies.add(asyncio.current_task())
             async with self._edits.setdefault(key, asyncio.Lock()):
-                await self.store.save(result, scope=owner)
+                await self.store.save_reply(result, run.compaction, scope=owner)
             if first_answer:
                 self._start_title(key, body.message, result.output, expected_title=existing_title)
             else:
@@ -245,7 +249,92 @@ class Sessions:
             return result.output
 
     def _busy(self, key: str) -> bool:
-        return self._lock_for(key).locked() or any(k == key for k, _ in self._live)
+        return (self._lock_for(key).locked() or any(k == key for k, _ in self._live)
+                or any(session == key and not task.done() for task, (session, _, _) in self._workers.items()))
+
+    async def request_compaction(self, owner, key, operation_id, resolve_model, agent, catalog):
+        edit = self._edits.setdefault(key, asyncio.Lock())
+        async with edit:
+            record = await self.store.owned_record(key, owner)
+            if not record:
+                raise UnknownSession
+            metadata = record.metadata or {}
+            if operation_id in metadata.get("moegal_compact_ids", []):
+                return await self._detail(record)
+            if metadata.get("moegal_compact_pending"):
+                ids = [*metadata.get("moegal_compact_ids", []), operation_id]
+                record = await self.store.update(key, metadata={**metadata, "moegal_compact_ids": ids})
+                return await self._detail(record)
+            epoch = metadata.get("moegal_stop")
+        choice, _ = await resolve_model()
+        async with edit:
+            record = await self.store.owned_record(key, owner)
+            if not record:
+                raise UnknownSession
+            metadata = dict(record.metadata or {})
+            ids = metadata.get("moegal_compact_ids", [])
+            if operation_id in ids:
+                return await self._detail(record)
+            if is_stopping(record) or metadata.get("moegal_stop") != epoch:
+                raise HTTPException(409, "会话已中止或正在中止。")
+            if not record.head_id and not self._busy(key):
+                raise HTTPException(409, "暂无可以压缩的对话。")
+            operation = metadata.get("moegal_compact_pending")
+            if not operation:
+                operation = {"id": operation_id, "model": choice.model_dump()}
+                metadata.update(moegal_compact_pending=operation, moegal_compact_status="queued")
+            metadata["moegal_compact_ids"] = [*ids, operation_id]
+            record = await self.store.update(key, metadata=metadata)
+            self._start_compaction(record, operation, agent, catalog)
+            self._notify(key)
+            return await self._detail(record)
+
+    def _start_compaction(self, record, operation, agent, catalog):
+        key = record.conversation_id
+        if key in self._compact_workers and not self._compact_workers[key].done():
+            return
+        task = self._start_reply(key, self._manual_compaction(key, record.scope, operation, agent, catalog),
+                                 record.scope, None)
+        self._compact_workers[key] = task
+        def finished(worker):
+            if self._compact_workers.get(key) is worker:
+                del self._compact_workers[key]
+            if not worker.cancelled() and (error := worker.exception()):
+                logger.warning("Compaction worker for %s failed (%s)", key, type(error).__name__)
+        task.add_done_callback(finished)
+
+    async def _manual_compaction(self, key, owner, operation, agent, catalog):
+        edit = self._edits.setdefault(key, asyncio.Lock())
+        async with self._lock_for(key):
+            async with edit:
+                record = await self.store.owned_record(key, owner)
+                if not record or (record.metadata or {}).get("moegal_compact_pending") != operation:
+                    return
+                await self.store.update(key, metadata={**record.metadata, "moegal_compact_status": "running"})
+                self._notify(key)
+            choice = ModelOption.model_validate(operation["model"])
+            context = await self.store.compaction(key, choice)
+            try:
+                model = agent.model if choice.id == DEFAULT_MODEL else OpenAIChatModel(choice.id, provider=catalog.provider)
+                history = await self.store.read_history(record.head_id)
+                messages = context.project([entry.message for entry in history])
+                context.view = await context.reduce(messages, model, "manual")
+                status = "completed" if context.stats else "unchanged"
+            except Exception as exc:
+                status = "failed"
+                logger.warning("Manual compaction for %s failed (%s)", key, type(exc).__name__)
+            async with edit, self.jobs.pool.acquire() as db, db.transaction():
+                row = await db.fetchrow("""SELECT head_id,metadata FROM moegal_conv_records
+                    WHERE conversation_id=$1 AND scope=$2 FOR UPDATE""", key, owner)
+                metadata = json.loads(row["metadata"]) if row else {}
+                if metadata.get("moegal_compact_pending") != operation or row["head_id"] != record.head_id:
+                    return
+                del metadata["moegal_compact_pending"]
+                metadata["moegal_compact_status"] = status
+                await db.execute("UPDATE moegal_conv_records SET metadata=$2 WHERE conversation_id=$1", key, json.dumps(metadata))
+                if status == "completed":
+                    await self.store.write_checkpoint(db, key, record.head_id, context)
+            self._notify(key)
 
     def _stop_context(self, record, prompted_at):
         if record and (record.metadata or {}).get("moegal_stop"):
@@ -360,7 +449,8 @@ class Sessions:
                     return await self._detail(record)
                 if wake_job:
                     job = await self.jobs.scoped(owner, key, wake_job)
-                    if job["suppress_wake"] or job["delivered"] >= stage or job["wake_failed"] >= stage or queue or self._busy(key) or is_stopping(record):
+                    if (job["suppress_wake"] or job["delivered"] >= stage or job["wake_failed"] >= stage or queue
+                            or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         return None
                 files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
                                                "workspace_id" in body.model_fields_set)
@@ -382,7 +472,7 @@ class Sessions:
 
                 if selection is not None:
                     choice, model = selection
-                    if not wake_job and record and (queue or self._busy(key) or is_stopping(record)):
+                    if not wake_job and record and (queue or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         if existing:
                             raise ConversationConflict(key)
                         item = QueuedMessage(id=tid, user=body.message, model=choice)
@@ -475,6 +565,8 @@ class Sessions:
         view = turn.model_copy(update={"tasks": previous.tasks}) if previous else turn.model_copy()
         return SessionDetail(**session_summary(record, self._live, self._titles).model_dump(),
                              context_usage=detail.context_usage if detail else None,
+                             last_compaction=metadata.get("moegal_last_compaction"),
+                             compaction_status=metadata.get("moegal_compact_status"),
                              last_reply_model=last_reply_model, last_stop=metadata.get("moegal_stop"),
                              queued_messages=detail.queued_messages if detail else [],
                              tasks_pending=bool(detail and detail.tasks_pending),
@@ -516,6 +608,7 @@ class Sessions:
             async with self._lock_for(key):
                 conversation = await self.store.load(key, scope=run.owner)
                 assert conversation is not None
+                run = replace(run, compaction=await self.store.compaction(key, run.choice))
                 first = not conversation.messages
                 if not turn.task_update:
                     # A synchronous reply can commit between admission and acquisition of the generation lock.
@@ -544,7 +637,7 @@ class Sessions:
                     result.response.metadata["moegal_reply_prefix"] = turn.assistant[:-len(result.output)]
                 self._saving_replies.add(asyncio.current_task())
                 async with self._edits.setdefault(key, asyncio.Lock()):
-                    await self.store.save(result)
+                    await self.store.save_reply(result, run.compaction)
                     turn.assistant = result.response.metadata.get("moegal_reply_prefix", "") + result.output
                     turn.status = "completed"
                 if first and not turn.task_update:
@@ -552,6 +645,8 @@ class Sessions:
         except asyncio.CancelledError:
             turn.error = turn.error or "interrupted"
             raise
+        except ContextWindowFull:
+            turn.error = "context_window_full"
         except Exception as exc:
             turn.error = turn.error or ("model_unavailable" if isinstance(exc, ModelNotFoundError) else "generation_failed")
             logger.warning("Reply generation for %s failed (%s)", key, type(exc).__name__)
@@ -628,7 +723,12 @@ class Sessions:
                     if self._busy(key):
                         continue
                     record = await self.store.owned_record(key, owner)
-                    if not record or is_stopping(record) or not (record.metadata or {}).get("moegal_queue"):
+                    if not record or is_stopping(record):
+                        continue
+                    if operation := (record.metadata or {}).get("moegal_compact_pending"):
+                        self._start_compaction(record, operation, agent, catalog)
+                        continue
+                    if not (record.metadata or {}).get("moegal_queue"):
                         continue
                     detail = await self._detail(record)
                     message = detail.queued_messages[0]

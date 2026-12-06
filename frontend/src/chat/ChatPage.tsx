@@ -143,9 +143,16 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
           )}
           {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法保存草稿和待发送消息。</p>}
           <MessageQueue key={chat.sessionId} messages={chat.queuedMessages} onCancel={chat.cancelQueued} inputRef={inputRef} />
-          <ChatComposer
+          {chat.compactionStatus && <p className="compact-status" role="status">{{
+            queued: "已安排压缩，将在下一条待发送消息前执行。", running: "正在压缩上下文…",
+            unchanged: "当前没有可进一步压缩的历史。", failed: "上下文压缩失败，可用 /compact 重试。",
+            completed: "上下文已压缩。",
+          }[chat.compactionStatus]}</p>}
+          <ChatComposer key={"composer-" + chat.sessionId}
             draft={chat.draft} busy={chat.busy} submitting={chat.submitting}
-            canStop={!!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
+            canCompact={!!chat.sessionId && !chat.compactPending && chat.turns.some(t => t.status !== "failed")}
+            onCompact={chat.compactContext}
+            canStop={chat.compactPending || !!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
             stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
@@ -156,7 +163,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
               disabled={chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"}
               onRefresh={refresh} onSelect={chat.selectModel}
             />
-            <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} newChat={showWelcome}
+            <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} lastCompaction={chat.lastCompaction} newChat={showWelcome}
               selectedModelId={chat.selectedModel?.id} />
           </ChatComposer>
         </div>

@@ -6,8 +6,9 @@ from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 
 from ..auth.http import authenticated_stream
 from ..auth.routes import CurrentUser
+from ..harness.compaction import ContextWindowFull
 from ..models.selection import chat_catalog, select_model, unavailable_model
-from .schemas import ChatRequest, ChatResponse, SessionDetail, SessionList, StopReceipt, TurnInput
+from .schemas import ChatRequest, ChatResponse, CompactRequest, SessionDetail, SessionList, StopReceipt, TurnInput
 from .service import Sessions
 
 router = APIRouter()
@@ -18,7 +19,9 @@ async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatRe
     sessions: Sessions = request.app.state.sessions
     try:
         result = await sessions.reply(user.id, body, request.app.state.agent,
-                                      lambda: select_model(chat_catalog(request), body.model))
+                                      lambda: select_model(chat_catalog(request), body.model), request.app.state.catalog)
+    except ContextWindowFull as error:
+        raise HTTPException(422, detail={"code": "context_window_full", "message": str(error)}) from None
     except AgentRunError as error:
         if body.model is not None and isinstance(error, ModelNotFoundError):
             raise unavailable_model() from None
@@ -53,6 +56,14 @@ async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request:
     if detail is None:
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail
+
+
+@router.post("/sessions/{session_id}/compact", status_code=202, summary="压缩当前会话的模型上下文")
+async def compact(session_id: UUID, body: CompactRequest, request: Request, user: CurrentUser) -> SessionDetail:
+    catalog = chat_catalog(request)
+    return await request.app.state.sessions.request_compaction(
+        user.id, str(session_id), str(body.request_id), lambda: select_model(catalog, body.model),
+        request.app.state.agent, catalog)
 
 
 @router.put("/sessions/{session_id}/stops/{operation_id}", summary="中止当前聊天的回复和任务")

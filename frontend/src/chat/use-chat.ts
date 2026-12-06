@@ -37,14 +37,16 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
   const detailRequest = useRef<AbortController | null>(null)
   const sends = useRef(new Map<string, AbortController>())
   const deletions = useRef<BroadcastChannel | null>(null)
+  const compactChanges = useRef<BroadcastChannel | null>(null)
   const selected = detail?.session_id === id ? detail : null
   // 同一聊天可以被拼进错误的项目地址。先比较服务端的实际归属，再展示正文或订阅事件。
   const correctPath = selected && (selected.workspace_id ?? null) !== workspaceId
     ? chatPath(selected.workspace_id ?? null, selected.session_id) : null
   const visible = correctPath ? null : selected
+  const compactPending = visible?.compaction_status === "queued" || visible?.compaction_status === "running"
   const needsStream = !!visible && detailStatus === "ready"
     && (visible.title_pending || visible.tasks_pending || visible.last_stop?.outcome === "stopping"
-      || !!visible.queued_messages?.length || visible.turns.some(turn => turn.status === "streaming"))
+      || compactPending || !!visible.queued_messages?.length || visible.turns.some(turn => turn.status === "streaming"))
   const history = useSessions(needsStream ? id : null)
   const { upsert, remove, wasRemoved, refresh: refreshHistory } = history
   const models = useModelCatalog()
@@ -288,7 +290,35 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = { ...turns[index], ...optimistic, created_at: turns[index].created_at }
   }
   const stopping = visible?.last_stop?.outcome === "stopping"
-  const busy = stopping || (!!unconfirmed && !error) || !!visible?.queued_messages?.length || turns.some(t => t.status === "streaming")
+  const busy = stopping || compactPending || (!!unconfirmed && !error) || !!visible?.queued_messages?.length || turns.some(t => t.status === "streaming")
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return
+    const channel = new BroadcastChannel("moegal.compaction." + user.id)
+    compactChanges.current = channel
+    channel.onmessage = event => { if (event.data === route.current.id) void loadDetail(event.data) }
+    return () => { compactChanges.current = null; channel.close() }
+  }, [user.id, loadDetail])
+
+  async function compactContext() {
+    if (!id || !selectedModel) return
+    const previous = current.current
+    const requestId = previous.compactRequests?.[id] ?? crypto.randomUUID()
+    save({ ...previous, compactRequests: { ...previous.compactRequests, [id]: requestId } })
+    const response = await accountFetch(sessionPath(id) + "/compact", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: requestId, model: selectedModel.id }),
+    })
+    if (!response.ok) throw new Error("压缩请求未确认，请重试。")
+    const state = current.current
+    const compactRequests = { ...state.compactRequests }
+    delete compactRequests[id]
+    const drafts = { ...state.drafts }
+    if (drafts[id] === draft) delete drafts[id]
+    save({ ...state, compactRequests, drafts })
+    compactChanges.current?.postMessage(id)
+    if (route.current.id === id) await loadDetail(id)
+  }
 
   async function stopChat(operation: string): Promise<StopReceipt> {
     if (!id) throw new Error("会话不存在。")
@@ -388,6 +418,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     submitting: !!unconfirmed && !error,
     needsDeliveryRetry: !!error && !!unconfirmed?.uncertain && draft.trim() !== unconfirmed.user,
     queuedMessages: visible?.queued_messages ?? [], cancelQueued, stopChat, lastStop: visible?.last_stop,
+    compactContext, compactPending, compactionStatus: visible?.compaction_status, lastCompaction: visible?.last_compaction,
     hasLiveReply: visible?.turns.some(turn => turn.status === "streaming"),
     setDraft, newChat, selectWorkspace, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },

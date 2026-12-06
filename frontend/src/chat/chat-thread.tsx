@@ -188,7 +188,8 @@ export function ChatThread({ turns, preview, tasks, onShowTask, onRetry, canRetr
                     <TurnContent turn={turn} notices={inline.get(turn.id) ?? []} onShow={onShowTask} />
                     {turn.error === "user_stopped" ? <p className="stopped-reply">用户已中止</p> : turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
-                        <span>{turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"
+                        <span>{turn.error === "context_window_full" ? "当前请求超过上下文窗口，请缩短提问或选择窗口更大的模型。"
+                          : turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"
                           : turn.executions?.length ? "回答未完成。命令记录已保存。" : "回复已中断。"}</span>
                         <button type="button" onClick={() => onRetry(turn)} disabled={!canRetry}>
                           {turn.executions?.length ? "继续回答" : "重新生成"}

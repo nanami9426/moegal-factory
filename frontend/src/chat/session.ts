@@ -74,6 +74,8 @@ export function isStopReceipt(value: unknown): value is StopReceipt {
 }
 
 export interface SessionDetail extends SessionSummary {
+  compaction_status?: "queued" | "running" | "completed" | "unchanged" | "failed" | null
+  last_compaction?: CompactionStats | null
   context_usage?: ContextUsage | null
   last_reply_model?: ModelOption | null
   last_stop?: StopReceipt | null
@@ -81,6 +83,13 @@ export interface SessionDetail extends SessionSummary {
   unattached_tasks?: BackgroundTask[]
   tasks_pending?: boolean
   turns: Turn[]
+}
+
+export interface CompactionStats {
+  at: string
+  trigger: "auto" | "overflow" | "manual"
+  before_tokens: number
+  after_tokens: number
 }
 
 export interface ContextUsage {
@@ -135,12 +144,23 @@ export function isTurn(value: unknown): value is Turn {
 
 export function isDetail(value: unknown, id: string): value is SessionDetail {
   return isSummary(value) && value.session_id === id
+    && (!("compaction_status" in value) || value.compaction_status == null
+      || ["queued", "running", "completed", "unchanged", "failed"].includes(String(value.compaction_status)))
+    && (!("last_compaction" in value) || value.last_compaction == null || isCompaction(value.last_compaction))
     && (!("context_usage" in value) || value.context_usage == null || isContextUsage(value.context_usage))
     && (!("last_reply_model" in value) || value.last_reply_model === null || isModelOption(value.last_reply_model))
     && (!("last_stop" in value) || value.last_stop == null || isStopReceipt(value.last_stop))
     && (!("queued_messages" in value) || (Array.isArray(value.queued_messages) && value.queued_messages.every(
       item => item && typeof item.id === "string" && typeof item.user === "string" && isModelOption(item.model))))
     && "turns" in value && Array.isArray(value.turns) && value.turns.every(isTurn)
+}
+
+function isCompaction(value: unknown): value is CompactionStats {
+  if (!value || typeof value !== "object") return false
+  const stats = value as Partial<CompactionStats>
+  return typeof stats.at === "string" && Number.isFinite(Date.parse(stats.at))
+    && ["auto", "overflow", "manual"].includes(String(stats.trigger))
+    && isTokenCount(stats.before_tokens) && isTokenCount(stats.after_tokens)
 }
 
 export function byActivity(rows: SessionSummary[]) {

@@ -14,6 +14,7 @@ from ..models.catalog import ModelOption
 from ..models.context import model_instructions
 from ..models.usage import ContextBreakdown
 from ..workspaces.client import WorkspaceFiles
+from .compaction import ContextCompaction
 from .shell import Execution
 
 if TYPE_CHECKING:
@@ -32,10 +33,11 @@ class ChatRun:
     jobs: "RunJobs | None" = None
     stop_context: AbstractCapability | None = None
     switched_from: ModelOption | None = None
+    compaction: ContextCompaction | None = None
 
     @property
     def capabilities(self):
-        return [capability for capability in (self.jobs, self.stop_context, ContextBreakdown()) if capability is not None]
+        return [c for c in (self.jobs, self.stop_context, self.compaction, ContextBreakdown()) if c is not None]
 
     def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:
         parts = [UserPromptPart(prompt)]

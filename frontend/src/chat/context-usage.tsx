@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react"
 import { Popover } from "@base-ui/react/popover"
 import { Database } from "lucide-react"
-import type { ContextUsage } from "./session"
+import type { CompactionStats, ContextUsage } from "./session"
 import "./context-usage.css"
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 })
@@ -53,7 +53,8 @@ function UsageDetails({ usage, differentModel }: { usage: ContextUsage; differen
   </>
 }
 
-export function ContextUsageIndicator({ usage, newChat, selectedModelId }: {
+export function ContextUsageIndicator({ usage, lastCompaction, newChat, selectedModelId }: {
+  lastCompaction?: CompactionStats | null
   usage?: ContextUsage | null
   newChat: boolean
   selectedModelId?: string
@@ -80,6 +81,14 @@ export function ContextUsageIndicator({ usage, newChat, selectedModelId }: {
         <Popover.Popup className="usage-card" aria-label="上下文用量明细" initialFocus={false} finalFocus={false}>
           {usage ? <UsageDetails usage={usage} differentModel={!!selectedModelId && selectedModelId !== usage.model.id} />
             : <p>{newChat ? "首轮回复后显示用量" : "暂无用量数据"}</p>}
+          {lastCompaction && <>
+            <div className="usage-heading usage-total"><strong>最近压缩</strong>
+              <span>{{ auto: "自动压缩", overflow: "超限重试", manual: "手动压缩" }[lastCompaction.trigger]}</span></div>
+            <dl className="usage-rows">
+              <div><dt>时间</dt><dd>{new Date(lastCompaction.at).toLocaleString("zh-CN")}</dd></div>
+              <div><dt>估算用量</dt><dd>{tokens(lastCompaction.before_tokens)} → {tokens(lastCompaction.after_tokens)}</dd></div>
+            </dl>
+          </>}
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

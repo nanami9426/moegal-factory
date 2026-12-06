@@ -146,6 +146,8 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
         turns[tid] = turn
     context_usage = ContextUsage.from_response(*last_completion) if last_completion else None
     return SessionDetail(**summary.model_dump(), context_usage=context_usage, last_reply_model=last_user_model,
+                         last_compaction=(record.metadata or {}).get("moegal_last_compaction"),
+                         compaction_status=(record.metadata or {}).get("moegal_compact_status"),
                          last_stop=(record.metadata or {}).get("moegal_stop"),
                          queued_messages=(record.metadata or {}).get("moegal_queue", []),
                          turns=sorted(turns.values(), key=lambda turn: turn.created_at))
