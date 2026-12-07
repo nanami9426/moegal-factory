@@ -15,7 +15,7 @@ sudo python3 ../deploy.py filesystem install
 sudo python3 ../deploy.py filesystem status
 ```
 
-首次初始化生成随机令牌，再次初始化保留原配置。将令牌填入 Harness 的 `[filesystem].token`。安装器在本目录安装锁定依赖，创建 `moegal-files` 专用账号和工作区，按 TOML 生成 systemd 注册并启用开机启动。代码与配置由管理员管理，服务账号只读配置，工作区权限为 `0700`。默认只监听回环地址，远程 Harness 可使用 [项目自带的 SSH 隧道](../README.md#连接仅监听本机的-ecs-服务)。
+首次初始化生成随机令牌，再次初始化保留原配置。将令牌填入 Harness 的 `[filesystem].token`。安装器在本目录安装锁定依赖，创建 `moegal-files` 专用账号和工作区，按 TOML 生成 systemd 注册并启用开机启动。代码与配置由管理员管理，服务账号只读配置，工作区权限为 `0700`。默认只监听回环地址，远程 Harness 可使用 [项目自带的 SSH 隧道](../docs/deployment.md#ssh-转发)。
 
 ## 配置在哪里，有什么用
 

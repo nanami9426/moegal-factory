@@ -1,0 +1,66 @@
+# 上下文管理
+
+[项目 Wiki](README.md)
+
+长对话中，页面仍显示原始聊天，模型的一次请求则可以只带早期摘要、近期消息和当前任务需要的通知。理解一次压缩，要分别看它何时发生、模型随后收到了什么，以及这份较短的历史是否保存成功。
+
+## 何时触发
+
+| 入口 | 条件与处理 |
+| --- | --- |
+| 自动 | 每次请求回复模型前估算上下文用量。达到模型窗口的 80%，或达到「窗口减去请求指定的最大输出 token 数」时，先精简旧消息。如果估算仍超过或达到门槛，再尝试摘要旧对话。 |
+| 手动 | 在输入框键入 `/`，选择「压缩上下文」或按 Enter。Esc 收起命令栏，`/workspace/file` 等路径仍可照常发送。也可调用 `POST /sessions/{id}/compact`，传入 UUID 格式的 `request_id` 和可选的 `model`。同一操作重试沿用 ID。回复期间提交的压缩会等本轮结束，并排在下一条待发消息前。 |
+| 上游报超窗 | 收到可识别的上下文过长错误时，缩短近期保留范围，对同一步模型请求重试一次。已执行的工具结果可继续使用。若无法缩短或再次超窗，会提示缩短提问或选择更大的窗口。 |
+
+`ContextCompaction` 从尾部按估算 token 划出近期消息，通常以窗口和当前消息大小两者中较小值的 16% 为目标，超窗重试时用 8%。边界以整条消息为单位，手动压缩还会保护从最近用户提问起的内容。[触发条件与边界算法](../moegal_factory/harness/compaction.py)
+
+## 哪些内容会缩短
+
+1. **先精简旧工具结果。** 旧 `read_file` 的路径和版本都与后一次读取相同时，用提示替换前一次的重复正文。旧 `run_command` 的过长标准输出或错误保留开头和末尾，原有工具调用 ID 继续配对。
+2. **再处理旧后台任务。** 终态通知落在近期范围外，且收到它的那一轮已经保存最终回复时，才折叠该任务。旧提交提醒可省去，终态保留任务 ID、状态及退出码等结构化字段，移除重复原始提问和大段输出。失败等非成功终态有标准错误时保留末尾至多 256 个字符。未获最终回复的当前失败通知保留原文，即使本轮工具调用已经跨过压缩边界。[终态精简逻辑](../moegal_factory/chat/jobs.py)
+3. **需要时让当前模型写摘要。** 摘要提示要求保留用户目标、约束、已有决定、文件版本、关键结果、错误及待办。`_carry_events_and_prompt` 检查摘要遗漏的最近用户提问和结构化事件，从精简后的消息里取出原文，插入摘要之后。只有回填后确实比精简视图更短，才采用这份摘要。
+
+当前实现仍会**逐条保留旧后台任务的终态通知**。任务越多，短通知也可能越多。模型需要详细输出时，可用 `search_tasks` 搜索后调用 `get_task_result`。[历史任务回查案例](tasks.md#找回上周导出的警告)
+
+## 上游模型收到的消息
+
+假设正在排查导出失败。用户说「只查原因，别重新导出」，任务报错 `Missing bone: Root`，Agent 已开始读取 `rig.json`。假设早期摘要只写了「正在排查女主待机动作导出失败」。下面用项目的 DeepSeek 适配器和本地模拟上游构造同一请求，两段 JSON 都截取 `messages` 中**摘要之后、`read_file` 结果之前**的部分。
+
+跳过回填时，这段只剩下读取配置的工具调用。
+
+```json
+[
+  {
+    "role": "assistant", "content": null, "reasoning_content": "",
+    "tool_calls": [{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"rig.json\"}"}}]
+  }
+]
+```
+
+当前实现调用 `_carry_events_and_prompt` 后，同一位置多出两条消息，分别是用户原话和后台通知。
+
+```json
+[
+  {"role":"user","content":"只查原因，别重新导出。"},
+  {
+    "role": "user",
+    "content": [
+      {"text":"<background_task job_id=\"00000000-0000-4000-8000-000000000200\" stage=\"2\">","type":"text"},
+      {"text":"{\"description\": \"导出女主待机动作\", \"state\": \"failed\", \"result\": {\"exit_code\": 1, \"stderr\": \"Missing bone: Root\"}, \"original_request\": \"导出女主待机动作。\"}","type":"text"},
+      {"text":"</background_task>","type":"text"}
+    ]
+  },
+  {
+    "role": "assistant", "content": null, "reasoning_content": "",
+    "tool_calls": [{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"rig.json\"}"}}]
+  }
+]
+```
+
+这样，下一步模型可以用具体报错核对配置，同时遵守「别重新导出」。后台通知在上游使用 `role: "user"`，用 `<background_task>` 标明来源。已经保留在近期消息中的原话或通知会跳过回填。[工具跨越压缩边界及通知回填测试](../tests/test_compaction.py)
+
+## 保存、恢复与用量
+
+PostgreSQL 分开保存原始会话记录与压缩检查点。自动压缩随成功回复一起提交。手动压缩在有变化时保存。检查点记录对应的历史位置，恢复时先核对它是否属于当前历史，再把后续的新消息接到压缩视图后。想知道某一次是否确实写入，可以在[对话轨迹](trajectory.md)中查看检查点状态。[保存和恢复实现](../moegal_factory/chat/store.py)
+
+模型选择器旁的圆环显示最近一次成功回复的上下文比例，一轮多次模型调用取最后一次的输入和输出。切换模型后保留上次读数，直到新回复完成。悬浮、聚焦或轻点可查看窗口容量、缓存命中率和 token 明细，带 `~` 的系统指令、工具定义和消息分类为估算。窗口容量来自 `context_window`，会话详情的 `context_usage`、`last_compaction` 提供用量和最近一次压缩的时间、触发方式与前后估算。[用量计算](../moegal_factory/models/usage.py) · [压缩浏览器测试](../frontend/tests/compaction.spec.ts) · [圆环测试](../frontend/tests/context-usage.spec.ts)
