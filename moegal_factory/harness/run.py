@@ -15,6 +15,7 @@ from ..models.context import model_instructions
 from ..models.usage import ContextBreakdown
 from ..workspaces.client import WorkspaceFiles
 from .compaction import ContextCompaction
+from .trajectory import trace_scope
 from .shell import Execution
 
 if TYPE_CHECKING:
@@ -36,8 +37,12 @@ class ChatRun:
     compaction: ContextCompaction | None = None
 
     @property
+    def trace(self):
+        return self.compaction.trace if self.compaction else None
+
+    @property
     def capabilities(self):
-        return [c for c in (self.jobs, self.stop_context, self.compaction, ContextBreakdown()) if c is not None]
+        return [c for c in (self.jobs, self.stop_context, self.compaction, ContextBreakdown(), self.trace) if c is not None]
 
     def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:
         parts = [UserPromptPart(prompt)]
@@ -56,17 +61,21 @@ class ChatRun:
         user_prompt, conversation = self._prepare_prompt(prompt, conversation)
         async with self.tools as toolsets:
             return await self.agent.run(user_prompt, conversation=conversation, model=self.model, toolsets=toolsets,
-                                        run_id=self.jobs.tid if self.jobs else None, capabilities=self.capabilities,
+                                        run_id=self.trace.turn if self.trace else (self.jobs.tid if self.jobs else None),
+                                        capabilities=self.capabilities,
                                         instructions=model_instructions(self.choice))
 
     @asynccontextmanager
     async def stream(self, prompt: str, conversation: Conversation, turn_id: str):
         user_prompt, conversation = self._prepare_prompt(prompt, conversation)
-        async with self.tools as toolsets:
-            async with self.agent.run_stream_events(user_prompt, conversation=conversation, model=self.model, run_id=turn_id,
-                                                    toolsets=toolsets, capabilities=self.capabilities,
-                                                    instructions=model_instructions(self.choice)) as events:
-                yield events
+        # The SDK opens a streaming HTTP request in the consumer task and runs
+        # model hooks in a sibling task. Both inherit the same request-local trace.
+        with trace_scope(self.trace):
+            async with self.tools as toolsets:
+                async with self.agent.run_stream_events(user_prompt, conversation=conversation, model=self.model, run_id=turn_id,
+                                                        toolsets=toolsets, capabilities=self.capabilities,
+                                                        instructions=model_instructions(self.choice)) as events:
+                    yield events
 
     async def answer_from_commands(self, prompt: str, conversation: Conversation, turn_id: str,
                                    executions: list[Execution], captured: list[ModelMessage]):

@@ -287,6 +287,14 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(live["status"], "streaming")
         self.assertEqual(saved["assistant"], "最终答复。")
         self.assertEqual(len(receipts), 2)
+        rows = (await client.get(path + "/trajectory")).json()["items"]
+        submitted = {r["job"] for r in rows if r["kind"] == "tool" and r["label"] == "submit_command"}
+        ended = {r["job"] for r in rows if r["kind"] == "job" and r["job_state"] == "failed"}
+        notices = {r["id"]: r["job"] for r in rows if r["label"] == "后台任务通知"}
+        injected = {notices[c["id"]] for r in rows for c in r.get("contexts", []) if c["id"] in notices}
+        self.assertEqual(submitted, {r["id"] for r in receipts})
+        self.assertEqual(ended, submitted)
+        self.assertEqual(injected, submitted)
         for receipt in receipts:
             self.assertIn("后台任务提交接口", receipt["error"])
             self.assertIn("404", receipt["error"])

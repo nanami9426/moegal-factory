@@ -19,6 +19,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextWindowFull
 from ..harness.run import ChatRun
+from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..models.context import last_user_model, switched_from
@@ -30,6 +31,7 @@ from .schemas import BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, S
 from .store import ChatStore, SessionDeleted, UnknownSession
 from .stops import StopContext, begin_stop, clear_waiting, finish_stop, is_stopping, write_stop
 from .workspace import select_workspace
+from .trajectory import Trajectories
 
 logger = logging.getLogger(__name__)
 ReplyT = TypeVar("ReplyT")
@@ -37,12 +39,14 @@ ModelResolver = Callable[[], Awaitable[tuple[ModelOption, OpenAIChatModel | None
 
 
 class Sessions:
-    def __init__(self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces, sandbox=None):
+    def __init__(self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces, sandbox=None,
+                 *, trace_secrets=()):
         self.sandbox = sandbox
         self.workspaces = workspaces
         self.store = store
         self._running: dict[str, Turn] = {}
-        self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify, self._notice_position)
+        self.traces = Trajectories(workspaces.pool, trace_secrets)
+        self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify, self._notice_position, self.traces.emit)
         self._title_agent = title_agent
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -233,17 +237,24 @@ class Sessions:
             previous = switched_from(last_user_model(conversation.messages), choice)
             run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)),
                           switched_from=previous, compaction=await self.store.compaction(key, choice))
-            result = await run.reply(body.message, conversation)
-
-            result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
-                                        "moegal_executions": [card.model_dump() for card in executions]}
-            if files and record is None:
-                result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
-            self._saving_replies.add(asyncio.current_task())
-            async with self._edits.setdefault(key, asyncio.Lock()):
-                await self.store.save_reply(result, run.compaction, scope=owner)
+            trace = run.compaction.trace = RunTrace(self.traces.emit, key, jobs.tid if jobs else str(uuid4()))
+            with self.traces.first_turn(key, new=record is None):
+                trace.note("user", "用户提问", body.message)
+                saved = False
+                try:
+                    result = await run.reply(body.message, conversation)
+                    result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
+                                                "moegal_executions": [card.model_dump() for card in executions]}
+                    if files and record is None:
+                        result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
+                    self._saving_replies.add(asyncio.current_task())
+                    async with self._edits.setdefault(key, asyncio.Lock()):
+                        await self.store.save_reply(result, run.compaction, scope=owner)
+                    saved = True
+                finally:
+                    run.compaction.settle(saved)
             if first_answer:
-                self._start_title(key, body.message, result.output, expected_title=existing_title)
+                self._start_title(key, body.message, result.output, expected_title=existing_title, tid=trace.turn)
             else:
                 self._notify(key)
             return result.output
@@ -314,6 +325,7 @@ class Sessions:
                 self._notify(key)
             choice = ModelOption.model_validate(operation["model"])
             context = await self.store.compaction(key, choice)
+            context.trace = RunTrace(self.traces.emit, key, operation["id"], purpose="会话维护")
             try:
                 model = agent.model if choice.id == DEFAULT_MODEL else OpenAIChatModel(choice.id, provider=catalog.provider)
                 history = await self.store.read_history(record.head_id)
@@ -323,17 +335,22 @@ class Sessions:
             except Exception as exc:
                 status = "failed"
                 logger.warning("Manual compaction for %s failed (%s)", key, type(exc).__name__)
-            async with edit, self.jobs.pool.acquire() as db, db.transaction():
-                row = await db.fetchrow("""SELECT head_id,metadata FROM moegal_conv_records
-                    WHERE conversation_id=$1 AND scope=$2 FOR UPDATE""", key, owner)
-                metadata = json.loads(row["metadata"]) if row else {}
-                if metadata.get("moegal_compact_pending") != operation or row["head_id"] != record.head_id:
-                    return
-                del metadata["moegal_compact_pending"]
-                metadata["moegal_compact_status"] = status
-                await db.execute("UPDATE moegal_conv_records SET metadata=$2 WHERE conversation_id=$1", key, json.dumps(metadata))
-                if status == "completed":
-                    await self.store.write_checkpoint(db, key, record.head_id, context)
+            saved = False
+            try:
+                async with edit, self.jobs.pool.acquire() as db, db.transaction():
+                    row = await db.fetchrow("""SELECT head_id,metadata FROM moegal_conv_records
+                        WHERE conversation_id=$1 AND scope=$2 FOR UPDATE""", key, owner)
+                    metadata = json.loads(row["metadata"]) if row else {}
+                    if metadata.get("moegal_compact_pending") != operation or row["head_id"] != record.head_id:
+                        return
+                    del metadata["moegal_compact_pending"]
+                    metadata["moegal_compact_status"] = status
+                    await db.execute("UPDATE moegal_conv_records SET metadata=$2 WHERE conversation_id=$1", key, json.dumps(metadata))
+                    if status == "completed":
+                        await self.store.write_checkpoint(db, key, record.head_id, context)
+                saved = status == "completed"
+            finally:
+                context.settle(saved)
             self._notify(key)
 
     def _stop_context(self, record, prompted_at):
@@ -609,6 +626,9 @@ class Sessions:
                 conversation = await self.store.load(key, scope=run.owner)
                 assert conversation is not None
                 run = replace(run, compaction=await self.store.compaction(key, run.choice))
+                trace = run.compaction.trace = RunTrace(self.traces.emit, key, turn.id, turn.attempt,
+                                                        "后台任务唤醒" if turn.task_update else "回复")
+                trace.note("user", "后台任务唤醒" if turn.task_update else "用户提问", turn.user)
                 first = not conversation.messages
                 if not turn.task_update:
                     # A synchronous reply can commit between admission and acquisition of the generation lock.
@@ -638,10 +658,11 @@ class Sessions:
                 self._saving_replies.add(asyncio.current_task())
                 async with self._edits.setdefault(key, asyncio.Lock()):
                     await self.store.save_reply(result, run.compaction)
+                    run.compaction.settle(True)
                     turn.assistant = result.response.metadata.get("moegal_reply_prefix", "") + result.output
                     turn.status = "completed"
                 if first and not turn.task_update:
-                    self._start_title(key, turn.user, result.output, expected_title=expected_title)
+                    self._start_title(key, turn.user, result.output, expected_title=expected_title, tid=turn.id)
         except asyncio.CancelledError:
             turn.error = turn.error or "interrupted"
             raise
@@ -651,6 +672,8 @@ class Sessions:
             turn.error = turn.error or ("model_unavailable" if isinstance(exc, ModelNotFoundError) else "generation_failed")
             logger.warning("Reply generation for %s failed (%s)", key, type(exc).__name__)
         finally:
+            if run.compaction:
+                run.compaction.settle(False)
             if turn.status != "completed":
                 turn.status = "failed"
                 turn.error = turn.error or "interrupted"
@@ -687,17 +710,17 @@ class Sessions:
         channel = self._channels.setdefault(key, SessionChanges())
         return channel.stream(key, lambda: self.detail(session_id, owner), self._live)
 
-    def _start_title(self, session_id: str, question: str, answer: str, *, expected_title: str | None = None) -> None:
+    def _start_title(self, session_id: str, question: str, answer: str, *, expected_title: str | None = None, tid=None) -> None:
         self._titles[session_id] = asyncio.create_task(
-            self._generate_title(session_id, question, answer, expected_title or first_title(question)))
+            self._generate_title(session_id, question, answer, expected_title or first_title(question), tid))
         self._notify(session_id)
 
-    async def _generate_title(self, session_id: str, question: str, answer: str, expected_title: str) -> None:
+    async def _generate_title(self, session_id: str, question: str, answer: str, expected_title: str, tid=None) -> None:
         try:
             prompt = json.dumps({"提问": question[:1600], "回复": answer[:2000]}, ensure_ascii=False)
             assert self._title_agent is not None
             async with asyncio.timeout(30):
-                result = await self._title_agent.run(prompt)
+                result = await self._title_agent.run(prompt, capabilities=[RunTrace(self.traces.emit, session_id, tid, purpose="自动命名")])
             title = " ".join(result.output.split()).strip('“”"').strip()[:40]
             if title:
                 async with self._edits.setdefault(session_id, asyncio.Lock()):
@@ -800,3 +823,4 @@ class Sessions:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self.traces.flush()

@@ -18,6 +18,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from ..models.catalog import ModelOption
+from .trajectory import error_info, failure_status
 
 
 class ContextWindowFull(AgentRunError):
@@ -100,6 +101,8 @@ class ContextCompaction(AbstractCapability):
         self.session_id = session_id
         self.view = view or []
         self.stats: CompactionStats | None = None
+        self.trace = None
+        self.staged = []
         self._retry_step: tuple[str | None, int] | None = None
         self._prepared: list[ModelMessage] | None = None
 
@@ -120,6 +123,31 @@ class ContextCompaction(AbstractCapability):
         before = estimate_context_tokens(messages, model_request_parameters=params)
         if trigger == "auto" and before < threshold:
             return messages
+        event = self.trace.start("compaction", {"auto": "自动压缩", "manual": "手动压缩", "overflow": "超窗压缩"}[trigger],
+                                 data={"trigger": trigger, "before_tokens": before, "threshold": threshold}) if self.trace else None
+        try:
+            reduced = await self._reduce(messages, model, trigger, params, usage, window, threshold, before)
+        except BaseException as exc:
+            if event:
+                event.finish(failure_status(exc), error=error_info(exc))
+            raise
+        if event:
+            if reduced is messages:
+                event.finish("unchanged")
+            else:
+                event.header["checkpoint"] = "pending"
+                event.finish(output={**self.stats.model_dump(mode="json"), "summary": next(
+                    (p.content for m in reduced for p in m.parts if isinstance(p, CompactionPart)), None)})
+                self.staged.append(event)
+        return reduced
+
+    def settle(self, saved):
+        for event in self.staged:
+            event.header["checkpoint"] = "saved" if saved else "discarded"
+            event.write()
+        self.staged.clear()
+
+    async def _reduce(self, messages, model, trigger, params, usage, window, threshold, before):
         # Manual invocation also works below pressure. Keep roughly the newest fifth
         # of a short conversation, or 16% of the window for a long one.
         size = estimate_token_count(messages)
@@ -136,6 +164,7 @@ class ContextCompaction(AbstractCapability):
         if needs_summary and any(isinstance(m, ModelResponse) for m in reduced[:cutoff]):
             strategy = SummarizingCompaction(keep_messages=len(messages) - cutoff, preserve_first_user_message=False,
                                              tool_return_max_chars=4096,
+                                             summarization_capabilities=[self.trace.child("压缩摘要")] if self.trace else [],
                                              model_settings={"max_tokens": max(1, min(4096, window // 12))})
             try:
                 summary = await compact_now(strategy, reduced, model=model, focus=SUMMARY_FOCUS,

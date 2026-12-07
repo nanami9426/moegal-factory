@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import DataCapabilityPart, OperatorSource
+from ..harness.trajectory import RunTrace
 
 ACTIVE = {"submitting", "queued", "starting", "running"}
 TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
@@ -58,8 +59,9 @@ def task_view(row):
 
 
 class JobQueue:
-    def __init__(self, pool, client, notify, notice_position=None):
+    def __init__(self, pool, client, notify, notice_position=None, trace=None):
         self.notice_position = notice_position
+        self.trace = trace
         self.pool, self.client, self.notify = pool, client, notify
         self.locks = WeakValueDictionary()
         self.poll_slots = asyncio.Semaphore(8)
@@ -142,6 +144,9 @@ class JobQueue:
                 if updated is None:
                     # A concurrent stop, completion or session deletion took precedence.
                     return await self.pool.fetchrow("SELECT * FROM moegal_jobs WHERE id=$1", job)
+                if self.trace and row["state"] not in TERMINAL and state in TERMINAL and not updated["discarded"]:
+                    trace = RunTrace(self.trace, row["session_id"], row["turn_id"], purpose="后台任务")
+                    trace.note("job", row["description"], task_view(updated), job=row["id"], job_state=state)
                 row = updated
                 self.notify(row["session_id"])
             return row

@@ -7,6 +7,7 @@ from uuid import UUID
 import asyncpg
 import httpx
 from fastapi import FastAPI
+from pydantic_ai.models import create_async_httpx2_client
 
 from .auth.http import install_auth
 from .auth.routes import router as auth_router
@@ -18,6 +19,7 @@ from .config import ROOT, Settings
 from .tunnel import open_tunnel
 from .database import initialize
 from .harness.agent import MissingProviderKey, create_agent, create_provider, create_title_agent
+from .harness.trajectory import upstream_request, upstream_response
 from .http import install_http_handlers
 from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
@@ -104,7 +106,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.auth = AuthStore(pool)
         app.state.workspaces = Workspaces(pool, client)
         try:
-            provider = create_provider(settings.model.api_key.get_secret_value())
+            upstream = await stack.enter_async_context(create_async_httpx2_client())
+            upstream.event_hooks["request"].append(upstream_request)
+            upstream.event_hooks["response"].append(upstream_response)
+            provider = create_provider(settings.model.api_key.get_secret_value(), upstream)
         except MissingProviderKey:
             app.state.agent = app.state.catalog = title_agent = None
         else:
@@ -114,7 +119,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         store = ChatStore(pool)
         await store.install_guard()
         sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox)) if settings.sandbox.enabled else None
-        sessions = Sessions(store, title_agent, app.state.workspaces, sandbox)
+        secrets = (settings.model.api_key, settings.filesystem.token, settings.sandbox.token, settings.database.dsn)
+        sessions = Sessions(store, title_agent, app.state.workspaces, sandbox,
+                            trace_secrets=[value.get_secret_value() for value in secrets])
+        await sessions.traces.install()
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))
         jobs = asyncio.create_task(monitor_jobs(app))

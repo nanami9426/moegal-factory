@@ -1,0 +1,27 @@
+.trajectory { position: relative; flex: 0 0 clamp(340px, 38%, 620px); min-width: 0; display: flex; flex-direction: column; border-inline-start: 1px solid #e5dfe6; background: #fffdfc; }
+.trajectory:focus { outline: none; }
+.trace-heading { display: flex; align-items: center; gap: .6rem; padding: .6rem .85rem; border-bottom: 1px solid #e8e2e8; color: var(--plum); }
+.trace-heading h2 { flex: 1; font-size: .98rem; font-weight: 650; }
+.trace-heading .rail-icon:disabled { opacity: .45; background: transparent; }
+.trace-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; padding: .25rem .85rem 1rem; }
+.trace-turn { margin-top: 1rem; font-size: .92rem; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trace-step, .trace-main small, .trace-state { font-size: .74rem; color: #706572; }
+.trace-step { margin: .6rem 0 .3rem; }
+.trace-entry { border-bottom: 1px solid #eee8ee; }
+.trace-row { display: flex; width: 100%; align-items: center; gap: .55rem; padding: .65rem .25rem; text-align: left; }
+.trace-row:hover, .trace-row[aria-expanded=true] { background: #f6f2f6; }
+.trace-main { flex: 1; min-width: 0; display: grid; gap: .15rem; }
+.trace-main strong { font-size: .85rem; font-weight: 580; overflow-wrap: anywhere; }
+.trace-state[data-state=running] { color: #685086; }
+.trace-state[data-state=failed] { color: #984141; }
+.trace-inspector { padding: .35rem .5rem .7rem; background: #faf7fa; font-size: .8rem; }
+.trace-inspector p { margin-bottom: .35rem; overflow-wrap: anywhere; }
+.trace-payload { margin-top: .35rem; }
+.trace-payload summary { cursor: pointer; padding: .25rem 0; font-weight: 600; }
+.trace-payload pre { max-height: 23rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .6rem; border: 1px solid #e7e1e7; border-radius: .4rem; background: #fff; font-size: .76rem; }
+.trace-previous, .trace-latest { display: flex; align-items: center; justify-content: center; gap: .3rem; padding: .55rem .8rem; font-size: .8rem; color: var(--plum); }
+.trace-latest { border-top: 1px solid #e8e2e8; }
+.trace-link, .trace-notice button { color: var(--plum); text-decoration: underline; }
+.trace-contexts { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .4rem; }
+.trace-notice { font-size: .85rem; padding: .7rem; color: #685f69; }
+@media (max-width: 850px) { .trajectory { position: fixed; inset: 0; z-index: 40; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); } }

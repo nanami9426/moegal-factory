@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MessageCircle, RotateCcw } from "lucide-react"
+import { ListTree, MessageCircle, RotateCcw } from "lucide-react"
 import { useParams } from "react-router"
 import { NotFound } from "@/not-found"
 
@@ -12,6 +12,7 @@ import { StopChatDialog, StopToast } from "./stop-chat"
 import type { StopReceipt } from "./session"
 import { TaskPanel } from "@/chat/task-panel"
 import { TaskSidebar } from "@/chat/task-sidebar"
+import { Trajectory } from "./trajectory"
 import { TaskActionDialog, type TaskAction } from "@/chat/task-action-dialog"
 import { ModelSelector } from "@/models/model-selector"
 import { Monogram } from "@/components/monogram"
@@ -32,6 +33,8 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   const chat = useChat(projects, workspaceId, sessionId)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const taskTrigger = useRef<HTMLButtonElement>(null)
+  const traceTrigger = useRef<HTMLButtonElement>(null)
+  const [traceSession, setTraceSession] = useState<string | null>(null)
   const sidebar = useRef<HTMLElement>(null)
   const origin = useRef<HTMLElement | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -42,12 +45,14 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   const receipt = stopResult && chat.lastStop?.id === stopResult.id ? chat.lastStop : stopResult
   useEffect(() => {
     setSelectedId(null)
+    setTraceSession(null)
     setAction(null)
     setStopDialog(null)
     setStopResult(null)
   }, [chat.sessionId])
 
   function showTask(id: string) {
+    setTraceSession(null)
     origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSelectedId(id)
     sidebar.current?.focus({ preventScroll: true })
@@ -105,6 +110,9 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   return (
     <ChatShell workspaceId={!chat.sessionId || chat.verified ? chat.workspaceId : null} projects={projects} composerRef={inputRef} onCreated={projectCreated}
       fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
+      traceButton={chat.sessionId && chat.verified && <button type="button" className="rail-icon" ref={traceTrigger}
+        aria-label="对话轨迹" title="对话轨迹" aria-expanded={traceSession === chat.sessionId}
+        onClick={() => { setSelectedId(null); setTraceSession(traceSession === chat.sessionId ? null : chat.sessionId) }}><ListTree /></button>}
       taskPanel={chat.sessionId && chat.verified && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
         onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}
       onDelete={chat.deleteSession}>
@@ -168,6 +176,8 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
           </ChatComposer>
         </div>
       </main>
+      {chat.sessionId && traceSession === chat.sessionId && <Trajectory key={chat.sessionId} sessionId={chat.sessionId}
+        turns={chat.turns} onTask={showTask} onClose={() => { setTraceSession(null); traceTrigger.current?.focus() }} />}
       {stopDialog && stopDialog === chat.sessionId && <StopChatDialog input={inputRef} onStop={chat.stopChat}
         onClose={() => setStopDialog(null)} onResult={result => { setStopDialog(null); setStopResult(result) }} />}
       {receipt && receipt.outcome !== "stopping" && <StopToast key={receipt.id} outcome={receipt.outcome} onClose={dismissToast} />}

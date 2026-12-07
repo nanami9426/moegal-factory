@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 
@@ -80,6 +80,40 @@ async def cancel_message(session_id: UUID, turn_id: UUID, request: Request, user
 @router.get("/sessions/{session_id}/tasks/{job}/logs")
 async def task_logs(session_id: UUID, job: UUID, request: Request, user: CurrentUser, after: int = 0):
     return await request.app.state.sessions.jobs.logs(user.id, str(session_id), str(job), max(0, after))
+
+
+async def session_traces(request, session_id, user):
+    sessions = request.app.state.sessions
+    if not await sessions.store.owned_record(str(session_id), user.id):
+        raise HTTPException(404, "会话不存在。")
+    return sessions.traces
+
+
+@router.get("/sessions/{session_id}/trajectory")
+async def trajectory(session_id: UUID, request: Request, user: CurrentUser,
+                     before: str | None = None, limit: int = Query(default=50, ge=1, le=100)):
+    traces = await session_traces(request, session_id, user)
+    return await traces.page(str(session_id), before, limit)
+
+
+@router.get("/sessions/{session_id}/trajectory/events")
+async def trajectory_events(session_id: UUID, request: Request, user: CurrentUser,
+                            after: int = Query(default=0, ge=0, le=2**63-1)):
+    traces = await session_traces(request, session_id, user)
+    last = request.headers.get("last-event-id", "")
+    if last.isascii() and last.isdecimal() and len(last) <= 19 and int(last) < 2**63:
+        after = max(after, int(last))
+    return StreamingResponse(authenticated_stream(request, traces.events(str(session_id), after)), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+@router.get("/sessions/{session_id}/trajectory/{event_id}")
+async def trajectory_detail(session_id: UUID, event_id: str, request: Request, user: CurrentUser,
+                            after_chunk: int = Query(default=0, ge=0, le=2**63-1), include_input: bool = True):
+    traces = await session_traces(request, session_id, user)
+    if item := await traces.detail(str(session_id), event_id, after_chunk, include_input):
+        return item
+    raise HTTPException(404, "轨迹记录不存在。")
 
 
 @router.delete("/sessions/{session_id}/tasks/{job}")

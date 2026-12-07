@@ -102,6 +102,9 @@ class ChatStore(PostgresConversationStore):
         await db.execute("""UPDATE moegal_conv_records SET metadata=(coalesce(metadata::jsonb,'{}')
             || $2::jsonb)::text WHERE conversation_id=$1""", key,
                          json.dumps({"moegal_last_compaction": context.stats.model_dump(mode="json")}))
+        if context.staged:
+            await db.executemany("INSERT INTO moegal_trace_commits VALUES($1,$2) ON CONFLICT DO NOTHING",
+                                 [(key, event.header["id"]) for event in context.staged])
 
     async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
         rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records

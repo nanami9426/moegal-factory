@@ -12,6 +12,7 @@ from pydantic_ai.usage import RequestUsage
 
 from moegal_factory.app import app
 from moegal_factory.harness.compaction import ContextCompaction, ContextWindowFull, _prune
+from moegal_factory.harness.trajectory import RunTrace
 from moegal_factory.models.catalog import ModelOption
 from tests.services import test_services
 
@@ -67,17 +68,26 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
             return ModelResponse(parts=[TextPart("完成")])
 
         cap = ContextCompaction(ModelOption(id="test", name="test", context_window=100000), "test")
+        headers = {}
+        def collect(_, header, data):
+            headers[header["id"]] = header
+        cap.trace = RunTrace(collect, "test", str(uuid4()))
         agent = Agent(FunctionModel(respond))
         @agent.tool_plain
         def execute() -> str:
             executions.append(1)
             return "已执行"
-        result = await agent.run("当前任务", message_history=history(), capabilities=[cap])
+        result = await agent.run("当前任务", message_history=history(), capabilities=[cap, cap.trace])
         self.assertEqual((len(calls), executions, result.output), (2, [1], "完成"))
         self.assertEqual(cap.stats.trigger, "overflow")
         self.assertIn("当前任务", [p.content for p in parts(calls[-1], UserPromptPart)])
         self.assertEqual([p.tool_call_id for p in parts(calls[-1], ToolCallPart)], ["one"])
         self.assertFalse(parts(result.conversation.messages, CompactionPart))
+        attempts = [r for r in headers.values() if r["kind"] == "model" and r["purpose"] == "回复"]
+        self.assertEqual([(r["step"], r["request_attempt"], r["status"]) for r in attempts],
+                         [(1, 1, "completed"), (2, 1, "failed"), (2, 2, "completed")])
+        cap.settle(False)
+        self.assertEqual([r["checkpoint"] for r in headers.values() if r["kind"] == "compaction"], ["discarded"])
 
     async def test_auto_checkpoint_reusable_with_canonical_messages(self):
         seen = []
@@ -145,6 +155,11 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen), 2)
         self.assertTrue(all(len(parts(messages, CompactionPart)) == 1 for messages in seen))
         self.assertEqual(detail["turns"][0]["assistant"], "旧答复。" * 500)
+        rows = (await client.get(path + "/trajectory")).json()["items"]
+        event = next(r for r in rows if r["kind"] == "compaction")
+        self.assertEqual((event["label"], event["checkpoint"]), ("自动压缩", "saved"))
+        self.assertTrue(any(r["kind"] == "model" and r["purpose"] == "压缩摘要" for r in rows))
+        self.assertTrue(any(c["label"] == "压缩摘要" for r in rows for c in r.get("contexts", [])))
 
     async def test_reply_then_one_manual_compaction_then_queued_message(self):
         events = []
@@ -192,6 +207,9 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
                 detail = (await client.get(path)).json()
         self.assertEqual(detail["turns"][-1]["status"], "completed")
         self.assertEqual(events, ["处理中", "摘要", "排队"])
+        rows = (await client.get(path + "/trajectory")).json()["items"]
+        events = [r for r in rows if r["kind"] == "compaction"]
+        self.assertEqual([(r["purpose"], r["checkpoint"]) for r in events], [("会话维护", "saved")])
 
     async def test_restart_uses_checkpoint_and_preserves_transcript(self):
         summaries = []

@@ -9,10 +9,14 @@ class MissingProviderKey(RuntimeError):
     pass
 
 
-def create_provider(api_key: str) -> DeepSeekProvider:
+def create_provider(api_key: str, http_client=None) -> DeepSeekProvider:
     if not api_key.strip():
         raise MissingProviderKey("请在 harness.toml 中配置 model.api_key")
-    return DeepSeekProvider(api_key=api_key)
+    provider = DeepSeekProvider(api_key=api_key, http_client=http_client)
+    if http_client is not None:
+        from .trajectory import upstream_request
+        provider.moegal_wire_trace = upstream_request in http_client.event_hooks["request"]
+    return provider
 
 
 def create_agent(provider: DeepSeekProvider) -> Agent[None, str]:

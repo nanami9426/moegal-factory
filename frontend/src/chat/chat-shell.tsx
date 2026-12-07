@@ -26,6 +26,7 @@ interface ShellProps {
   composerRef: RefObject<HTMLTextAreaElement | null>
   fileRevision: string
   taskPanel: ReactNode
+  traceButton: ReactNode
   children: ReactNode
 }
 
@@ -42,7 +43,7 @@ function HomeLink({ onHome }: { onHome: () => void }) {
   )
 }
 
-interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision" | "taskPanel"> {
+interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision" | "taskPanel" | "traceButton"> {
   onSelect?: () => void
   expanded: Set<string>
   onToggleProject: (id: string) => void
@@ -131,7 +132,7 @@ function Sidebar({ history, activeId, onHome, onNew, onSelect, onDelete, collaps
 }
 
 export function ChatShell({ history, activeId, onHome, onNew, onDelete, children, workspaceId, projects,
-  composerRef, onCreated, fileRevision, taskPanel }: ShellProps) {
+  composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
   const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
   const [collapsed, setCollapsed] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -202,6 +203,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
             <Dialog.Trigger aria-label="打开历史侧栏" className="rail-icon mobile-only"><PanelLeft /></Dialog.Trigger>
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
             <div className="chat-toolbar">
+              {traceButton}
               {workspaceId && <FilePanel key={workspaceId} workspaceId={workspaceId} name={projectName} revision={fileRevision} />}
               {taskPanel}
             </div>
