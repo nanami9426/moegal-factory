@@ -328,9 +328,8 @@ class Sessions:
             context.trace = RunTrace(self.traces.emit, key, operation["id"], purpose="会话维护")
             try:
                 model = agent.model if choice.id == DEFAULT_MODEL else OpenAIChatModel(choice.id, provider=catalog.provider)
-                history = await self.store.read_history(record.head_id)
-                messages = context.project([entry.message for entry in history])
-                context.view = await context.reduce(messages, model, "manual")
+                transcript = [entry.message for entry in await self.store.read_history(record.head_id)]
+                context.view = await context.reduce(context.project(transcript), model, "manual", transcript=transcript)
                 status = "completed" if context.stats else "unchanged"
             except Exception as exc:
                 status = "failed"

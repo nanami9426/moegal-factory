@@ -88,7 +88,7 @@ Harness 在 ECS 宿主机运行或可通过私网直接访问时，设置 `ssh.e
 
 ### 从 Agent 写文件到面板预览
 
-1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。普通回复与流式回复都调用 `prepare_tools()`，为已获授权的项目注册文件工具。启用沙箱后，Agent 可通过 `run_command` 执行短命令，通过 `submit_command` 提交后台任务，并用 `list_tasks` 查询本会话的进度。任务结束后，Harness 会在原会话中继续处理结果。[工具装配](moegal_factory/harness/tools.py) · [沙箱和队列配置](sandbox_service/README.md)
+1. 会话根据项目绑定调用 `Workspaces.open` 校验当前用户。普通回复与流式回复都调用 `prepare_tools()`，为已获授权的项目注册文件工具。启用沙箱后，Agent 可通过 `run_command` 执行短命令，通过 `submit_command` 提交后台任务，并用 `list_tasks` 查询本会话的进度。任务结束后，Harness 会在原会话中继续处理结果。`get_task_result(job_id)` 可回查本会话保存的任务结果，传入 `log_after` 可分页读取沙箱仍保留的日志。[工具装配](moegal_factory/harness/tools.py) · [沙箱和队列配置](sandbox_service/README.md)
 2. 模型调用 `write_file` 时，工具将相对路径、内容和预期版本交给 `WorkspaceFiles.write_file`。路径规则、版本冲突和原子写入都在文件网关处理。[文件客户端](moegal_factory/workspaces/client.py) · [文件网关](filesystem_service/files.py)
 3. 文件面板通过项目的 `/files` 和 `/file` 接口列目录、读正文，服务端重新检查项目归属后访问同一网关。[文件面板](frontend/src/workspaces/file-panel.tsx) · [项目路由](moegal_factory/workspaces/routes.py)
 
@@ -137,6 +137,8 @@ Harness 启动时在已配置的 UTF-8 PostgreSQL 数据库中初始化表结构
 模型选择器右侧的圆环显示最近一次成功回复所用的上下文比例。一轮包含多次工具调用时，取最后一次模型调用的输入和输出。鼠标悬浮、键盘聚焦或轻点圆环可查看窗口容量、缓存命中率和 Token 明细。系统提示词、工具定义和对话消息的分类用量为估算值，以 `~` 标记。切换模型后，圆环保留上次读数，直至新回复完成。模型列表的 `context_window` 和会话详情的 `context_usage` 提供这些数据。
 
 每次向回复模型发请求前，Harness 按所选模型的窗口估算用量。达到窗口的 80%，或剩余空间不足以容纳请求指定的输出额度时，先精简旧的重复文件读取和过长的命令输出。仍有压力时，由同一模型把较早的对话整理成中文摘要。后续请求使用摘要、近期消息和当前提问。PostgreSQL 同时保存压缩检查点和原始聊天记录。圆环详情显示最近一次压缩的时间、触发方式和压缩前后的估算用量。
+
+后台任务的终态通知离开近期消息、且接收通知的那一轮已保存最终回复后，压缩器会合并旧提交提醒，保留任务编号、状态和退出码等结果字段。失败任务额外保留标准错误末尾最多 256 个字符。Agent 可按任务编号回查原结果。
 
 在输入框键入 `/`，点击「压缩上下文」或按 Enter 即可手动压缩。Esc 收起命令栏，`/workspace/file` 等路径可照常发送。回复生成期间提交的压缩会在该轮结束后、下一条排队消息开始前执行。API 客户端可调用 `POST /sessions/{id}/compact`，传入 UUID 格式的 `request_id` 和可选的 `model`。重试同一次操作请使用相同的 ID。
 

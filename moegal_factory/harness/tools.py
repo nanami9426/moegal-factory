@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated
+from uuid import UUID
 
 import httpx
 from pydantic import Field
@@ -100,6 +101,12 @@ async def prepare_tools(
             async def list_tasks() -> dict:
                 """用户询问进度时，查询本会话执行中和排队中的后台任务以及最近的输出。"""
                 return await jobs.list_tasks()
+
+            @command_tools.tool_plain
+            async def get_task_result(job_id: UUID, log_after: Annotated[int, Field(ge=0)] | None = None) -> dict:
+                """按任务编号读取本会话已保存的结果，包括退出码和命令输出。查日志片段时传 log_after=0，
+                后续页传返回的 next_after。日志有保留上限，truncated 表示较早的日志已过期。"""
+                return await jobs.get_task_result(str(job_id), log_after)
 
         toolsets.append(command_tools)
 

@@ -140,6 +140,48 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundChat(unittest.IsolatedAsyncioTestCase):
+    async def test_read_saved_result_and_paged_logs_by_scoped_task_id(self):
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
+        await initialize(pool)
+        owner, session, job = (str(uuid4()) for _ in range(3))
+        log_reads = []
+        def node(req):
+            self.assertEqual((req.method, req.url.path), ("GET", f"/jobs/{owner}/{job}/logs"))
+            after = int(req.url.params["after"])
+            log_reads.append(after)
+            entries = [{"seq": i, "content": str(i)} for i in range(3, 9) if i > after]
+            return httpx.Response(200, json={"entries": entries, "truncated": after < 2})
+
+        client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://sandbox", transport=httpx.MockTransport(node)))
+        queue = JobQueue(pool, lambda: client, lambda _: None)
+        jobs = RunJobs(queue, owner, session, str(uuid4()), None, "test", "回查")
+        await queue.register(job, owner, session, jobs.tid, None, "test", "导出", "render", "导出动作")
+        snapshot = {"result": {"exit_code": 0, "stdout": "saved warning", "stderr": ""}}
+        await pool.execute("UPDATE moegal_jobs SET state='completed', snapshot=$2, delivered=2 WHERE id=$1",
+                           job, json.dumps(snapshot))
+        def respond(messages, _):
+            for part in messages[-1].parts:
+                if isinstance(part, ToolReturnPart):
+                    self.assertEqual(part.content["result"], snapshot["result"])
+                    return ModelResponse(parts=[TextPart(part.content["result"]["stdout"])])
+            return ModelResponse(parts=[ToolCallPart("get_task_result", {"job_id": job})])
+
+        async with prepare_tools(files=None, sandbox=client, owner=owner, executions=[], jobs=jobs) as tools:
+            result = await Agent(FunctionModel(respond)).run("上次导出有什么警告？", toolsets=tools)
+        self.assertEqual(result.output, "saved warning")
+        self.assertEqual(log_reads, [])
+        for other_owner, other_session in [(str(uuid4()), session), (owner, str(uuid4()))]:
+            other = RunJobs(queue, other_owner, other_session, jobs.tid, None, "test", "")
+            for cursor in (None, 0):
+                self.assertEqual(await other.get_task_result(job, cursor), {"error": "任务不存在。"})
+        first = await jobs.get_task_result(job, 0)
+        last = await jobs.get_task_result(job, first["next_after"])
+        self.assertTrue(first["truncated"])
+        self.assertIsNone(last["next_after"])
+        self.assertEqual([e["seq"] for e in first["entries"] + last["entries"]], list(range(3, 9)))
+        self.assertEqual(log_reads, [0, 6])
+
     async def test_chat_stop_confirms_remote_outcomes_and_retries_cleanup(self):
         await self.enterAsyncContext(test_services())
         foreground_started = asyncio.Event()

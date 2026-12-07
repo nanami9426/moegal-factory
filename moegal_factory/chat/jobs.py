@@ -2,7 +2,7 @@
 import asyncio
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 from weakref import WeakValueDictionary
@@ -21,6 +21,23 @@ TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
 class TaskEvent(DataCapabilityPart[str], namespace="moegal", tag="background_task", attributes=("job_id", "stage")):
     job_id: str
     stage: int
+
+    def compact_result(self) -> "TaskEvent":
+        """Keep the outcome and structured result fields; the snapshot holds the original output."""
+        try:
+            data = json.loads(self.content)
+        except (TypeError, ValueError):
+            return self
+        if not isinstance(data, dict) or not isinstance(data.get("state"), str) or data["state"] not in TERMINAL:
+            return self
+        data.pop("original_request", None)
+        data["compacted"] = True
+        if isinstance(result := data.get("result"), dict):
+            result.pop("stdout", None)
+            stderr = result.pop("stderr", None)
+            if data["state"] != "completed" and isinstance(stderr, str) and stderr.strip():
+                result["stderr_tail"] = stderr.strip()[-256:]
+        return replace(self, content=json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
 def wake_id(job, stage=2):
@@ -247,6 +264,18 @@ class RunJobs(AbstractCapability):
             group = {"submitting": "等待提交确认", "queued": "排队中"}.get(task["state"], "执行中")
             groups[group].append(item)
         return {key: value for key, value in groups.items() if key != "等待提交确认" or value}
+
+    async def get_task_result(self, job_id: str, log_after: int | None = None) -> dict:
+        try:
+            if log_after is not None:
+                logs = await self.queue.logs(self.owner, self.key, job_id, log_after)
+                entries = logs["entries"][:4]
+                return {"id": job_id, "entries": entries, "truncated": logs["truncated"],
+                        "next_after": entries[-1]["seq"] if len(entries) < len(logs["entries"]) else None}
+            task = task_view(await self.queue.scoped(self.owner, self.key, job_id))
+            return {k: task[k] for k in ("id", "description", "state", "ended_by_user", "result")}
+        except HTTPException as exc:
+            return {"error": exc.detail}
 
     async def before_model_request(self, ctx, request_context):
         for row in await self.queue.refresh_pending(self.owner, self.key):

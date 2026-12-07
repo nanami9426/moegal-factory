@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from uuid import uuid4
 from unittest.mock import patch
@@ -6,11 +7,16 @@ from unittest.mock import patch
 import httpx
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import CompactionPart, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    CompactionPart, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, OperatorSource, TextPart, ToolCallPart,
+    ToolReturnPart, UserPromptPart,
+)
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from moegal_factory.app import app
+from moegal_factory.chat.jobs import TaskEvent
+from moegal_factory.chat.stops import UserStopEvent
 from moegal_factory.harness.compaction import ContextCompaction, ContextWindowFull, _prune
 from moegal_factory.harness.trajectory import RunTrace
 from moegal_factory.models.catalog import ModelOption
@@ -27,6 +33,90 @@ def history():
 
 
 class CompactionTests(unittest.IsolatedAsyncioTestCase):
+    def test_old_user_cancelled_job_keeps_reason_and_bounded_error(self):
+        job, run = str(uuid4()), str(uuid4())
+        source = OperatorSource()
+        payload = {"state": "cancelled", "ended_by": "user", "original_request": "导出",
+                   "result": {"exit_code": None, "stderr": "无关日志" * 100 + "用户中止", "stdout": "输出"}}
+        receipt = TaskEvent(job_id=job, stage=1, source=source, content="已提交")
+        outcome = TaskEvent(job_id=job, stage=2, source=source, content=json.dumps(payload))
+        messages = [ModelRequest(parts=[p], run_id=run) for p in (receipt, outcome)]
+        messages.append(ModelResponse(parts=[TextPart("已中止")], run_id=run, metadata={"moegal_model": {}}))
+
+        compact = _prune(messages, 2)
+        self.assertEqual(len(compact), 2)
+        self.assertEqual(json.loads(compact[0].parts[0].content),
+                         {"state": "cancelled", "ended_by": "user", "compacted": True,
+                          "result": {"exit_code": None, "stderr_tail": payload["result"]["stderr"][-256:]}})
+        self.assertEqual(_prune(compact, 1), compact)
+
+    async def test_old_job_results_fold_across_checkpoints_but_open_turn_keeps_failure(self):
+        choice = ModelOption(id="test", name="测试", context_window=4000)
+        jobs = [str(uuid4()) for _ in range(20)]
+        source = OperatorSource()
+        transcript = []
+        for i, job in enumerate(jobs[:-1]):
+            run = str(uuid4())
+            payload = {"description": "导出动作", "state": "completed", "original_request": "很长的旧提问" * 100,
+                       "result": {"exit_code": 0, "path": f"out/{i}.glb", "stdout": "OLD_EXPORT_LOG" * 200}}
+            transcript.extend([
+                ModelRequest(parts=[UserPromptPart("导出")], run_id=run),
+                ModelRequest(parts=[TaskEvent(job_id=job, stage=1, content="已提交", source=source),
+                                    TaskEvent(job_id=job, stage=2, content=json.dumps(payload), source=source)], run_id=run),
+                ModelResponse(parts=[TextPart("已导出")], run_id=run, metadata={"moegal_model": choice.model_dump()}),
+            ])
+        current = str(uuid4())
+        failure = TaskEvent(job_id=jobs[-1], stage=2, source=source,
+                            content=json.dumps({"state": "failed", "result": {"stderr": "LATEST_EXPORT_ERROR"}}))
+        stop = UserStopEvent(stop_ids="stop", source=source, content="用户中止了之前的工作")
+        transcript.extend([
+            ModelRequest(parts=[UserPromptPart("检查失败的动作"), stop, failure], run_id=current),
+            ModelResponse(parts=[ToolCallPart("inspect", {}, tool_call_id="inspect-1")], run_id=current),
+            ModelRequest(parts=[ToolReturnPart("inspect", "detail " * 1000, tool_call_id="inspect-1")], run_id=current),
+        ])
+        original = ModelMessagesTypeAdapter.dump_json(transcript)
+        model = FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("旧任务交接")]))
+        cap = ContextCompaction(choice, "session")
+        first = await cap.reduce(transcript, model, "overflow")
+        self.assertTrue(parts(first, CompactionPart))
+        self.assertIn(stop, parts(first, UserStopEvent))
+        events = parts(first, TaskEvent)
+        self.assertCountEqual([p.job_id for p in events], jobs)
+        self.assertTrue(all(p.stage == 2 for p in events))
+        self.assertIn(failure, events)
+        for i, job in enumerate(jobs[:-1]):
+            event = next(p for p in events if p.job_id == job)
+            self.assertEqual(json.loads(event.content), {"description": "导出动作", "state": "completed", "compacted": True,
+                                                        "result": {"exit_code": 0, "path": f"out/{i}.glb"}})
+        self.assertEqual(ModelMessagesTypeAdapter.dump_json(transcript), original)
+
+        # Simulate loading an older checkpoint that carried notices together, losing their run IDs.
+        anchor = ModelResponse(parts=[TextPart("交接")], run_id=current)
+        transcript.append(anchor)
+        legacy = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json([*first, anchor]))
+        notices = next(m for m in legacy if any(isinstance(p, TaskEvent) and p.job_id == jobs[0] for p in m.parts))
+        old_notice = next(p for p in parts(transcript, TaskEvent) if p.job_id == jobs[0] and p.stage == 2)
+        notices.parts = [old_notice if isinstance(p, TaskEvent) and p.job_id == jobs[0] else p for p in notices.parts]
+        restored = ContextCompaction(choice, "session", legacy)
+        next_request = [*transcript, ModelRequest(parts=[UserPromptPart("继续检查")], run_id=current)]
+        again = await restored.reduce(restored.project(next_request), model, "overflow", transcript=next_request)
+        self.assertNotIn(b"OLD_EXPORT_LOG", ModelMessagesTypeAdapter.dump_json(again))
+        self.assertCountEqual([p.job_id for p in parts(again, TaskEvent)], jobs)
+        self.assertIn(failure, parts(again, TaskEvent))
+        self.assertIn(stop, parts(again, UserStopEvent))
+
+        calls = []
+        def observe(messages, info):
+            calls.append(ModelMessagesTypeAdapter.dump_json(messages))
+            return ModelResponse(parts=[TextPart("继续排查")])
+        # Exercise provider-facing message rendering after restoring the compact view.
+        final = ModelResponse(parts=[TextPart("已收到错误")], run_id=current, metadata={"moegal_model": choice.model_dump()})
+        view = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json([*again, final]))
+        await Agent(FunctionModel(observe)).run("下一步", message_history=[*next_request, final],
+                                                capabilities=[ContextCompaction(choice, "session", view)])
+        self.assertNotIn(b"OLD_EXPORT_LOG", calls[-1])
+        self.assertIn(b"LATEST_EXPORT_ERROR", calls[-1])
+
     async def test_only_current_prompt_cannot_be_reduced(self):
         calls = []
         def reject(messages, _info):

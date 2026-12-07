@@ -17,6 +17,7 @@ from pydantic_ai_harness.compaction import (
     estimate_message_tokens, estimate_token_count, resolve_context_window,
 )
 
+from ..chat.jobs import TaskEvent
 from ..models.catalog import ModelOption
 from .trajectory import error_info, failure_status
 
@@ -37,8 +38,24 @@ SUMMARY_FOCUS = ("用中文写一份供下一步直接使用的简短摘要。�
                  "文件路径和版本、关键工具结果和错误、后台任务 ID 和状态，以及尚待验证或完成的工作。")
 
 
-def _prune(messages: list[ModelMessage], cutoff: int) -> list[ModelMessage]:
+def _answered_jobs(transcript: list[ModelMessage]) -> set[str]:
+    """A terminal notice must precede the committed final response of its own run."""
+    finished_runs = set()
+    jobs = set()
+    for message in reversed(transcript):
+        if not message.run_id:
+            continue
+        if isinstance(message, ModelResponse) and (message.metadata or {}).get("moegal_model") is not None:
+            finished_runs.add(message.run_id)
+        elif isinstance(message, ModelRequest) and message.run_id in finished_runs:
+            jobs.update(p.job_id for p in message.parts if isinstance(p, TaskEvent) and p.stage == 2)
+    return jobs
+
+
+def _prune(messages: list[ModelMessage], cutoff: int, transcript: list[ModelMessage] | None = None) -> list[ModelMessage]:
     """Only replace known payload fields. Leave call IDs, status and recent results intact."""
+    # Checkpoint-carried events can share a synthetic request without their original run IDs.
+    answered_jobs = _answered_jobs(transcript if transcript is not None else messages)
     seen = set()
     result = list(messages)
     for index in reversed(range(len(messages))):
@@ -48,6 +65,12 @@ def _prune(messages: list[ModelMessage], cutoff: int) -> list[ModelMessage]:
         parts = list(message.parts)
         for i in reversed(range(len(parts))):
             part = parts[i]
+            if index < cutoff and isinstance(part, TaskEvent) and part.job_id in answered_jobs:
+                if part.stage == 2:
+                    parts[i] = part.compact_result()
+                elif part.stage == 1:
+                    del parts[i]
+                continue
             if not isinstance(part, ToolReturnPart) or part.outcome != "success":
                 continue
             data = part.content.model_dump() if isinstance(part.content, BaseModel) else part.content
@@ -63,7 +86,9 @@ def _prune(messages: list[ModelMessage], cutoff: int) -> list[ModelMessage]:
                            if k in ("stdout", "stderr") and isinstance(v, str) and len(v) > 2048}
                 if clipped:
                     parts[i] = replace(part, content={**data, **clipped, "truncated": True})
-        if parts != list(message.parts):
+        if not parts and message.parts and not message.instructions:
+            del result[index]
+        elif parts != list(message.parts):
             result[index] = replace(message, parts=parts)
     return result
 
@@ -82,8 +107,7 @@ def _tail_start(messages: list[ModelMessage], window: int, fraction: float) -> i
 
 
 def _carry_events_and_prompt(original, reduced):
-    # An ongoing tool loop can span the cutoff. Keep its user instruction and typed
-    # task/stop notices verbatim even when the model summarized their original request.
+    # Carry typed notices from the pruned view and preserve the ongoing loop's user instruction.
     latest = next((m for m in reversed(original) if isinstance(m, ModelRequest)
                    and any(isinstance(p, UserPromptPart) for p in m.parts)), None)
     kept = [p for m in reduced if isinstance(m, ModelRequest) for p in m.parts]
@@ -115,7 +139,7 @@ class ContextCompaction(AbstractCapability):
                     return [*self.view, *raw[index + 1:]]
         return list(raw)
 
-    async def reduce(self, messages, model, trigger, *, params=None, settings=None, usage=None):
+    async def reduce(self, messages, model, trigger, *, params=None, settings=None, usage=None, transcript=None):
         if not messages:
             return messages
         window = self.choice.context_window or resolve_context_window(model) or DEFAULT_CONTEXT_WINDOW
@@ -126,7 +150,7 @@ class ContextCompaction(AbstractCapability):
         event = self.trace.start("compaction", {"auto": "自动压缩", "manual": "手动压缩", "overflow": "超窗压缩"}[trigger],
                                  data={"trigger": trigger, "before_tokens": before, "threshold": threshold}) if self.trace else None
         try:
-            reduced = await self._reduce(messages, model, trigger, params, usage, window, threshold, before)
+            reduced = await self._reduce(messages, model, trigger, params, usage, window, threshold, before, transcript)
         except BaseException as exc:
             if event:
                 event.finish(failure_status(exc), error=error_info(exc))
@@ -147,7 +171,7 @@ class ContextCompaction(AbstractCapability):
             event.write()
         self.staged.clear()
 
-    async def _reduce(self, messages, model, trigger, params, usage, window, threshold, before):
+    async def _reduce(self, messages, model, trigger, params, usage, window, threshold, before, transcript):
         # Manual invocation also works below pressure. Keep roughly the newest fifth
         # of a short conversation, or 16% of the window for a long one.
         size = estimate_token_count(messages)
@@ -158,11 +182,12 @@ class ContextCompaction(AbstractCapability):
             cutoff = min(cutoff, last_user)
         if cutoff <= 0:
             return messages
-        reduced = _prune(messages, cutoff)
+        keep = len(messages) - cutoff
+        reduced = _prune(messages, cutoff, transcript)
         pruned_size = estimate_token_count(reduced)
         needs_summary = trigger != "auto" or before - (size - pruned_size) >= threshold
-        if needs_summary and any(isinstance(m, ModelResponse) for m in reduced[:cutoff]):
-            strategy = SummarizingCompaction(keep_messages=len(messages) - cutoff, preserve_first_user_message=False,
+        if needs_summary and any(isinstance(m, ModelResponse) for m in reduced[:len(reduced) - keep]):
+            strategy = SummarizingCompaction(keep_messages=keep, preserve_first_user_message=False,
                                              tool_return_max_chars=4096,
                                              summarization_capabilities=[self.trace.child("压缩摘要")] if self.trace else [],
                                              model_settings={"max_tokens": max(1, min(4096, window // 12))})
@@ -197,7 +222,7 @@ class ContextCompaction(AbstractCapability):
         if trigger == "overflow" and self._prepared is not None:
             messages = self._prepared
         reduced = await self.reduce(messages, request_context.model, trigger, params=request_context.model_request_parameters,
-                                    settings=request_context.model_settings, usage=ctx.usage)
+                                    settings=request_context.model_settings, usage=ctx.usage, transcript=request_context.messages)
         if trigger == "overflow" and reduced is messages:
             raise ContextWindowFull()
         self._prepared = reduced if self.stats else None
