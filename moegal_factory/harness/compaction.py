@@ -11,6 +11,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.messages import (
     CompactionPart, DataCapabilityPart, ModelMessage, ModelRequest, ModelResponse, ToolReturnPart, UserPromptPart,
 )
+from pydantic_ai.models import render_capability_parts
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import (
     DEFAULT_CONTEXT_WINDOW, SummarizingCompaction, compact_now, estimate_context_tokens,
@@ -19,6 +20,7 @@ from pydantic_ai_harness.compaction import (
 
 from ..chat.jobs import TaskEvent
 from ..models.catalog import ModelOption
+from .task_history import TaskOverview, bounded_task_history
 from .trajectory import error_info, failure_status
 
 
@@ -35,27 +37,14 @@ class CompactionStats(BaseModel):
 
 
 SUMMARY_FOCUS = ("用中文写一份供下一步直接使用的简短摘要。保留用户目标和约束、已作决定、"
-                 "文件路径和版本、关键工具结果和错误、后台任务 ID 和状态，以及尚待验证或完成的工作。")
+                 "文件路径和版本、关键工具结果和错误，以及尚待验证或完成的工作。"
+                 "只写继续当前工作需要的后台任务 ID 和状态。旧任务概况和明细会单独提供。")
 
 
-def _answered_jobs(transcript: list[ModelMessage]) -> set[str]:
-    """A terminal notice must precede the committed final response of its own run."""
-    finished_runs = set()
-    jobs = set()
-    for message in reversed(transcript):
-        if not message.run_id:
-            continue
-        if isinstance(message, ModelResponse) and (message.metadata or {}).get("moegal_model") is not None:
-            finished_runs.add(message.run_id)
-        elif isinstance(message, ModelRequest) and message.run_id in finished_runs:
-            jobs.update(p.job_id for p in message.parts if isinstance(p, TaskEvent) and p.stage == 2)
-    return jobs
-
-
-def _prune(messages: list[ModelMessage], cutoff: int, transcript: list[ModelMessage] | None = None) -> list[ModelMessage]:
-    """Only replace known payload fields. Leave call IDs, status and recent results intact."""
-    # Checkpoint-carried events can share a synthetic request without their original run IDs.
-    answered_jobs = _answered_jobs(transcript if transcript is not None else messages)
+def _prune(messages: list[ModelMessage], cutoff: int, transcript: list[ModelMessage], task_budget: int):
+    """Only replace known payloads. Track the retained tail when empty requests disappear."""
+    old_ids, notices = bounded_task_history(transcript, messages[cutoff:], task_budget)
+    keep = len(messages) - cutoff
     seen = set()
     result = list(messages)
     for index in reversed(range(len(messages))):
@@ -65,11 +54,13 @@ def _prune(messages: list[ModelMessage], cutoff: int, transcript: list[ModelMess
         parts = list(message.parts)
         for i in reversed(range(len(parts))):
             part = parts[i]
-            if index < cutoff and isinstance(part, TaskEvent) and part.job_id in answered_jobs:
-                if part.stage == 2:
-                    parts[i] = part.compact_result()
-                elif part.stage == 1:
-                    del parts[i]
+            if isinstance(part, TaskOverview) or (isinstance(part, TaskEvent) and part.job_id in old_ids and part.stage == 2):
+                # Regroup once at the newest old notice; earlier checkpoint copies are superseded.
+                parts[i:i + 1] = notices
+                notices = []
+                continue
+            if index < cutoff and isinstance(part, TaskEvent) and part.stage == 1 and part.job_id in old_ids:
+                del parts[i]
                 continue
             if not isinstance(part, ToolReturnPart) or part.outcome != "success":
                 continue
@@ -88,9 +79,19 @@ def _prune(messages: list[ModelMessage], cutoff: int, transcript: list[ModelMess
                     parts[i] = replace(part, content={**data, **clipped, "truncated": True})
         if not parts and message.parts and not message.instructions:
             del result[index]
+            if index >= cutoff:
+                keep -= 1
         elif parts != list(message.parts):
             result[index] = replace(message, parts=parts)
-    return result
+    if notices:
+        # A smaller model's checkpoint may have had room for no notices at all.
+        for index, message in enumerate(result):
+            if isinstance(message, ModelRequest):
+                result[index] = replace(message, parts=[*message.parts, *notices])
+                break
+        else:
+            result.insert(len(result) - keep, ModelRequest(parts=notices))
+    return result, keep
 
 
 def _tail_start(messages: list[ModelMessage], window: int, fraction: float) -> int:
@@ -182,8 +183,8 @@ class ContextCompaction(AbstractCapability):
             cutoff = min(cutoff, last_user)
         if cutoff <= 0:
             return messages
-        keep = len(messages) - cutoff
-        reduced = _prune(messages, cutoff, transcript)
+        reduced, keep = _prune(messages, cutoff, transcript if transcript is not None else messages,
+                               min(window // 100, 1024))
         pruned_size = estimate_token_count(reduced)
         needs_summary = trigger != "auto" or before - (size - pruned_size) >= threshold
         if needs_summary and any(isinstance(m, ModelResponse) for m in reduced[:len(reduced) - keep]):
@@ -203,6 +204,11 @@ class ContextCompaction(AbstractCapability):
                     if estimate_token_count(summary) < pruned_size:
                         reduced = summary
         reclaimed = size - estimate_token_count(reduced)
+        if reclaimed <= 0 and reduced != messages:
+            # The generic estimator omits capability frames, including all the UUIDs
+            # in them. Folding short receipts can save space on the wire alone.
+            reclaimed = (estimate_token_count(render_capability_parts(messages))
+                         - estimate_token_count(render_capability_parts(reduced)))
         if reclaimed <= 0:
             return messages
         # Earlier provider usage measured the uncompressed prefix. The first actual

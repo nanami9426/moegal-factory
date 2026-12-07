@@ -24,13 +24,19 @@ class TaskEvent(DataCapabilityPart[str], namespace="moegal", tag="background_tas
     job_id: str
     stage: int
 
-    def compact_result(self) -> "TaskEvent":
-        """Keep the outcome and structured result fields; the snapshot holds the original output."""
+    def terminal_result(self) -> dict | None:
         try:
             data = json.loads(self.content)
         except (TypeError, ValueError):
-            return self
+            return None
         if not isinstance(data, dict) or not isinstance(data.get("state"), str) or data["state"] not in TERMINAL:
+            return None
+        return data
+
+    def compact_result(self) -> "TaskEvent":
+        """Keep the outcome and structured result fields; the snapshot holds the original output."""
+        data = self.terminal_result()
+        if data is None:
             return self
         data.pop("original_request", None)
         data["compacted"] = True

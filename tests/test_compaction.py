@@ -14,12 +14,15 @@ from pydantic_ai.messages import (
     ToolReturnPart, UserPromptPart,
 )
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models import render_capability_parts
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai_harness.compaction import estimate_token_count
 
 from moegal_factory.app import app
 from moegal_factory.chat.jobs import TaskEvent
 from moegal_factory.chat.stops import UserStopEvent
 from moegal_factory.harness.compaction import ContextCompaction, ContextWindowFull, _prune
+from moegal_factory.harness.task_history import TaskOverview
 from moegal_factory.harness.trajectory import RunTrace
 from moegal_factory.models.catalog import ModelOption
 from tests.services import test_services
@@ -45,16 +48,81 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         messages = [ModelRequest(parts=[p], run_id=run) for p in (receipt, outcome)]
         messages.append(ModelResponse(parts=[TextPart("已中止")], run_id=run, metadata={"moegal_model": {}}))
 
-        compact = _prune(messages, 2)
+        compact, keep = _prune(messages, 2, messages, 1024)
+        self.assertEqual(keep, 1)
         self.assertEqual(len(compact), 2)
         self.assertEqual(json.loads(compact[0].parts[0].content),
                          {"state": "cancelled", "ended_by": "user", "compacted": True,
                           "result": {"exit_code": None, "stderr_tail": payload["result"]["stderr"][-256:]}})
-        self.assertEqual(_prune(compact, 1), compact)
+        self.assertEqual(_prune(compact, 1, messages, 1024), (compact, keep))
+
+    def test_overview_deduplicates_and_fits_small_budgets(self):
+        run = str(uuid4())
+        source = OperatorSource()
+        events = [TaskEvent(job_id=str(uuid4()), stage=2, source=source,
+                            content=json.dumps({"state": state, "description": "大批量导出" * 80}))
+                  for state in ("failed", "completed", "timed_out", "cancelled", "interrupted")]
+        unknown = TaskEvent(job_id=str(uuid4()), stage=2, source=source, content="legacy")
+        raw = [ModelRequest(parts=[*events, events[0], unknown], run_id=run),
+               ModelResponse(parts=[TextPart("已回复")], run_id=run, metadata={"moegal_model": {}})]
+        compact, _ = _prune(raw, 1, raw, 100)
+        note, = parts(compact, TaskOverview)
+        self.assertEqual(note.content, "已折叠 5 个后台任务（成功 1、失败 1、超时 1、取消 1、中断 1）。可用 search_tasks 回查。")
+        self.assertEqual(parts(compact, TaskEvent), [unknown])
+
+        short = TaskOverview(content="已折叠 5 个后台任务", source=source)
+        budget = estimate_token_count(render_capability_parts([ModelRequest(parts=[short])]))
+        total_only, _ = _prune(compact, 1, raw, budget)
+        self.assertEqual([n.content for n in parts(total_only, TaskOverview)], [short.content])
+        minimal, _ = _prune(total_only, 1, raw, budget - 1)
+        self.assertEqual(parts(minimal, TaskOverview), [])
+        self.assertEqual(parts(minimal, TaskEvent), [unknown])
+        restored, _ = _prune(minimal, 1, raw, 100)
+        self.assertEqual(parts(restored, TaskOverview), [note])
+
+    def test_recent_deliveries_keep_raw_output_but_checkpoint_copies_get_budgeted(self):
+        run = str(uuid4())
+        event = TaskEvent(job_id=str(uuid4()), stage=2, source=OperatorSource(),
+                          content=json.dumps({"state": "failed", "result": {"stderr": "full error"}}))
+        answer = ModelResponse(parts=[TextPart("已回复")], run_id=run, metadata={"moegal_model": {}})
+        raw = [ModelRequest(parts=[UserPromptPart("前一问")]), ModelRequest(parts=[event], run_id=run), answer]
+        recent, _ = _prune(raw, 1, raw, 0)
+        self.assertEqual(parts(recent, TaskEvent), [event])
+        old_checkpoint = [raw[0], ModelRequest(parts=[event]), answer]
+        folded, keep = _prune(old_checkpoint, 1, raw, 0)
+        self.assertEqual(parts(folded, TaskEvent), [])
+        self.assertEqual(keep, 1)
+
+    async def test_auto_only_budgets_notices_when_under_pressure(self):
+        run = str(uuid4())
+        event = TaskEvent(job_id=str(uuid4()), stage=2, source=OperatorSource(),
+                          content=json.dumps({"state": "completed", "result": {"stdout": "saved stdout"}}))
+        raw = [ModelRequest(parts=[event], run_id=run),
+               ModelResponse(parts=[TextPart("已回复")], run_id=run, metadata={"moegal_model": {}}),
+               ModelRequest(parts=[UserPromptPart("继续")])]
+        def unexpected(*_):
+            self.fail("Trimming the old notices alone should suffice")
+        model = FunctionModel(unexpected)
+        cap = ContextCompaction(ModelOption(id="test", name="测试", context_window=120000), "session")
+        self.assertIs(await cap.reduce(raw, model, "auto"), raw)
+        receipts = [TaskEvent(job_id=str(uuid4()), stage=2, source=event.source,
+                              content=json.dumps({"state": "completed", "result": {"stdout": "x" * 4000}}))
+                    for _ in range(200)]
+        raw[0] = ModelRequest(parts=receipts, run_id=run)
+        view = await cap.reduce(raw, model, "auto")
+        note, = parts(view, TaskOverview)
+        details = parts(view, TaskEvent)
+        self.assertIn(f"成功 {200 - len(details)}", note.content)
+        self.assertLessEqual(estimate_token_count(render_capability_parts([ModelRequest(parts=[note, *details])])), 1024)
 
     async def test_old_job_results_fold_across_checkpoints_but_open_turn_keeps_failure(self):
-        choice = ModelOption(id="test", name="测试", context_window=4000)
-        jobs = [str(uuid4()) for _ in range(20)]
+        for count in (20, 200):
+            with self.subTest(old_tasks=count):
+                await self.check_task_budget(count)
+
+    async def check_task_budget(self, count):
+        choice = ModelOption(id="test", name="测试", context_window=40000)
+        jobs = [str(uuid4()) for _ in range(count + 1)]
         source = OperatorSource()
         transcript = []
         for i, job in enumerate(jobs[:-1]):
@@ -69,25 +137,35 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
             ])
         current = str(uuid4())
         failure = TaskEvent(job_id=jobs[-1], stage=2, source=source,
-                            content=json.dumps({"state": "failed", "result": {"stderr": "LATEST_EXPORT_ERROR"}}))
+                            content=json.dumps({"state": "failed", "result": {"stderr": "Missing bone: Root"}}))
         stop = UserStopEvent(stop_ids="stop", source=source, content="用户中止了之前的工作")
         transcript.extend([
-            ModelRequest(parts=[UserPromptPart("检查失败的动作"), stop, failure], run_id=current),
+            ModelRequest(parts=[UserPromptPart("只查原因，别重新导出"), stop, failure], run_id=current),
             ModelResponse(parts=[ToolCallPart("inspect", {}, tool_call_id="inspect-1")], run_id=current),
-            ModelRequest(parts=[ToolReturnPart("inspect", "detail " * 1000, tool_call_id="inspect-1")], run_id=current),
+            ModelRequest(parts=[ToolReturnPart("inspect", "detail " * 4000, tool_call_id="inspect-1")], run_id=current),
         ])
         original = ModelMessagesTypeAdapter.dump_json(transcript)
         model = FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("旧任务交接")]))
         cap = ContextCompaction(choice, "session")
         first = await cap.reduce(transcript, model, "overflow")
         self.assertTrue(parts(first, CompactionPart))
+        self.assertIn("只查原因，别重新导出", [p.content for p in parts(first, UserPromptPart)])
+        self.assertEqual([p.tool_call_id for p in parts(first, ToolCallPart)], ["inspect-1"])
+        self.assertEqual([p.tool_call_id for p in parts(first, ToolReturnPart)], ["inspect-1"])
         self.assertIn(stop, parts(first, UserStopEvent))
         events = parts(first, TaskEvent)
-        self.assertCountEqual([p.job_id for p in events], jobs)
         self.assertTrue(all(p.stage == 2 for p in events))
         self.assertIn(failure, events)
-        for i, job in enumerate(jobs[:-1]):
-            event = next(p for p in events if p.job_id == job)
+        details = [p for p in events if p != failure]
+        self.assertGreater(len(details), 0)
+        self.assertLess(len(details), count)
+        self.assertEqual([p.job_id for p in details], jobs[count - len(details):count])
+        overview, = parts(first, TaskOverview)
+        self.assertIn(f"成功 {count - len(details)}", overview.content)
+        rendered = render_capability_parts([ModelRequest(parts=[overview, *details])])
+        self.assertLessEqual(estimate_token_count(rendered), choice.context_window // 100)
+        for event in details:
+            i = jobs.index(event.job_id)
             self.assertEqual(json.loads(event.content), {"description": "导出动作", "state": "completed", "compacted": True,
                                                         "result": {"exit_code": 0, "path": f"out/{i}.glb"}})
         self.assertEqual(ModelMessagesTypeAdapter.dump_json(transcript), original)
@@ -96,14 +174,15 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         anchor = ModelResponse(parts=[TextPart("交接")], run_id=current)
         transcript.append(anchor)
         legacy = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json([*first, anchor]))
-        notices = next(m for m in legacy if any(isinstance(p, TaskEvent) and p.job_id == jobs[0] for p in m.parts))
-        old_notice = next(p for p in parts(transcript, TaskEvent) if p.job_id == jobs[0] and p.stage == 2)
-        notices.parts = [old_notice if isinstance(p, TaskEvent) and p.job_id == jobs[0] else p for p in notices.parts]
+        notices = next(m for m in legacy if overview in m.parts)
+        old_events = [p for p in parts(transcript, TaskEvent) if p.job_id != failure.job_id and p.stage == 2]
+        notices.parts = [*old_events, *(p for p in notices.parts if p not in [overview, *details])]
         restored = ContextCompaction(choice, "session", legacy)
         next_request = [*transcript, ModelRequest(parts=[UserPromptPart("继续检查")], run_id=current)]
         again = await restored.reduce(restored.project(next_request), model, "overflow", transcript=next_request)
         self.assertNotIn(b"OLD_EXPORT_LOG", ModelMessagesTypeAdapter.dump_json(again))
-        self.assertCountEqual([p.job_id for p in parts(again, TaskEvent)], jobs)
+        self.assertEqual(parts(again, TaskOverview), [overview])
+        self.assertCountEqual(parts(again, TaskEvent), events)
         self.assertIn(failure, parts(again, TaskEvent))
         self.assertIn(stop, parts(again, UserStopEvent))
 
@@ -116,8 +195,11 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         view = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json([*again, final]))
         await Agent(FunctionModel(observe)).run("下一步", message_history=[*next_request, final],
                                                 capabilities=[ContextCompaction(choice, "session", view)])
-        self.assertNotIn(b"OLD_EXPORT_LOG", calls[-1])
-        self.assertIn(b"LATEST_EXPORT_ERROR", calls[-1])
+        self.assertFalse(b"OLD_EXPORT_LOG" in calls[-1])
+        self.assertFalse(jobs[0].encode() in calls[-1])
+        self.assertTrue(overview.content.encode() in calls[-1])
+        self.assertTrue("继续检查".encode() in calls[-1])
+        self.assertTrue(b"Missing bone: Root" in calls[-1])
 
     async def test_only_current_prompt_cannot_be_reduced(self):
         calls = []
@@ -136,7 +218,7 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         raw = [ModelRequest(parts=[read("1"), read("2"), ToolReturnPart("run_command", {
             "status": "failed", "exit_code": 1, "stderr": "top" + "x" * 3000 + "bottom"})]),
                ModelRequest(parts=[read("2")])]
-        older, recent = _prune(raw, 1)
+        (older, recent), _ = _prune(raw, 1, raw, 1024)
         self.assertEqual(older.parts[0], raw[0].parts[0])
         self.assertLess(len(older.parts[1].content["content"]), 100)
         self.assertEqual(raw[0].parts[1].content["content"], "x" * 500)
@@ -246,7 +328,12 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
             prompt = parts(messages, UserPromptPart)[-1].content
             if prompt == question:
                 self.assertTrue(parts(messages, CompactionPart))
-                self.assertNotIn(jobs[0].encode(), ModelMessagesTypeAdapter.dump_json(messages))
+                wire = ModelMessagesTypeAdapter.dump_json(messages)
+                self.assertFalse(jobs[0].encode() in wire)
+                self.assertTrue(b"<task_history>" in wire)
+                visible = sum(j.encode() in wire for j in jobs)
+                self.assertGreater(visible, 0)
+                self.assertTrue(f"成功 {len(jobs) - visible}".encode() in wire)
                 self.assertIn(f"{today}，时区为 Asia/Shanghai", info.instructions)
                 calls.append("search_tasks")
                 return ModelResponse(parts=[ToolCallPart("search_tasks", {"keywords": ["女主", "待机"],
@@ -257,26 +344,33 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
             return ModelResponse(parts=[TextPart("已交接")])
 
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(respond))))
+        async def idle(app):
+            await asyncio.Event().wait()
+        self.enterContext(patch("moegal_factory.app.monitor_jobs", new=idle))
+        sandbox = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: self.fail(f"Unexpected sandbox action: {request.method}"))))
         async with app.router.lifespan_context(app):
             sid = await self.first_chat()
+            app.state.sessions.sandbox = sandbox
             pool = app.state.sessions.jobs.pool
             owner = await pool.fetchval("SELECT scope FROM moegal_conv_records WHERE conversation_id=$1", sid)
             await pool.executemany("""INSERT INTO moegal_jobs(id,owner,session_id,turn_id,model,description,command,prompt,
-                created,state,snapshot,delivered) VALUES($1,$2,$3,'old','test',$4,'render','导出',$5,'completed',$6,2)""",
+                created,state,snapshot,delivered) VALUES($1,$2,$3,'old','test',$4,'render','导出',$5,'completed',$6,0)""",
                 [(job, owner, sid, "导出女主待机动作" if i < 2 else "导出场景",
                   tuesday if i == 0 else tuesday + timedelta(days=2),
                   json.dumps({"result": {"exit_code": 0, "stderr": warning if i == 0 else ""}}))
                  for i, job in enumerate(jobs)])
             (await self.client.post("/chat", json={"session_id": sid, "message": "继续"})).raise_for_status()
+            self.assertEqual(await pool.fetchval("SELECT count(*) FROM moegal_jobs WHERE session_id=$1 AND delivered=2", sid), 200)
+            (await self.client.post("/chat", json={"session_id": sid, "message": "下一步"})).raise_for_status()
             path = "/sessions/" + sid
-            (await self.client.post(path + "/compact", json={"request_id": str(uuid4())})).raise_for_status()
-            async with asyncio.timeout(30):
-                while (status := (await self.client.get(path)).json()["compaction_status"]) in ("queued", "running"):
-                    await asyncio.sleep(.05)
-            self.assertEqual(status, "completed")
+            for attempt in range(2):
+                (await self.client.post(path + "/compact", json={"request_id": str(uuid4())})).raise_for_status()
+                async with asyncio.timeout(30):
+                    while (status := (await self.client.get(path)).json()["compaction_status"]) in ("queued", "running"):
+                        await asyncio.sleep(.05)
+                self.assertIn(status, ("completed", "unchanged") if attempt else ("completed",))
         async with app.router.lifespan_context(app):
-            sandbox = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(
-                lambda request: self.fail(f"Unexpected sandbox action: {request.method}"))))
             app.state.sessions.sandbox = sandbox
             answer = await self.client.post("/chat", json={"session_id": sid, "message": question, "timezone": zone.key})
             answer.raise_for_status()
