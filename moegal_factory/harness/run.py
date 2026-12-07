@@ -2,6 +2,7 @@
 
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent, Conversation
@@ -35,6 +36,14 @@ class ChatRun:
     stop_context: AbstractCapability | None = None
     switched_from: ModelOption | None = None
     compaction: ContextCompaction | None = None
+    local_time: datetime | None = None
+
+    @property
+    def instructions(self):
+        instructions = model_instructions(self.choice)
+        if self.local_time is not None:
+            instructions += f" 本轮提问的当地日期为 {self.local_time.date()}，时区为 {self.local_time.tzinfo}。"
+        return instructions
 
     @property
     def trace(self):
@@ -63,7 +72,7 @@ class ChatRun:
             return await self.agent.run(user_prompt, conversation=conversation, model=self.model, toolsets=toolsets,
                                         run_id=self.trace.turn if self.trace else (self.jobs.tid if self.jobs else None),
                                         capabilities=self.capabilities,
-                                        instructions=model_instructions(self.choice))
+                                        instructions=self.instructions)
 
     @asynccontextmanager
     async def stream(self, prompt: str, conversation: Conversation, turn_id: str):
@@ -74,7 +83,7 @@ class ChatRun:
             async with self.tools as toolsets:
                 async with self.agent.run_stream_events(user_prompt, conversation=conversation, model=self.model, run_id=turn_id,
                                                         toolsets=toolsets, capabilities=self.capabilities,
-                                                        instructions=model_instructions(self.choice)) as events:
+                                                        instructions=self.instructions) as events:
                     yield events
 
     async def answer_from_commands(self, prompt: str, conversation: Conversation, turn_id: str,
@@ -97,5 +106,5 @@ class ChatRun:
                                                                   tool_call_id=card.id)], run_id=turn_id))
         return await self.agent.run(None, conversation=replace(conversation, messages=history), model=self.model,
                                     capabilities=self.capabilities,
-                                    instructions=[model_instructions(self.choice),
+                                    instructions=[self.instructions,
                                                   "根据本轮已有工具结果直接回答用户。如果证据不足，说明还不能确定什么。"])

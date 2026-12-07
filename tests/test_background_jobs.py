@@ -2,6 +2,7 @@ import asyncio
 import json
 import sqlite3
 import unittest
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from xml.etree.ElementTree import fromstring
 from unittest.mock import patch
@@ -140,6 +141,58 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundChat(unittest.IsolatedAsyncioTestCase):
+    async def test_search_scope_ranking_paging_and_local_date_boundaries(self):
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
+        await initialize(pool)
+        owner, session = str(uuid4()), str(uuid4())
+        queue = JobQueue(pool, lambda: None, lambda _: None)
+        jobs = RunJobs(queue, owner, session, str(uuid4()), None, "test", "", timezone="Asia/Shanghai")
+        start = datetime(2026, 11, 29, 16, tzinfo=UTC)  # Monday midnight in Shanghai.
+        end = start + timedelta(days=7)
+        ids = [str(uuid4()) for _ in range(15)]
+        rows = [(job, owner, session, start, "导出女主", "RENDER --IDLE_%", "") for job in ids[:7]]
+        rows.extend([
+            (ids[7], owner, session, end - timedelta(seconds=1), "导出", "render", "女主 idle_%"),
+            (ids[8], owner, session, end, "女主", "idle_%", ""),
+            (ids[9], owner, session, start - timedelta(seconds=1), "女主", "idle_%", ""),
+            (ids[10], owner, session, start, "女主", "idleAB", ""),
+            (ids[11], str(uuid4()), session, start, "女主", "idle_%", ""),
+            (ids[12], owner, str(uuid4()), start, "女主", "idle_%", ""),
+            (ids[13], owner, session, start, "女主", "idle_%", ""),
+            (ids[14], owner, session, start, "女主", "idle_%", ""),
+        ])
+        await pool.executemany("""INSERT INTO moegal_jobs(id,owner,session_id,created,description,command,prompt,
+                                  turn_id,model,state,delivered) VALUES($1,$2,$3,$4,$5,$6,$7,'turn','test','completed',2)""", rows)
+        await pool.execute("UPDATE moegal_jobs SET discarded=true WHERE id=$1", ids[13])
+        await pool.execute("UPDATE moegal_jobs SET state='failed' WHERE id=$1", ids[14])
+        await queue.hide_from_list(owner, session, ids[0])
+        first = await jobs.search_tasks(["女主", "IDLE_%"], "completed", date(2026, 11, 30), date(2026, 12, 7))
+        second = await jobs.search_tasks(cursor=first["next_cursor"])
+        self.assertEqual(len(first["items"]), 5)
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual([r["id"] for r in first["items"] + second["items"]], sorted(ids[:7], reverse=True) + [ids[7]])
+        self.assertEqual(first["items"][0]["created"], "2026-11-30T00:00:00+08:00")
+        self.assertEqual(set(first["items"][0]), {"id", "state", "created", "description"})
+        self.assertEqual((await jobs.search_tasks())["items"][0]["id"], ids[8])
+        self.assertIn("error", await jobs.search_tasks(cursor="invalid"))
+        self.assertIn("error", await jobs.search_tasks(["别的"], cursor=first["next_cursor"]))
+        self.assertIn("error", await jobs.search_tasks(created_from=end, created_before=start))
+
+        def search_after_midnight(messages, _info):
+            result = next((p for p in messages[-1].parts if isinstance(p, ToolReturnPart)), None)
+            if result:
+                self.assertEqual([r["id"] for r in result.content["items"]], [ids[7]])
+                return ModelResponse(parts=[TextPart("已核对")])
+            return ModelResponse(parts=[ToolCallPart("search_tasks", {
+                "keywords": ["IDLE_%", "女主"], "state": "completed",
+                "created_from": "2026-11-30T00:00:00Z", "created_before": "2026-12-07"})])
+        sandbox = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: self.fail(f"Unexpected sandbox action: {request.method}"))))
+        async with prepare_tools(files=None, sandbox=sandbox, owner=owner, executions=[], jobs=jobs) as toolsets:
+            answer = await Agent(FunctionModel(search_after_midnight)).run("按指定时间查找", toolsets=toolsets)
+        self.assertEqual(answer.output, "已核对")
+
     async def test_read_saved_result_and_paged_logs_by_scoped_task_id(self):
         settings = await self.enterAsyncContext(test_services())
         pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))

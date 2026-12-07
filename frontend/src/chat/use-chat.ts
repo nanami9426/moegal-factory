@@ -396,6 +396,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
       workspaceId: saved ? saved.workspaceId : workspaceId,
       queueExpected: saved?.queueExpected ?? (busy && !retry),
       sentAt: saved?.sentAt ?? new Date().toISOString(),
+      timezone: saved?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     }
     const drafts = { ...state.drafts }
     if (!retry) {

@@ -1,6 +1,8 @@
 import { expect } from "@playwright/test"
 import { test, chooseModel, flash, pro, turnRoute } from "./chat-fixture"
 
+test.use({ timezoneId: "Asia/Shanghai" })
+
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
   const requests: unknown[] = []
   let acceptSwitch!: () => void
@@ -82,10 +84,10 @@ test("switches models in a restored conversation and remembers the choice for ne
   await input.press("Enter")
   await expect(boldNames).toHaveCount(1)
   expect(requests).toEqual([
-    { message: "我的角色叫小夏", model: flash.id, create_session: true, attempt: 1 },
-    { message: "名字是？", model: pro.id, create_session: false, attempt: 1 },
-    { message: "继续", model: pro.id, create_session: false, attempt: 1 },
-    { message: "新的开始", model: pro.id, create_session: true, attempt: 1 },
+    { message: "我的角色叫小夏", model: flash.id, create_session: true, attempt: 1, timezone: "Asia/Shanghai" },
+    { message: "名字是？", model: pro.id, create_session: false, attempt: 1, timezone: "Asia/Shanghai" },
+    { message: "继续", model: pro.id, create_session: false, attempt: 1, timezone: "Asia/Shanghai" },
+    { message: "新的开始", model: pro.id, create_session: true, attempt: 1, timezone: "Asia/Shanghai" },
   ])
 })
 
@@ -196,5 +198,5 @@ test("preserves a withdrawn model's messages and draft until the user picks anot
   await chooseModel(page, flash.name)
   await input.press("Enter")
   await expect(page.locator(".reply-model")).toHaveText([pro.name, flash.name])
-  expect(requests.at(-1)).toEqual({ message: "叫什么", create_session: false, attempt: 1, model: flash.id })
+  expect(requests.at(-1)).toEqual({ message: "叫什么", create_session: false, attempt: 1, model: flash.id, timezone: "Asia/Shanghai" })
 })

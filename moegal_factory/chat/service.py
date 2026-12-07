@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
@@ -194,7 +195,7 @@ class Sessions:
                     raise HTTPException(409, "会话正在中止。")
                 if operation := (record.metadata or {}).get("moegal_compact_pending"):
                     self._start_compaction(record, operation, agent, catalog)
-            pending = self._generate_reply(key, owner, body, agent, resolve_model)
+            pending = self._generate_reply(key, owner, body, agent, resolve_model, datetime.now(UTC))
             worker = self._start_reply(key, pending, owner, body.workspace_id if body.session_id is None else None)
         try:
             output = await worker
@@ -207,7 +208,7 @@ class Sessions:
         return ChatResponse(session_id=session_id, reply=output) if output is not None else None
 
     async def _generate_reply(self, key: str, owner: str, body: ChatRequest, agent: Agent[None, str],
-                              resolve_model: ModelResolver) -> str | None:
+                              resolve_model: ModelResolver, sent_at: datetime) -> str | None:
         async with self._lock_for(key):
             record = await self.store.owned_record(key, owner) if body.session_id else None
             files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
@@ -227,7 +228,8 @@ class Sessions:
             choice, model = await resolve_model()
 
             executions = []
-            jobs = RunJobs(self.jobs, owner, key, str(uuid4()), files, choice.id, body.message) if self.sandbox else None
+            jobs = RunJobs(self.jobs, owner, key, str(uuid4()), files, choice.id, body.message,
+                           timezone=body.timezone.key) if self.sandbox else None
             async def command_changed():
                 # 同步 /chat 也要经过会话锁，避免确认中止后才发出新的前台命令。
                 async with self._edits.setdefault(key, asyncio.Lock()):
@@ -236,7 +238,8 @@ class Sessions:
                                   active_shells=self._active_shells, session_id=key)
             previous = switched_from(last_user_model(conversation.messages), choice)
             run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)),
-                          switched_from=previous, compaction=await self.store.compaction(key, choice))
+                          switched_from=previous, compaction=await self.store.compaction(key, choice),
+                          local_time=sent_at.astimezone(body.timezone))
             trace = run.compaction.trace = RunTrace(self.traces.emit, key, jobs.tid if jobs else str(uuid4()))
             with self.traces.first_turn(key, new=record is None):
                 trace.note("user", "用户提问", body.message)
@@ -244,6 +247,7 @@ class Sessions:
                 try:
                     result = await run.reply(body.message, conversation)
                     result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
+                                                "moegal_timezone": body.timezone.key, "moegal_prompted_at": sent_at.isoformat(),
                                                 "moegal_executions": [card.model_dump() for card in executions]}
                     if files and record is None:
                         result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
@@ -442,6 +446,7 @@ class Sessions:
 
     async def submit(self, owner: str, key: str, tid: str, body: TurnInput, agent: Agent[None, str],
                      resolve_model: ModelResolver, *, wake_job: str | None = None, stage: int = 2) -> SessionDetail | None:
+        sent_at = datetime.now(UTC)
         edit = self._edits.setdefault(key, asyncio.Lock())
         selection = None
         admission = (key, tid)
@@ -491,15 +496,17 @@ class Sessions:
                     if not wake_job and record and (queue or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         if existing:
                             raise ConversationConflict(key)
-                        item = QueuedMessage(id=tid, user=body.message, model=choice)
-                        await self.store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump()]})
+                        item = QueuedMessage(id=tid, user=body.message, model=choice, timezone=body.timezone.key, sent_at=sent_at)
+                        await self.store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump(mode="json")]})
                         detail.queued_messages.append(item)
                         self.queue_changed.set()
                         self._notify(key)
                         return detail
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
                                 task_update=bool(wake_job) or bool(existing and existing.task_update),
-                                attempt=body.attempt, created_at=existing.created_at if existing else datetime.now(UTC),
+                                timezone=existing.timezone if existing else body.timezone.key,
+                                sent_at=existing.sent_at if existing else sent_at, attempt=body.attempt,
+                                created_at=existing.created_at if existing else datetime.now(UTC),
                                 executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
                     run = self._make_run(agent, owner, key, model, files, turn, record)
                     return await self._start_turn(run, record, detail, turn)
@@ -542,13 +549,15 @@ class Sessions:
                 turn.activity.append(ToolActivity(kind="command", id=card.id, preamble=card.preamble))
             await persist_activity()
 
-        jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered) if self.sandbox else None
+        jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered,
+                       timezone=turn.timezone) if self.sandbox else None
         tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
                               executions=turn.executions, on_change=changed, jobs=jobs,
                               active_shells=self._active_shells, session_id=key)
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
-        return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context)
+        return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context,
+                       local_time=(turn.sent_at or turn.created_at).astimezone(ZoneInfo(turn.timezone)))
 
     async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
                           turn: Turn) -> SessionDetail:
@@ -648,6 +657,7 @@ class Sessions:
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
                     "moegal_executions": [card.model_dump() for card in turn.executions],
                     "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
+                    "moegal_timezone": turn.timezone, "moegal_prompted_at": (turn.sent_at or turn.created_at).isoformat(),
                     "moegal_task_update": turn.task_update, "moegal_activity": [item.model_dump() for item in turn.activity],
                 }
                 # Text before calls such as list_tasks has no tool card to hold it.
@@ -757,7 +767,7 @@ class Sessions:
                     model = None if message.model.id == DEFAULT_MODEL else OpenAIChatModel(message.model.id, provider=catalog.provider)
                     files = await select_workspace(self.workspaces, owner, record, None, False)
                     turn = Turn(id=message.id, user=message.user, assistant="", model=message.model,
-                                status="streaming", created_at=datetime.now(UTC))
+                                status="streaming", timezone=message.timezone, sent_at=message.sent_at, created_at=datetime.now(UTC))
                     run = self._make_run(agent, owner, key, model, files, turn, record)
                     await self._start_turn(run, record, detail, turn)
             except Exception:
@@ -805,7 +815,7 @@ class Sessions:
                     model = None if model_id == DEFAULT_MODEL else OpenAIChatModel(model_id, provider=catalog.provider)
                     return choice, model
                 prompt = "根据后台任务结果继续处理原来的请求。" if stage == 2 else "简短告知用户已从队列提交的任务。"
-                body = TurnInput(message=prompt, model=model_id,
+                body = TurnInput(message=prompt, model=model_id, timezone=origin_turn.timezone if origin_turn else "UTC",
                                  attempt=existing.attempt + 1 if existing else 1)
                 await self.submit(owner, key, tid, body, agent, resolve, wake_job=row["id"], stage=stage)
             except (UnknownSession, SessionDeleted, ConversationConflict):

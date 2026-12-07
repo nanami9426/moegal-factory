@@ -10,6 +10,7 @@ export interface Submission {
   attempt: number
   workspaceId?: string | null
   sentAt: string
+  timezone?: string
   queueExpected?: boolean
   uncertain?: "restored-draft" | "keep-draft"
 }
@@ -20,6 +21,7 @@ export function isSubmission(value: unknown): value is Submission {
     && "model" in value && isModelOption(value.model) && "create" in value && typeof value.create === "boolean"
     && (!("switched_from" in value) || value.switched_from === null || isModelOption(value.switched_from))
     && (!("workspaceId" in value) || value.workspaceId == null || typeof value.workspaceId === "string")
+    && (!("timezone" in value) || typeof value.timezone === "string")
     && "attempt" in value && Number.isInteger(value.attempt) && "sentAt" in value && typeof value.sentAt === "string"
 }
 
@@ -40,7 +42,7 @@ type SubmissionReceipt =
 export async function submitTurn(request: typeof fetch, id: string, submission: Submission, signal: AbortSignal): Promise<SubmissionReceipt> {
   const response = await request(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
     method: "PUT", headers: { "Content-Type": "application/json" }, signal,
-    body: JSON.stringify({ message: submission.user, model: submission.model.id,
+    body: JSON.stringify({ message: submission.user, model: submission.model.id, timezone: submission.timezone,
       create_session: submission.create, workspace_id: submission.create ? submission.workspaceId ?? undefined : undefined,
       attempt: submission.attempt }),
   })

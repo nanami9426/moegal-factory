@@ -1,8 +1,10 @@
 import asyncio
 import json
 import unittest
+from datetime import UTC, datetime, time, timedelta
 from uuid import uuid4
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic_ai import Agent
@@ -214,6 +216,75 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
         response.raise_for_status()
         return response.json()["session_id"]
 
+    async def test_search_saved_tasks_by_description_after_restart(self):
+        zone = ZoneInfo("Asia/Shanghai")
+        # Monday in the browser, still Sunday for a client using the UTC default.
+        submitted_at = datetime(2026, 12, 6, 16, 15, tzinfo=UTC)
+        clock = self.enterContext(patch("moegal_factory.chat.service.datetime", wraps=datetime))
+        clock.now.return_value = submitted_at
+        today = submitted_at.astimezone(zone).date()
+        this_monday = today - timedelta(days=today.weekday())
+        last_monday = this_monday - timedelta(days=7)
+        tuesday = datetime.combine(last_monday + timedelta(days=1), time(10), zone)
+        warning = "根骨骼缺少旋转关键帧"
+        question = "上周导出女主待机动作时，那个警告是什么？"
+        jobs = [str(uuid4()) for _ in range(200)]
+        calls = []
+
+        def respond(messages, info):
+            returned = [p for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
+            if returned and returned[0].tool_name == "search_tasks":
+                candidates = returned[0].content["items"]
+                self.assertEqual([r["id"] for r in candidates], [jobs[1], jobs[0]])
+                return ModelResponse(parts=[ToolCallPart("get_task_result", {"job_id": r["id"]}) for r in candidates])
+            if returned:
+                calls.extend(p.tool_name for p in returned)
+                page = parts(messages, ToolReturnPart)[0].content["items"]
+                results = {p.content["id"]: p.content["result"] for p in returned}
+                found = next(r for r in page if results[r["id"]]["stderr"])
+                return ModelResponse(parts=[TextPart(found["created"] + " " + results[found["id"]]["stderr"])])
+            prompt = parts(messages, UserPromptPart)[-1].content
+            if prompt == question:
+                self.assertTrue(parts(messages, CompactionPart))
+                self.assertNotIn(jobs[0].encode(), ModelMessagesTypeAdapter.dump_json(messages))
+                self.assertIn(f"{today}，时区为 Asia/Shanghai", info.instructions)
+                calls.append("search_tasks")
+                return ModelResponse(parts=[ToolCallPart("search_tasks", {"keywords": ["女主", "待机"],
+                    "created_from": last_monday.isoformat(), "created_before": this_monday.isoformat()})])
+            if prompt == "第一问":
+                self.assertIn(f"{submitted_at.date()}，时区为 UTC", info.instructions)
+                return ModelResponse(parts=[TextPart("旧的会话内容。" * 400)])
+            return ModelResponse(parts=[TextPart("已交接")])
+
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=Agent(FunctionModel(respond))))
+        async with app.router.lifespan_context(app):
+            sid = await self.first_chat()
+            pool = app.state.sessions.jobs.pool
+            owner = await pool.fetchval("SELECT scope FROM moegal_conv_records WHERE conversation_id=$1", sid)
+            await pool.executemany("""INSERT INTO moegal_jobs(id,owner,session_id,turn_id,model,description,command,prompt,
+                created,state,snapshot,delivered) VALUES($1,$2,$3,'old','test',$4,'render','导出',$5,'completed',$6,2)""",
+                [(job, owner, sid, "导出女主待机动作" if i < 2 else "导出场景",
+                  tuesday if i == 0 else tuesday + timedelta(days=2),
+                  json.dumps({"result": {"exit_code": 0, "stderr": warning if i == 0 else ""}}))
+                 for i, job in enumerate(jobs)])
+            (await self.client.post("/chat", json={"session_id": sid, "message": "继续"})).raise_for_status()
+            path = "/sessions/" + sid
+            (await self.client.post(path + "/compact", json={"request_id": str(uuid4())})).raise_for_status()
+            async with asyncio.timeout(30):
+                while (status := (await self.client.get(path)).json()["compaction_status"]) in ("queued", "running"):
+                    await asyncio.sleep(.05)
+            self.assertEqual(status, "completed")
+        async with app.router.lifespan_context(app):
+            sandbox = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda request: self.fail(f"Unexpected sandbox action: {request.method}"))))
+            app.state.sessions.sandbox = sandbox
+            answer = await self.client.post("/chat", json={"session_id": sid, "message": question, "timezone": zone.key})
+            answer.raise_for_status()
+            self.assertEqual(answer.json()["reply"], tuesday.isoformat() + " " + warning)
+            self.assertEqual(calls, ["search_tasks", "get_task_result", "get_task_result"])
+            self.assertEqual(await app.state.sessions.jobs.pool.fetchval(
+                "SELECT count(*) FROM moegal_jobs WHERE session_id=$1", sid), 200)
+
     async def test_auto_checkpoint_commits_with_streamed_turn(self):
         seen = []
         def respond(messages, info):
@@ -271,6 +342,7 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
                 await finish_reply.wait()
             else:
                 self.assertTrue(parts(messages, CompactionPart))
+                self.assertIn(f"{queued_date}，时区为 Pacific/Honolulu", info.instructions)
             yield "回复完成"
         agent = Agent(FunctionModel(respond, stream_function=stream))
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
@@ -281,8 +353,10 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(30):
             (await client.put(path + "/turns/" + str(uuid4()), json={"message": "处理中"})).raise_for_status()
             await reply_started.wait()
-            queued = await client.put(path + "/turns/" + str(uuid4()), json={"message": "排队"})
+            queued = await client.put(path + "/turns/" + str(uuid4()), json={"message": "排队", "timezone": "Pacific/Honolulu"})
             self.assertEqual(len(queued.json()["queued_messages"]), 1)
+            sent_at = datetime.fromisoformat(queued.json()["queued_messages"][0]["sent_at"])
+            queued_date = sent_at.astimezone(ZoneInfo("Pacific/Honolulu")).date()
             for _ in range(2):
                 op = await client.post(path + "/compact", json={"request_id": str(uuid4())})
                 self.assertEqual(op.json()["compaction_status"], "queued")

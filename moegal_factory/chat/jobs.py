@@ -6,12 +6,14 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 from weakref import WeakValueDictionary
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import DataCapabilityPart, OperatorSource
 from ..harness.trajectory import RunTrace
+from .task_search import search_tasks
 
 ACTIVE = {"submitting", "queued", "starting", "running"}
 TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
@@ -215,11 +217,12 @@ class JobQueue:
 
 
 class RunJobs(AbstractCapability):
-    def __init__(self, queue, owner, key, tid, files, model, prompt, on_registered=None):
+    def __init__(self, queue, owner, key, tid, files, model, prompt, on_registered=None, *, timezone="UTC"):
         self.on_registered = on_registered
         self.queue, self.owner, self.key, self.tid = queue, owner, key, tid
         self.project = str(files.workspace_id) if files else None
         self.model, self.prompt = model, prompt
+        self.zone = ZoneInfo(timezone)
         self.seen = {}
         self.occurrences = {}
 
@@ -264,6 +267,10 @@ class RunJobs(AbstractCapability):
             group = {"submitting": "等待提交确认", "queued": "排队中"}.get(task["state"], "执行中")
             groups[group].append(item)
         return {key: value for key, value in groups.items() if key != "等待提交确认" or value}
+
+    async def search_tasks(self, keywords=None, state=None, created_from=None, created_before=None, cursor=None):
+        return await search_tasks(self.queue.pool, self.owner, self.key, self.zone, keywords, state, created_from,
+                                  created_before, cursor)
 
     async def get_task_result(self, job_id: str, log_after: int | None = None) -> dict:
         try:

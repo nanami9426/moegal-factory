@@ -2,15 +2,17 @@
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
 import httpx
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 from pydantic_ai import ModelRetry
 from pydantic_ai.toolsets import FunctionToolset
 
 from filesystem_service.contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
+from ..chat.task_search import JobState
 from ..workspaces.client import WorkspaceFiles
 from .shell import Execution, ShellTurn
 
@@ -70,7 +72,8 @@ async def prepare_tools(
         command_tools = FunctionToolset(sequential=True, instructions=(
             "命令在离线沙箱的 /workspace 执行。短命令使用 run_command，最长 60 秒。"
             + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
-               "只有需要查询进度时才调用 list_tasks。按工具给出的中文回执告知用户。"
+               "查询进度用 list_tasks，按描述回查以前的任务用 search_tasks，已知编号则直接用 get_task_result。"
+               "查警告时成功任务也可能相关。核对候选的结果，多个同名任务用日期区分。按工具给出的中文回执告知用户。"
                if jobs is not None else "")
             + ("项目内的 run_command 和 submit_command 共享项目文件。首次调用 run_command 后，"
                "直至当前回复结束，所有项目文件操作均通过 run_command 完成，因为沙箱此时持有工作区的独占租约。"
@@ -101,6 +104,16 @@ async def prepare_tools(
             async def list_tasks() -> dict:
                 """用户询问进度时，查询本会话执行中和排队中的后台任务以及最近的输出。"""
                 return await jobs.list_tasks()
+
+            @command_tools.tool_plain
+            async def search_tasks(keywords: list[str] | None = None, state: JobState | None = None,
+                                   created_from: AwareDatetime | date | None = None,
+                                   created_before: AwareDatetime | date | None = None, cursor: str | None = None) -> dict:
+                """搜索本会话的历史任务，每页最多五条。每个关键词都要出现，可以分布在描述、命令或原始提问里。
+                日期按用户当地零点解释，也可传含时区的时间戳。包含起点、不含终点。上周指上周一至本周一。
+                无结果可放宽关键词。翻页只传上次的 next_cursor。用返回的任务编号读取已保存的输出。
+                """
+                return await jobs.search_tasks(keywords, state, created_from, created_before, cursor)
 
             @command_tools.tool_plain
             async def get_task_result(job_id: UUID, log_after: Annotated[int, Field(ge=0)] | None = None) -> dict:

@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -8,6 +9,7 @@ from ..harness.shell import Execution
 from ..harness.compaction import CompactionStats
 from ..models.catalog import ModelOption
 from ..models.usage import ContextUsage
+from .task_search import JobState
 
 
 class SessionSummary(BaseModel):
@@ -38,7 +40,7 @@ class BackgroundTask(BaseModel):
     id: str
     command: str
     description: str
-    state: Literal["submitting", "queued", "starting", "running", "completed", "failed", "interrupted", "timed_out", "cancelled"]
+    state: JobState
     created: float
     queued: bool
     admitted: float | None
@@ -67,6 +69,8 @@ class Turn(BaseModel):
     status: Literal["streaming", "completed", "failed"] = "completed"
     attempt: int = 1
     created_at: datetime
+    timezone: str = "UTC"
+    sent_at: datetime | None = None
     thinking_started_at: datetime | None = None
     error: Literal["generation_failed", "model_unavailable", "context_window_full", "interrupted", "user_stopped"] | None = None
 
@@ -75,6 +79,8 @@ class QueuedMessage(BaseModel):
     id: str
     user: str
     model: ModelOption
+    timezone: str = "UTC"
+    sent_at: datetime | None = None
 
 
 class StopReceipt(BaseModel):
@@ -95,6 +101,7 @@ class SessionDetail(SessionSummary):
 
 
 class MessageInput(BaseModel):
+    timezone: ZoneInfo = ZoneInfo("UTC")
     workspace_id: UUID | None = None
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None

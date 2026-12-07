@@ -123,6 +123,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
                     created_at=metadata.get("moegal_sent_at", started[tid]),
+                    timezone=metadata.get("moegal_timezone", "UTC"), sent_at=metadata.get("moegal_prompted_at"),
                 )
                 # Retries keep their original date, so compare before sorting turns for display.
                 last_completion = message, turn.model

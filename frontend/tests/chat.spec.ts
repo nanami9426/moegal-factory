@@ -285,7 +285,7 @@ test("regenerates an interrupted reply in the original message and preserves the
   Object.assign(turn, { status: "failed", attempt: 1, error: "interrupted" })
   await page.route(turnRoute, route => {
     expect(new URL(route.request().url()).pathname).toBe("/sessions/" + session.session_id + "/turns/" + turn.id)
-    expect(route.request().postDataJSON()).toEqual({ message: turn.user, model: pro.id, create_session: false, attempt: 2 })
+    expect(route.request().postDataJSON()).toEqual({ message: turn.user, model: pro.id, create_session: false, attempt: 2, timezone: expect.any(String) })
     Object.assign(turn, { assistant: "完整的新回复。", model: pro, status: "completed", attempt: 2, error: null })
     return route.fulfill({ status: 202, json: session })
   })
