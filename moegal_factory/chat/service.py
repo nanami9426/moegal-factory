@@ -25,6 +25,7 @@ from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
+from ..workspaces.uploads import Uploads, UploadScope
 from .events import SessionChanges
 from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
 from .history import delivered_task_notices, first_title, session_detail, session_summary
@@ -44,6 +45,7 @@ class Sessions:
                  *, trace_secrets=()):
         self.sandbox = sandbox
         self.workspaces = workspaces
+        self.uploads = Uploads(workspaces.pool, workspaces.client)
         self.store = store
         self._running: dict[str, Turn] = {}
         self.traces = Trajectories(workspaces.pool, trace_secrets)
@@ -106,6 +108,10 @@ class Sessions:
         await asyncio.gather(*tasks, return_exceptions=True)
         rows = await self.jobs.pool.fetch("SELECT id FROM moegal_jobs WHERE session_id=$1 AND owner=$2 AND discarded", key, owner)
         await asyncio.gather(*(self.jobs.sync(row["id"]) for row in rows))
+        try:
+            await self.uploads.cleanup_session(owner, key)
+        except WorkspaceError:
+            logger.warning("会话上传目录将在文件网关恢复后清理。")
 
     async def delete_workspace(self, workspace_id: UUID, owner: str) -> None:
         if not await self.workspaces.begin_removal(owner, workspace_id):
@@ -156,6 +162,14 @@ class Sessions:
         entries = await self.store.read_history(record.head_id)
         summary = session_summary(record, self._live, self._titles)
         detail = session_detail(record, entries, summary, self._live)
+        messages = [*detail.turns, *detail.queued_messages]
+        ids = {f.id for message in messages for f in message.attachments}
+        if ids:
+            rows = await self.uploads.pool.fetch("""SELECT id FROM moegal_uploads WHERE owner=$1 AND id=ANY($2::text[])
+                AND state IN ('ready','publishing')""", record.scope, list(ids))
+            available = {r["id"] for r in rows}
+            for message in messages:
+                message.attachments = [f.model_copy(update={"deleted": f.id not in available}) for f in message.attachments]
         turns = {turn.id: turn for turn in detail.turns}
         delivered = delivered_task_notices(entries, turns)
         for row in await self.jobs.rows(record.scope, record.conversation_id):
@@ -186,6 +200,30 @@ class Sessions:
                     resolve_model: ModelResolver, catalog=None) -> ChatResponse | None:
         session_id = body.session_id or uuid4()
         key = str(session_id)
+        if body.attachment_ids:
+            # 两种聊天入口共用附件接纳事务，首次调用上游失败时也能找回原件。
+            tid = str(uuid4())
+            payload = TurnInput(**body.model_dump(exclude_unset=True, exclude={"session_id"}), create_session=body.session_id is None)
+            channel = self._channels.setdefault(key, SessionChanges())
+            await self.submit(owner, key, tid, payload, agent, resolve_model)
+            revision = -1
+            while True:
+                changed = channel.changed
+                if revision == channel.revision:
+                    await changed.wait()
+                    continue
+                revision = channel.revision
+                detail = await self.detail(session_id, owner)
+                if not detail:
+                    raise UnknownSession
+                turn = next((t for t in detail.turns if t.id == tid), None)
+                if turn and turn.status == "completed":
+                    return ChatResponse(session_id=session_id, reply=turn.assistant)
+                if turn and turn.status == "failed":
+                    raise HTTPException(502, {"session_id": key, "detail": "回复失败，附件已保存在会话中。"})
+                if not turn and not any(q.id == tid for q in detail.queued_messages):
+                    raise HTTPException(409, "消息已取消。")
+                await changed.wait()
         async with self._edits.setdefault(key, asyncio.Lock()):
             if body.session_id is not None:
                 record = await self.store.owned_record(key, owner)
@@ -235,7 +273,7 @@ class Sessions:
                 async with self._edits.setdefault(key, asyncio.Lock()):
                     pass
             tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs, on_change=command_changed,
-                                  active_shells=self._active_shells, session_id=key)
+                                  active_shells=self._active_shells, session_id=key, uploads=self.uploads)
             previous = switched_from(last_user_model(conversation.messages), choice)
             run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)),
                           switched_from=previous, compaction=await self.store.compaction(key, choice),
@@ -461,10 +499,12 @@ class Sessions:
                 metadata = (record.metadata or {}) if record else {}
                 epoch = (metadata.get("moegal_stop") or {}).get("id")
                 queue = metadata.get("moegal_queue", [])
+                upload_ids = [str(item) for item in body.attachment_ids]
                 if tid in metadata.get("moegal_cancelled_messages", []):
                     raise HTTPException(409, {"code": "message_cancelled", "message": "这条消息已取消。"})
                 if queued := next((item for item in queue if item["id"] == tid), None):
                     if (body.attempt != 1 or queued["user"] != body.message
+                            or [f["id"] for f in queued.get("attachments", [])] != upload_ids
                             or queued["model"]["id"] != (body.model or DEFAULT_MODEL)):
                         raise ConversationConflict(key)
                     return await self._detail(record)
@@ -477,6 +517,8 @@ class Sessions:
                                                "workspace_id" in body.model_fields_set)
                 detail = await self._detail(record) if record else None
                 existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
+                if existing and upload_ids != [f.id for f in existing.attachments]:
+                    raise ConversationConflict(key)
                 if existing and body.attempt == existing.attempt:
                     if existing.user == body.message and existing.model.id == (body.model or DEFAULT_MODEL):
                         return detail
@@ -497,7 +539,10 @@ class Sessions:
                         if existing:
                             raise ConversationConflict(key)
                         item = QueuedMessage(id=tid, user=body.message, model=choice, timezone=body.timezone.key, sent_at=sent_at)
-                        await self.store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump(mode="json")]})
+                        scope = self._upload_scope(owner, key, files)
+                        async with self.uploads.admission(scope, upload_ids, self.store) as (refs, store):
+                            item.attachments = refs
+                            await store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump(mode="json")]})
                         detail.queued_messages.append(item)
                         self.queue_changed.set()
                         self._notify(key)
@@ -509,7 +554,9 @@ class Sessions:
                                 created_at=existing.created_at if existing else datetime.now(UTC),
                                 executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
                     run = self._make_run(agent, owner, key, model, files, turn, record)
-                    return await self._start_turn(run, record, detail, turn)
+                    if existing:
+                        turn.attachments = existing.attachments
+                    return await self._start_turn(run, record, detail, turn, [] if existing else upload_ids)
                 # 模型查询可能等待上游；在锁外查询期间，用户仍可中止尚未入队的提问。
                 before_lookup = epoch
                 track = not wake_job and not existing
@@ -522,6 +569,10 @@ class Sessions:
                     self._selecting[admission] -= 1
                     if not self._selecting[admission]:
                         del self._selecting[admission]
+
+    @staticmethod
+    def _upload_scope(owner, key, files):
+        return UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else key)
 
     def _make_run(self, agent, owner, key, model, files, turn: Turn, record) -> ChatRun:
         tid = turn.id
@@ -553,14 +604,14 @@ class Sessions:
                        timezone=turn.timezone) if self.sandbox else None
         tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
                               executions=turn.executions, on_change=changed, jobs=jobs,
-                              active_shells=self._active_shells, session_id=key)
+                              active_shells=self._active_shells, session_id=key, uploads=self.uploads)
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
         return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context,
                        local_time=(turn.sent_at or turn.created_at).astimezone(ZoneInfo(turn.timezone)))
 
     async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
-                          turn: Turn) -> SessionDetail:
+                          turn: Turn, upload_ids=()) -> SessionDetail:
         key = run.session_id
         metadata = dict(record.metadata or {}) if record else {}
         last_reply_model = detail.last_reply_model if detail else None
@@ -570,18 +621,23 @@ class Sessions:
             # Persist admission and its removal from the queue together.
             detail.queued_messages.pop(0)
             if detail.queued_messages:
-                metadata["moegal_queue"] = [item.model_dump() for item in detail.queued_messages]
+                metadata["moegal_queue"] = [item.model_dump(mode="json") for item in detail.queued_messages]
             else:
                 del metadata["moegal_queue"]
-        metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")
-        metadata["moegal_sent_at"] = datetime.now(UTC).isoformat()
-        if record is None:
-            if run.files:
-                metadata["workspace_id"] = str(run.files.workspace_id)
-            record = ConversationRecord(conversation_id=key, scope=run.owner, head_id=None, title=first_title(turn.user), metadata=metadata)
-            await self.store.write_record(record, expected_revision=None)
-        else:
-            record = await self.store.update(key, metadata=metadata)
+        scope = self._upload_scope(run.owner, key, run.files)
+        async with self.uploads.admission(scope, upload_ids, self.store, new_session=record is None) as (refs, store):
+            turn.attachments = refs or turn.attachments
+            run = replace(run, attachments=tuple(turn.attachments))
+            metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")
+            metadata["moegal_sent_at"] = datetime.now(UTC).isoformat()
+            if record is None:
+                if run.files:
+                    metadata["workspace_id"] = str(run.files.workspace_id)
+                title = first_title(turn.user or turn.attachments[0].name)
+                record = ConversationRecord(conversation_id=key, scope=run.owner, head_id=None, title=title, metadata=metadata)
+                await store.write_record(record, expected_revision=None)
+            else:
+                record = await store.update(key, metadata=metadata)
         self._live[key, turn.id] = turn
         self._start_reply(key, self._stream_reply(run, turn, record.title), run.owner, run.files.workspace_id if run.files else None, turn)
         self._notify(key)
@@ -648,6 +704,9 @@ class Sessions:
                         run = replace(run, switched_from=previous)
                 self._running[key] = turn
                 try:
+                    for attachment in turn.attachments:
+                        if not attachment.deleted:
+                            await self.uploads.sync(attachment.id)
                     result = await self._generate_turn(run, turn, conversation)
                 finally:
                     del self._running[key]
@@ -656,6 +715,7 @@ class Sessions:
                 result.response.metadata = {
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
                     "moegal_executions": [card.model_dump() for card in turn.executions],
+                    "moegal_uploads": [f.model_dump() for f in turn.attachments],
                     "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
                     "moegal_timezone": turn.timezone, "moegal_prompted_at": (turn.sent_at or turn.created_at).isoformat(),
                     "moegal_task_update": turn.task_update, "moegal_activity": [item.model_dump() for item in turn.activity],
@@ -766,7 +826,7 @@ class Sessions:
                     message = detail.queued_messages[0]
                     model = None if message.model.id == DEFAULT_MODEL else OpenAIChatModel(message.model.id, provider=catalog.provider)
                     files = await select_workspace(self.workspaces, owner, record, None, False)
-                    turn = Turn(id=message.id, user=message.user, assistant="", model=message.model,
+                    turn = Turn(id=message.id, user=message.user, assistant="", model=message.model, attachments=message.attachments,
                                 status="streaming", timezone=message.timezone, sent_at=message.sent_at, created_at=datetime.now(UTC))
                     run = self._make_run(agent, owner, key, model, files, turn, record)
                     await self._start_turn(run, record, detail, turn)

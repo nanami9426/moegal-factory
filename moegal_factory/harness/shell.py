@@ -25,8 +25,9 @@ class Execution(BaseModel):
 
 class ShellTurn:
     def __init__(self, client: httpx.AsyncClient, owner, project, executions: list[Execution],
-                 changed: Callable[[], Awaitable[None]]):
+                 changed: Callable[[], Awaitable[None]], *, session_id: str = ""):
         self.client, self.project = client, project
+        self.session_id = session_id
         self.path = f"/turns/{owner}/{uuid4()}"
         self.executions, self.changed = executions, changed
         self.previous = {card.command: card for card in executions}
@@ -48,7 +49,7 @@ class ShellTurn:
         try:
             self.started = True
             r = await self.client.put(self.path + "/commands/" + card.id,
-                                      json={"command": command, "project": self.project}, timeout=120)
+                                      json={"command": command, "project": self.project, **({"session": self.session_id} if self.session_id else {})}, timeout=120)
             if r.is_success:
                 result = Execution.model_validate({**r.json(), "id": card.id, "command": command,
                                                   "description": description, "preamble": card.preamble})

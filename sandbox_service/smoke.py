@@ -18,14 +18,17 @@ def main():
                           headers={"Authorization": "Bearer " + config.token})
     owner, other, project, foreign = (str(uuid4()) for _ in range(4))
     paths = [config.root / owner / project, config.root / other / foreign]
+    example_session = str(uuid4())
+    private = config.root / ".uploads" / "session" / owner / example_session / "user_upload"
+    shared = config.root / ".uploads" / "project" / owner / project / "user_upload"
     turns = []
     background = f"/jobs/{owner}/{uuid4()}"
     def new(who):
         path = f"/turns/{who}/{uuid4()}"
         turns.append(path)
         return path
-    def execute(turn, cmd, project=None, call=None):
-        return client.put(f"{turn}/commands/{call or uuid4()}", json={"project": project, "command": cmd})
+    def execute(turn, cmd, project=None, call=None, session=None):
+        return client.put(f"{turn}/commands/{call or uuid4()}", json={"project": project, "command": cmd, "session": session})
     def close(turn):
         client.delete(turn).raise_for_status()
 
@@ -48,7 +51,24 @@ def main():
         assert execute(fresh, "test ! -e temporary").json()["exit_code"] == 0
         close(fresh)
         assert execute(new(other), "true", project).status_code == 404
+        # 将原件本身设为可写，确保下面验证的确实是挂载层的只读标志。
+        private.mkdir(parents=True, exist_ok=True)
+        for originals in (shared, private):
+            originals.chmod(0o777)
+            sample = originals / "original.bin"
+            sample.write_bytes(b"original")
+            sample.chmod(0o666)
+        check_original = (
+            "set -eu; test \"$(cat user_upload/original.bin)\" = original; "
+            "cp user_upload/original.bin copied; "
+            "if (echo changed > user_upload/original.bin) || mv user_upload/original.bin user_upload/renamed "
+            "|| rm user_upload/original.bin || touch user_upload/new; then exit 9; fi"
+        )
+        reading = new(owner)
+        assert execute(reading, check_original, session=example_session).json()["exit_code"] == 0
+        close(reading)
         persistent = new(owner)
+        assert execute(persistent, check_original, project).json()["exit_code"] == 0
         call = str(uuid4())
         cmd = "echo saved >> result; printf error >&2; exit 7"
         result = execute(persistent, cmd, project, call).json()
@@ -73,7 +93,7 @@ PY""", project).json()
         again = new(owner)
         assert execute(again, "cat result; rm result", project).json()["stdout"] == "saved\n"
         close(again)
-        body = {"session": str(uuid4()), "command": "echo started; while [ ! -e release ]; do sleep 0.1; done; cat release",
+        body = {"session": str(uuid4()), "command": check_original + "; echo started; while [ ! -e release ]; do sleep 0.1; done; cat release",
                 "description": "验证共享目录", "project": project}
         receipt = client.put(background, json=body)
         receipt.raise_for_status()
@@ -90,6 +110,14 @@ PY""", project).json()
             time.sleep(.2)
         assert job["state"] == "completed" and job["result"]["stdout"] == "started\nreleased\n", job
         assert client.put(background, json=body).json() == job
+        session_job = f"/jobs/{owner}/{uuid4()}"
+        client.put(session_job, json={"session": example_session, "description": "验证会话原件", "command": check_original}).raise_for_status()
+        deadline = time.monotonic() + 45
+        while (job := client.get(session_job).json())["state"] in {"queued", "starting", "running"}:
+            assert time.monotonic() < deadline, job
+            time.sleep(.1)
+        assert job["state"] == "completed" and job["result"]["exit_code"] == 0, job
+        assert private.joinpath("original.bin").read_bytes() == shared.joinpath("original.bin").read_bytes() == b"original"
         active = new(owner)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(execute, active, "touch running; sleep 45; touch finished", project)
@@ -113,6 +141,9 @@ PY""", project).json()
             if not marker.exists() and not any(leases) and path.is_dir():
                 shutil.rmtree(path)
                 path.parent.rmdir()
+        for originals in (shared, private):
+            if originals.parent.is_dir():
+                shutil.rmtree(originals.parent)
         client.close()
 
 

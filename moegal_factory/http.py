@@ -35,7 +35,7 @@ def install_http_handlers(app: FastAPI) -> None:
     @app.middleware("http")
     async def json_charset(request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
-        if request.url.path.startswith(("/auth/", "/sessions", "/chat", "/models", "/workspaces")):
+        if request.url.path.startswith(("/auth/", "/sessions", "/chat", "/models", "/workspaces", "/uploads")):
             response.headers.setdefault("Cache-Control", "no-store")
         # Windows PowerShell 5.1 reads JSON as Latin-1 when the charset is omitted.
         if response.headers.get("content-type") == "application/json":

@@ -6,6 +6,7 @@ from uuid import UUID
 
 import asyncpg
 import httpx
+from filesystem_service.contracts import WorkspaceError
 from fastapi import FastAPI
 from pydantic_ai.models import create_async_httpx2_client
 
@@ -23,6 +24,7 @@ from .harness.trajectory import upstream_request, upstream_response
 from .http import install_http_handlers
 from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
+from .workspaces.upload_routes import router as upload_router
 from .workspaces.routes import router as workspace_router
 from .workspaces.store import Workspaces
 from .web import WebUI
@@ -46,7 +48,8 @@ async def reconcile(sessions):
                         await sessions.delete_workspace(UUID(row["id"]), row["owner_id"])
                 except Exception as exc:
                     logging.getLogger(__name__).warning("Pending project operation (%s)", type(exc).__name__)
-        except (asyncpg.PostgresError, OSError, TimeoutError) as exc:
+            await sessions.uploads.recover()
+        except (asyncpg.PostgresError, OSError, TimeoutError, WorkspaceError) as exc:
             logging.getLogger(__name__).warning("Project recovery unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(30)
 
@@ -146,3 +149,4 @@ app.include_router(auth_router)
 app.include_router(workspace_router)
 app.include_router(model_router)
 app.include_router(chat_router)
+app.include_router(upload_router)

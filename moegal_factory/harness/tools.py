@@ -14,6 +14,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from filesystem_service.contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
 from ..chat.task_search import JobState
 from ..workspaces.client import WorkspaceFiles
+from ..workspaces.uploads import UploadScope, Uploads
 from .shell import Execution, ShellTurn
 
 
@@ -33,7 +34,7 @@ def _file_errors():
 async def prepare_tools(
     *, files: WorkspaceFiles | None, sandbox: httpx.AsyncClient | None, owner: str,
     executions: list[Execution], on_change: Callable[[], Awaitable[None]] = _ignore_changes, jobs=None,
-    active_shells: dict[ShellTurn, str] | None = None, session_id: str = "",
+    active_shells: dict[ShellTurn, str] | None = None, session_id: str = "", uploads: Uploads | None = None,
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
     toolsets: list[FunctionToolset] = []
@@ -63,10 +64,33 @@ async def prepare_tools(
 
         toolsets.append(project_tools)
 
+    scope = UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else session_id)
+    if uploads is not None and await uploads.has_files(scope):
+        uploaded = FunctionToolset(instructions="用户上传的文件是只读资料。使用 list_uploads 找到 ID，read_upload 分段读 UTF-8 原文。用沙箱处理历史附件前，核对 ID 和当前路径。")
+
+        @uploaded.tool_plain
+        async def list_uploads() -> list:
+            """列出当前项目或普通聊天中可用的上传文件。"""
+            return [item.model_dump() for item in await uploads.list(scope)]
+
+        @uploaded.tool_plain
+        async def read_upload(id: UUID, offset: int = 0) -> dict:
+            """分段读取上传的 UTF-8 文本。
+
+            Args:
+                id: 附件或 list_uploads 返回的文件 ID。
+                offset: 首次传 0，继续时传上次返回的 next_offset 字节位置。
+            """
+            with _file_errors():
+                name, response = await uploads.resource(scope, id, "text", offset=offset)
+            return {"name": name, **response.json()}
+
+        toolsets.append(uploaded)
+
     shell = None
     if sandbox is not None:
         project = str(files.workspace_id) if files is not None else None
-        shell = ShellTurn(sandbox, owner, project, executions, on_change)
+        shell = ShellTurn(sandbox, owner, project, executions, on_change, session_id=session_id)
         if active_shells is not None:
             active_shells[shell] = session_id
         command_tools = FunctionToolset(sequential=True, instructions=(

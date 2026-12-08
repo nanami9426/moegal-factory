@@ -154,6 +154,10 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
     })
   }
 
+  useEffect(() => {
+    if (!activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
+  }, [activeId, workspaceId, drawerOpen, composerRef])
+
   function startChat(id: string | null) {
     if (id) setExpanded(previous => new Set(previous).add(id))
     focusComposer.current = true
@@ -204,7 +208,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
             <div className="chat-toolbar">
               {traceButton}
-              {workspaceId && <FilePanel key={workspaceId} workspaceId={workspaceId} name={projectName} revision={fileRevision} />}
+              {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)} workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? projectName : title || "本对话"} revision={fileRevision} />}
               {taskPanel}
             </div>
           </header>

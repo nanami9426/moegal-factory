@@ -1,7 +1,10 @@
 import { useCallback, useRef, useState } from "react"
 import { isSubmission, type Submission } from "./submissions"
 
+import { isUpload, type UploadRef } from "./session"
+
 interface TabState {
+  attachments?: Record<string, UploadRef[]>
   modelSessionId?: string | null
   drafts: Record<string, string>
   compactRequests?: Record<string, string>
@@ -37,7 +40,9 @@ function restoreTab(storageKey: string): TabState {
         && Object.values(data.outbox).every(isSubmission)) {
         const compactRequests = data.compactRequests && typeof data.compactRequests === "object"
           && Object.values(data.compactRequests).every(v => typeof v === "string") ? data.compactRequests : {}
-        return { drafts: data.drafts, compactRequests, outbox: data.outbox, modelId: data.modelId,
+        const attachments = data.attachments && typeof data.attachments === "object" && Object.values(data.attachments).every(
+          files => Array.isArray(files) && files.every(isUpload)) ? data.attachments : {}
+        return { drafts: data.drafts, attachments, compactRequests, outbox: data.outbox, modelId: data.modelId,
           modelSessionId: data.modelSessionId, modelPreview: data.modelPreview === true }
       }
     }

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router"
 import { useAccount } from "@/auth/session"
 import { useModelCatalog } from "@/models/use-model-catalog"
 import type { useProjects } from "@/workspaces/use-projects"
-import { byActivity, isDetail, isStopReceipt, sessionPath, type SessionDetail, type StopReceipt, type Turn } from "./session"
+import { byActivity, isDetail, isStopReceipt, sessionPath, type SessionDetail, type UploadRef, type StopReceipt, type Turn } from "./session"
 import { includesSubmission, submitTurn, type Submission } from "./submissions"
 import { homeDraftKey, useTabState } from "./tab-state"
 import { useSessionStream } from "./use-session-stream"
@@ -61,7 +61,9 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     const outbox = { ...state.outbox }
     delete drafts[id]
     delete outbox[id]
-    save({ ...state, drafts, outbox })
+    const attachments = { ...state.attachments }
+    delete attachments[id]
+    save({ ...state, drafts, attachments, outbox })
     setErrors(previous => {
       const next = { ...previous }
       delete next[id]
@@ -170,6 +172,12 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     }
   }, [accountFetch, applyDetail, forgetSession])
 
+  useEffect(() => {
+    const refresh = () => { if (route.current.id) void loadDetail(route.current.id) }
+    window.addEventListener("moegal-upload-deleted", refresh)
+    return () => window.removeEventListener("moegal-upload-deleted", refresh)
+  }, [loadDetail])
+
   const put = useCallback(async (id: string, submission: Submission) => {
     if (sends.current.has(id)) return
     const controller = new AbortController()
@@ -198,7 +206,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
         const rollback = rejectedNew && active && !state.drafts[homeDraftKey]
         if (rejectedNew && !rollback) outbox[id] = submission
         const target = rollback ? homeDraftKey : id
-        save({ ...state, outbox, drafts: { ...state.drafts, [target]: state.drafts[target] || submission.user },
+        save({ ...state, outbox, attachments: { ...state.attachments, [target]: state.attachments?.[target]?.length ? state.attachments[target] : submission.attachments ?? [] }, drafts: { ...state.drafts, [target]: state.drafts[target] || submission.user },
           modelSessionId: rollback ? null : state.modelSessionId,
           modelId: unavailable && active ? null : state.modelId })
         if (active) {
@@ -215,7 +223,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
         } else if (rollback && status === 404 && submission.workspaceId) {
           setErrors(previous => ({ ...previous, [target]: "项目不可用，请重新选择项目。" }))
         } else if (!unavailable && status !== 404) {
-          const notice = status === 409 ? "会话已更新，请核对消息后重试。" : "提问尚未送达，请检查后重试。"
+          const notice = receipt.message || (status === 409 ? "会话已更新，请核对消息后重试。" : "提问尚未送达，请检查后重试。")
           setErrors(previous => ({ ...previous, [target]: notice }))
         }
         void refreshHistory()
@@ -346,7 +354,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     }
     if (!response.ok) throw new Error("取消失败，请重试。")
     const state = current.current
-    if (restore && !wasRemoved(id)) save({ ...state, drafts: { ...state.drafts, [id]: message.user } })
+    if (restore && !wasRemoved(id)) save({ ...state, attachments: { ...state.attachments, [id]: message.attachments?.filter(f => !f.deleted) ?? [] }, drafts: { ...state.drafts, [id]: message.user } })
     if (route.current.id === id) {
       setDetail(previous => previous?.session_id === id ? { ...previous,
         queued_messages: previous.queued_messages?.filter(item => item.id !== messageId) } : previous)
@@ -373,7 +381,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     const state = current.current
     const drafts = { ...state.drafts }
     if (!keepDraft) drafts[homeDraftKey] = ""
-    save({ ...state, drafts, modelSessionId: null, modelId: chosen, modelPreview: false })
+    save({ ...state, drafts, attachments: { ...state.attachments, [homeDraftKey]: keepDraft ? state.attachments?.[homeDraftKey] ?? [] : [] }, modelSessionId: null, modelId: chosen, modelPreview: false })
     goTo(workspaceId, null)
     setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
   }
@@ -386,11 +394,12 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
       void put(sessionId, saved)
       return
     }
+    const attachments = retry?.attachments ?? state.attachments?.[key] ?? []
     const user = retry?.user ?? draft.trim()
-    if (!selectedModel || !user || (retry && busy) || (saved && !error) || sends.current.has(sessionId)
+    if (!selectedModel || (!user && !attachments.length) || (retry && busy) || (saved && !error) || sends.current.has(sessionId)
       || (detailStatus !== "ready" && !saved)) return
     const submission: Submission = {
-      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, model: selectedModel,
+      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, attachments, model: selectedModel,
       switched_from: lastReply && lastReply.id !== selectedModel.id ? lastReply : null,
       create: saved?.create ?? !id, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
       workspaceId: saved ? saved.workspaceId : workspaceId,
@@ -403,7 +412,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
       if (id) delete drafts[id]
       else drafts[homeDraftKey] = ""
     }
-    save({ ...state, modelSessionId: sessionId, modelId: selectedModel.id, modelPreview: false, drafts,
+    save({ ...state, attachments: { ...state.attachments, [key]: retry ? state.attachments?.[key] ?? [] : [] }, modelSessionId: sessionId, modelId: selectedModel.id, modelPreview: false, drafts,
       outbox: { ...state.outbox, [sessionId]: submission } })
     if (!id) goTo(workspaceId, sessionId)
     void put(sessionId, submission)
@@ -411,9 +420,14 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
 
   const provisional = Object.entries(tab.outbox)
     .filter(([key, pending]) => pending.create && !history.sessions.some(row => row.session_id === key))
-    .map(([key, pending]) => ({ session_id: key, workspace_id: pending.workspaceId, title: firstTitle(pending.user), updated_at: pending.sentAt, title_pending: true }))
+    .map(([key, pending]) => ({ session_id: key, workspace_id: pending.workspaceId, title: firstTitle(pending.user || pending.attachments?.[0]?.name || "新对话"), updated_at: pending.sentAt, title_pending: true }))
 
   return {
+    attachments: tab.attachments?.[key] ?? [],
+    setAttachments: (change: (files: UploadRef[]) => UploadRef[]) => {
+      const state = current.current
+      save({ ...state, attachments: { ...state.attachments, [key]: change(state.attachments?.[key] ?? []) } })
+    },
     sessionId: id, workspaceId, correctPath, verified: !!visible || !!unconfirmed?.create,
     turns, draft, busy, error, contextUsage: visible?.context_usage, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
     submitting: !!unconfirmed && !error,

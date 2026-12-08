@@ -66,6 +66,12 @@ PY
 - 前台调试：在独立测试克隆中运行 `python3 ../deploy.py filesystem start`，使用该克隆自己的 TOML、端口和工作区。运行账号需要对测试目录有读写权限。
 - 备份：保存私有 TOML 和整个外部工作区。完整恢复应用时，配套恢复 Harness 使用的 PostgreSQL 数据库，保持用户和项目 UUID 对应。
 
+## 上传原件与升级
+
+在外部工作区卷内，`.uploads/draft/<账号>/` 存放暂存字节，`.uploads/project/<账号>/<项目>/user_upload/` 和 `.uploads/session/<账号>/<会话>/user_upload/` 存放原件。项目目录中可访问的 `user_upload/` 对应这个独立位置。备份要包含隐藏目录和同一时间点的 PostgreSQL 索引。
+
+升级时先停止接收新请求并等待前后台任务退出，一起更新 Filesystem、Sandbox 和 Harness。Filesystem 启动时在项目独占租约内将旧的同名文件或目录移至 `user_upload.legacy`，如有重名则追加编号。先启动新 Sandbox 和 Filesystem，再开放 Harness。反向代理应允许至少 32 MiB 的原始请求体。可在普通聊天上传并下载二进制文件，核对两个文件的 SHA-256，然后删除聊天检查原件目录回收。[完整示例](../docs/uploads.md)
+
 ## 与沙箱共享工作区
 
 启用项目沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。前台命令持有项目独占标记，后台命令与文件面板可同时访问项目。删除项目时会等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)

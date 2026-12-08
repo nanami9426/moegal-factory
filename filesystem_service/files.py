@@ -15,6 +15,10 @@ from .contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
 MAX_TEXT_BYTES = 256 * 1024
 
 
+def upload_folder(root: Path, kind: str, owner, scope) -> Path:
+    return root / ".uploads" / kind / str(owner) / str(scope) / "user_upload"
+
+
 @contextmanager
 def file_errors():
     try:
@@ -103,6 +107,10 @@ class WorkspaceFiles:
 
     @contextmanager
     def target(self, parts, *, make_parents=False):
+        if parts and parts[0] == "user_upload":
+            folder = upload_folder(self.root, "project", self.owner, self.workspace_id)
+            yield folder.joinpath(*parts[1:])
+            return
         if not self.shared_storage or not parts:
             yield self._path(parts, make_parents=make_parents)
             return
@@ -140,7 +148,11 @@ class WorkspaceFiles:
             if not stat.S_ISDIR(safe_stat(target).st_mode):
                 raise WorkspaceError(422, "请选择目录。")
             with self.open_directory(target) as directory:
-                return self._entries(directory)
+                entries = self._entries(directory)
+                folder = upload_folder(self.root, "project", self.owner, self.workspace_id)
+                if path in {"", "."} and folder.is_dir() and not any(e.name == "user_upload" for e in entries):
+                    entries.insert(0, DirectoryEntry(name="user_upload", kind="directory"))
+                return entries
 
     @staticmethod
     def _entries(directory):
@@ -161,6 +173,8 @@ class WorkspaceFiles:
 
     def write_file(self, path: str, content: str, expected_version: str | None) -> FileVersion:
         parts = path_parts(path, allow_root=False)
+        if parts[0].casefold() == "user_upload":
+            raise WorkspaceError(403, "上传原件只读。")
         try:
             data = content.encode("utf-8")
         except UnicodeEncodeError:

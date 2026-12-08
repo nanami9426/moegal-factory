@@ -2,7 +2,9 @@ import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefOb
 import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2 } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
-import type { QueuedMessage } from "./session"
+import { fileSize, useTransfers } from "@/workspaces/uploads"
+import { useAccount } from "@/auth/session"
+import type { QueuedMessage, UploadRef } from "./session"
 
 export function MessageQueue({ messages, onCancel, inputRef }: {
   messages: QueuedMessage[]
@@ -31,7 +33,7 @@ export function MessageQueue({ messages, onCancel, inputRef }: {
       <div className="message-queue-heading">待发送</div>
       <ol aria-label="待发送消息">
         {messages.map(item => <li key={item.id}>
-          <span className="queued-text">{item.user}</span>
+          <span className="queued-text">{item.user} {item.attachments?.map(f => f.name + (f.deleted ? "（已删除）" : "")).join("、")}</span>
           <button type="button" aria-label="撤销" title="撤销并放回输入框" disabled={pending.has(item.id)}
             onClick={() => void cancel(item.id, true)}><Undo2 /></button>
           <button type="button" aria-label="删除" title="删除待发送消息" disabled={pending.has(item.id)}
@@ -45,6 +47,8 @@ export function MessageQueue({ messages, onCancel, inputRef }: {
 
 interface ComposerProps {
   draft: string
+  attachments: UploadRef[]
+  setAttachments: (change: (items: UploadRef[]) => UploadRef[]) => void
   busy: boolean
   submitting: boolean
   canStop: boolean
@@ -59,13 +63,16 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+export function ChatComposer({ draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+  const { request } = useAccount()
+  const uploads = useTransfers("/uploads/drafts", f => setAttachments(items => [...items, f]))
+  const hasContent = Boolean(draft.trim() || attachments.length)
   const composing = useRef(false)
   const toolbarId = useId()
   const [dismissed, setDismissed] = useState(false)
   const [requesting, setRequesting] = useState(false)
   const [error, setError] = useState("")
-  const menu = !dismissed && draft.startsWith("/") && "/compact".startsWith(draft.toLowerCase())
+  const menu = !attachments.length && !uploads.busy && !dismissed && draft.startsWith("/") && "/compact".startsWith(draft.toLowerCase())
   const commandDisabled = !hasModel || !canCompact || requesting || submitting || stopping
   async function selectCommand() {
     if (commandDisabled) return
@@ -82,7 +89,7 @@ export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onC
     }
   }
   const compositionEndedAt = useRef(-Infinity)
-  const showStop = !draft.trim() && (canStop || stopping)
+  const showStop = !hasContent && !uploads.busy && (canStop || stopping)
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // Some IMEs end composition just before dispatching the confirming Enter.
@@ -99,10 +106,10 @@ export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onC
   }
 
   return (
-    <form className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
+    <form onDragOver={uploads.drag} onDrop={uploads.drop} className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
       if (menu) void selectCommand()
-      else if (!submitting && hasModel && draft.trim()) onSend()
+      else if (!submitting && hasModel && hasContent && !uploads.busy) onSend()
     }}>
       {error && <p className="chat-notice" role="alert">{error}</p>}
       {menu && <div id={toolbarId} className="slash-menu" role="toolbar" aria-label="聊天命令">
@@ -110,6 +117,12 @@ export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onC
           <Minimize2 size={16} aria-hidden="true" /><span>压缩上下文</span><code>/compact</code>
         </button>
       </div>}
+      {uploads.status}
+      {attachments.length > 0 && <div className="upload-chips">{attachments.map(f => <span className="upload-chip" key={f.id}>
+        <span>{f.name} · {fileSize(f.size)}</span><button type="button" aria-label={"移除 " + f.name} onClick={() => {
+          setAttachments(items => items.filter(item => item.id !== f.id))
+          void request("/uploads/drafts/" + f.id, { method: "DELETE" }).catch(() => {})
+        }}>×</button></span>)}</div>}
       <InputGroup className="composer">
         <InputGroupTextarea
           ref={inputRef}
@@ -127,6 +140,7 @@ export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onC
           onKeyDown={onKeyDown}
         />
         <InputGroupAddon align="block-end" className="composer-tools">
+          {uploads.button}
           {children}
           {showStop ? <InputGroupButton type="button" size="icon-sm" className="send-button"
             aria-label={stopping ? "正在中止" : "中止当前聊天"} title={stopping ? "正在中止" : "中止当前聊天"}
@@ -134,7 +148,7 @@ export function ChatComposer({ draft, busy, submitting, canStop, canCompact, onC
             {stopping ? <LoaderCircle className="spinner" /> : <Square size={15} fill="currentColor" />}
           </InputGroupButton> : <InputGroupButton
             type="submit" size="icon-sm" className="send-button" aria-label={menu ? "执行当前命令" : "发送消息"}
-            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || !draft.trim() || !hasModel}
+            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || uploads.busy || !hasContent || !hasModel}
           >
             {submitting ? <LoaderCircle className="spinner" /> : busy || canStop ? <ListEnd /> : <ArrowUp />}
           </InputGroupButton>}

@@ -23,6 +23,21 @@ async def initialize(pool: asyncpg.Pool):
             CREATE INDEX IF NOT EXISTS workspaces_owner ON workspaces(owner_id, created_at);
             CREATE TABLE IF NOT EXISTS moegal_deleted_workspaces (id text PRIMARY KEY, owner_id text NOT NULL);
             CREATE TABLE IF NOT EXISTS moegal_deleted_sessions (session_id text PRIMARY KEY, owner text NOT NULL);
+            CREATE TABLE IF NOT EXISTS moegal_uploads (
+                id text PRIMARY KEY, owner text NOT NULL REFERENCES users(id), name text NOT NULL,
+                size bigint NOT NULL, digest text, state text NOT NULL, kind text, scope text,
+                request_key text, original_name text NOT NULL, intent text NOT NULL,
+                created timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_request ON moegal_uploads(owner,request_key);
+            CREATE INDEX IF NOT EXISTS moegal_upload_scope ON moegal_uploads(owner,kind,scope);
+            CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_name ON moegal_uploads(owner,kind,scope,lower(name));
+            CREATE TABLE IF NOT EXISTS moegal_session_upload_dirs (
+                owner text NOT NULL, session_id text PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS moegal_upload_cleanup (
+                owner text NOT NULL, session_id text NOT NULL, PRIMARY KEY(owner,session_id)
+            );
             CREATE TABLE IF NOT EXISTS moegal_chat_stops (
                 session_id text NOT NULL, id text NOT NULL, owner text NOT NULL,
                 confirmed_at timestamptz NOT NULL,

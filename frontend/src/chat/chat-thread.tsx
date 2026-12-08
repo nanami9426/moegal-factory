@@ -17,6 +17,7 @@ import {
 const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 
 interface ThreadProps {
+  sessionId: string | null
   turns: Turn[]
   preview?: { from: ModelOption; to: ModelOption }
   tasks: BackgroundTask[]
@@ -146,7 +147,7 @@ function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
   return <p className="model-change">模型已从 {from.name} 切换到 {to.name}</p>
 }
 
-export function ChatThread({ turns, preview, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+export function ChatThread({ sessionId, turns, preview, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
   const notices = tasks.filter((task): task is NoticeTask => !!task.notice)
     .sort((a, b) => Date.parse(a.notice.at) - Date.parse(b.notice.at))
   const inline = new Map<string, NoticeTask[]>()
@@ -174,7 +175,11 @@ export function ChatThread({ turns, preview, tasks, onShowTask, onRetry, canRetr
                 {turn.switched_from && <ModelChange from={turn.switched_from} to={turn.model} />}
                 {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
                   <Bubble variant="tinted" align="end" className="user-bubble">
-                    <BubbleContent>{turn.user}</BubbleContent>
+                    <BubbleContent>{turn.user}
+                      {turn.attachments?.map(f => <div className="message-file" key={f.id}>{f.deleted
+                        ? <span>{f.name} · 文件已删除</span>
+                        : <a download={f.name} href={"/sessions/" + sessionId + "/uploads/" + f.id}>{f.name}</a>}</div>)}
+                    </BubbleContent>
                   </Bubble>
                   <CopyButton label="复制提问" text={turn.user} />
                 </Message>}

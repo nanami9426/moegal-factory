@@ -132,6 +132,10 @@ class ChatStore(PostgresConversationStore):
             if (row and row["scope"] != owner) or (marker and marker != owner):
                 raise UnknownSession
             await db.execute("INSERT INTO moegal_deleted_sessions VALUES ($1,$2) ON CONFLICT DO NOTHING", key, owner)
+            await db.execute("""UPDATE moegal_uploads SET state='deleting'
+                WHERE kind='session' AND scope=$1 AND owner=$2""", key, owner)
+            if await db.fetchval("DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2 RETURNING 1", owner, key):
+                await db.execute("INSERT INTO moegal_upload_cleanup VALUES($1,$2) ON CONFLICT DO NOTHING", owner, key)
             await db.execute("DELETE FROM moegal_chat_stops WHERE session_id=$1 AND owner=$2", key, owner)
             await db.execute("""UPDATE moegal_jobs SET discarded=true, cancel_requested=true
                                 WHERE session_id=$1 AND owner=$2""", key, owner)

@@ -118,7 +118,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
       onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread turns={chat.turns} preview={chat.modelPreview} tasks={tasks} onShowTask={showTask}
+          <ChatThread sessionId={chat.sessionId} turns={chat.turns} preview={chat.modelPreview} tasks={tasks} onShowTask={showTask}
             onRetry={chat.retryTurn}
             canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
@@ -157,7 +157,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
             completed: "上下文已压缩。",
           }[chat.compactionStatus]}</p>}
           <ChatComposer key={"composer-" + chat.sessionId}
-            draft={chat.draft} busy={chat.busy} submitting={chat.submitting}
+            draft={chat.draft} attachments={chat.attachments} setAttachments={chat.setAttachments} busy={chat.busy} submitting={chat.submitting}
             canCompact={!!chat.sessionId && !chat.compactPending && chat.turns.some(t => t.status !== "failed")}
             onCompact={chat.compactContext}
             canStop={chat.compactPending || !!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}

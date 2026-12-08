@@ -34,6 +34,8 @@ T6  跳跃  失败，Missing bone: Root
 
 用户追问第一次「待机」导出的警告时，Agent 可用 `search_tasks` 找到 T1，再用 `get_task_result` 读取结果。连续压缩和重启后，压缩器仍按当前原始会话中的唯一任务 ID 统计，用新概况替换上一份。[历史任务回查案例](tasks.md#找回上周导出的警告) · [20 与 200 条通知、连续压缩和恢复测试](../tests/test_compaction.py)
 
+上传文件通过 ID、名称、大小和路径进入当前提问，原件可在压缩后按 ID 重读。[附件读取示例](uploads.md)
+
 ## 上游模型收到的消息
 
 假设正在排查导出失败。用户说「只查原因，别重新导出」，任务报错 `Missing bone: Root`，Agent 已开始读取 `rig.json`。假设早期摘要只写了「正在排查女主待机动作导出失败」。下面用项目的 DeepSeek 适配器和本地模拟上游构造同一请求，两段 JSON 都截取 `messages` 中**摘要之后、`read_file` 结果之前**的部分。

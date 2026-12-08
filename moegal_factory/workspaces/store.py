@@ -57,6 +57,7 @@ class Workspaces:
             row = await db.fetchval("UPDATE workspaces SET state='removing' WHERE id=$1 AND owner_id=$2 RETURNING id",
                                     key, owner)
             if row:
+                await db.execute("UPDATE moegal_uploads SET state='deleting' WHERE owner=$1 AND kind='project' AND scope=$2", owner, key)
                 await db.execute("INSERT INTO moegal_deleted_workspaces VALUES ($1,$2) ON CONFLICT DO NOTHING", key, owner)
                 return True
             if await db.fetchval("SELECT 1 FROM moegal_deleted_workspaces WHERE id=$1 AND owner_id=$2", key, owner):

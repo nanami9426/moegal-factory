@@ -37,7 +37,21 @@ export interface BackgroundTask {
   result: { stdout?: string; stderr?: string; exit_code?: number | null; truncated?: boolean; phase?: string } | null
 }
 
+export interface UploadRef {
+  id: string
+  name: string
+  size: number
+  deleted?: boolean
+}
+
+export function isUpload(value: unknown): value is UploadRef {
+  if (!value || typeof value !== "object") return false
+  const f = value as Partial<UploadRef>
+  return typeof f.id === "string" && typeof f.name === "string" && typeof f.size === "number"
+}
+
 export interface Turn {
+  attachments?: UploadRef[]
   created_at?: string
   activity?: { kind: "command" | "task"; id: string; preamble: string }[]
   task_update?: boolean
@@ -113,6 +127,7 @@ function isContextUsage(value: unknown): value is ContextUsage {
 }
 
 export interface QueuedMessage {
+  attachments?: UploadRef[]
   id: string
   user: string
   model: ModelOption

@@ -36,14 +36,17 @@ class Runtime:
         self.service = self
         self.release = asyncio.Event()
 
-    async def create(self, job, _directory, _seconds):
+    def upload_source(self, owner, project, session):
+        return None
+
+    async def create(self, job, _directory, _seconds, uploads=None):
         self.containers_by_job[job] = [job]
         return job
 
     def containers(self, job):
         return self.containers_by_job.get(job, [])
 
-    def inspect(self, job, *_):
+    def inspect(self, job, *_, uploads=None):
         return job
 
     async def execute(self, container, command, seconds, on_log):

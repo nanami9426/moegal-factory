@@ -3,7 +3,9 @@ from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
+
+from ..workspaces.uploads import UploadRef
 
 from ..harness.shell import Execution
 from ..harness.compaction import CompactionStats
@@ -56,6 +58,7 @@ class ToolActivity(BaseModel):
 
 
 class Turn(BaseModel):
+    attachments: list[UploadRef] = Field(default_factory=list)
     activity: list[ToolActivity] = Field(default_factory=list)
     task_update: bool = False
     tasks: list[BackgroundTask] = Field(default_factory=list)
@@ -76,6 +79,7 @@ class Turn(BaseModel):
 
 
 class QueuedMessage(BaseModel):
+    attachments: list[UploadRef] = Field(default_factory=list)
     id: str
     user: str
     model: ModelOption
@@ -103,8 +107,17 @@ class SessionDetail(SessionSummary):
 class MessageInput(BaseModel):
     timezone: ZoneInfo = ZoneInfo("UTC")
     workspace_id: UUID | None = None
-    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    message: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
+    attachment_ids: list[UUID] = Field(default_factory=list)
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+
+    @model_validator(mode="after")
+    def validate_content(self):
+        if not self.message and not self.attachment_ids:
+            raise ValueError("请输入消息或选择文件。")
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("附件重复。")
+        return self
 
 
 class TurnInput(MessageInput):

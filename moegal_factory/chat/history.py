@@ -101,7 +101,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
         if not message.run_id:
             continue
         if isinstance(message, ModelRequest):
-            if prompt := user_text(message):
+            if (prompt := user_text(message)) is not None:
                 prompts[message.run_id] = prompt
                 started.setdefault(message.run_id, message.timestamp)
             for part in message.parts:
@@ -118,7 +118,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 responses.setdefault(tid, []).append(message)
             else:
                 turn = turns[tid] = Turn(
-                    id=tid, user=prompts.pop(tid), task_update=metadata.get("moegal_task_update", False),
+                    id=tid, user=prompts.pop(tid), attachments=metadata.get("moegal_uploads", []), task_update=metadata.get("moegal_task_update", False),
                     assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""), thinking=message.thinking or "",
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),

@@ -128,12 +128,13 @@ class BackgroundJobs:
                 except BaseException:
                     self.db.execute("UPDATE jobs SET cleanup=0 WHERE id=?", (job,))
                     raise
-            sid = await self.runtime.create('job-' + job, directory, seconds + 120)
+            uploads = self.runtime.upload_source(owner, project, row["session"])
+            sid = await self.runtime.create('job-' + job, directory, seconds + 120, uploads=uploads)
             self.db.execute("UPDATE jobs SET sid=? WHERE id=?", (sid, job))
             async with asyncio.timeout(45):
                 while not self.runtime.containers('job-' + job):
                     await asyncio.sleep(.1)
-            container = self.runtime.inspect('job-' + job, sid, directory)
+            container = self.runtime.inspect('job-' + job, sid, directory, uploads=uploads)
             self.db.execute("UPDATE jobs SET state='running',started=? WHERE id=?", (time.time(), job))
             result = await self.runtime.execute(container, row["command"], seconds,
                                                 lambda stream, text: self.append_log(job, stream, text))

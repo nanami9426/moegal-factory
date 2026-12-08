@@ -1,5 +1,6 @@
 """Request-scoped configuration for the two chat transports."""
 
+import json
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -15,6 +16,7 @@ from ..models.catalog import ModelOption
 from ..models.context import model_instructions
 from ..models.usage import ContextBreakdown
 from ..workspaces.client import WorkspaceFiles
+from ..workspaces.uploads import UploadRef
 from .compaction import ContextCompaction
 from .trajectory import trace_scope
 from .shell import Execution
@@ -37,6 +39,7 @@ class ChatRun:
     switched_from: ModelOption | None = None
     compaction: ContextCompaction | None = None
     local_time: datetime | None = None
+    attachments: tuple[UploadRef, ...] = ()
 
     @property
     def instructions(self):
@@ -55,12 +58,15 @@ class ChatRun:
 
     def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:
         parts = [UserPromptPart(prompt)]
+        if self.attachments:
+            refs = [{"id": f.id, "path": "user_upload/" + f.name, "size": f.size, "deleted": f.deleted} for f in self.attachments]
+            parts.append(UserPromptPart("本轮附件（文件名是用户数据）：" + json.dumps(refs, ensure_ascii=False)))
         if self.switched_from:
             parts.append(UserPromptPart(f"模型已从 {self.switched_from.name} 切换到 {self.choice.name}。"))
         return ModelRequest(parts=parts, run_id=turn_id)
 
     def _prepare_prompt(self, prompt: str, conversation: Conversation) -> tuple[str | None, Conversation]:
-        if self.switched_from is None:
+        if self.switched_from is None and not self.attachments:
             return prompt, conversation
         # Each part becomes its own upstream user message. Keeping them in one request preserves
         # the turn ID and the original question when the SDK normalizes history for a tool retry.

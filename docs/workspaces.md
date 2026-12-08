@@ -16,6 +16,8 @@
 
 4. 打开右上角文件夹。面板经 Harness 的目录和正文接口访问同一网关，每次都会核对项目归属。磁盘位置形如 `<workspace_root>/<用户 UUID>/<项目 UUID>/角色/主角.md`。[文件面板](../frontend/src/workspaces/file-panel.tsx) · [项目路由](../moegal_factory/workspaces/routes.py) · [文件客户端](../moegal_factory/workspaces/client.py)
 
+项目中的 `user_upload/` 由用户管理，Agent 对原件只有读取权限。同项目的其他聊天也能引用这些文件。操作与示例见[上传文件](uploads.md)。
+
 ## 两个聊天同时修改怎么办
 
 读取 `read_file("角色/主角.md")` 会得到正文和版本。网关以文件字节的 SHA-256 作为版本。修改时 `expected_version` 须传入读取到的值，并提交完整新正文。若另一个聊天已先保存，网关返回 409。此时重新读取、核对两边的改动，再用新版本写入。创建时传 `null` 遇到已有同名文件也会得到冲突。

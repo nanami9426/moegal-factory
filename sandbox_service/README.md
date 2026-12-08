@@ -70,6 +70,8 @@
 
 ## 运维与验收
 
-`python3 deploy.py sandbox start` 在前台启动，`install` 更新常驻服务，`status` 检查带鉴权的协调器。更新时拉取 Git、重新运行 `install`，用 `journalctl -u moegal-sandbox` 查看启动与回收错误。运行上面的 `smoke` 会创建两个一次性项目，使用真实容器验证隔离、持久化、硬配额和退出码，最后清理测试目录。
+`python3 deploy.py sandbox start` 在前台启动，`install` 更新常驻服务，`status` 检查带鉴权的协调器。更新时拉取 Git、重新运行 `install`，用 `journalctl -u moegal-sandbox` 查看启动与回收错误。执行节点将项目工作目录挂到 `/workspace`，将原件目录独立只读挂到 `/workspace/user_upload/`。普通聊天传入会话 ID，已有原件时使用该会话的只读目录。协调器在执行命令前核对挂载的来源、目的和读写标志。工作区与项目上传原件使用同一 XFS 项目配额号。前后台冒烟用例包含普通聊天及项目中的原件读取、复制、覆盖、改名和删除检查。升级需同步更新文件网关，见 [Filesystem 升级说明](../filesystem_service/README.md#上传原件与升级)。
+
+运行上面的 `smoke` 会创建两个一次性项目，使用真实容器验证隔离、持久化、硬配额和退出码，最后清理测试目录。
 
 OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出，容器使用 `network_mode=none`。每次执行前会核验 gVisor、非特权身份、无 capabilities、挂载源和资源限制（0.5 CPU、512 MiB、128 个 PID、128 MiB 写层）。控制面和协调器都只监听 ECS 回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。

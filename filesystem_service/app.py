@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from .contracts import WorkspaceError
 from .config import Settings
 from .files import WorkspaceFiles, file_errors, safe_stat
+from .uploads import migrate_names, upload_folder, upload_router
 
 
 class WriteText(BaseModel):
@@ -41,6 +42,7 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
         if not app.state.token:
             raise ValueError("Missing filesystem service token")
         app.state.root.mkdir(parents=True, exist_ok=True)
+        migrate_names(app.state.root, workspace)
         yield
 
     def authorize(authorization: str = Header(default="")):
@@ -65,7 +67,19 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             lock = locks.setdefault(project, Lock())
         return WorkspaceFiles(api.state.root, str(owner), project, lock, bool(api.state.quota_url))
 
+    api.include_router(upload_router())
     base = "/workspaces/{owner}/{project}"
+
+    def apply_quota(owner, project):
+        if api.state.quota_url:
+            url = f"{api.state.quota_url}/quota/{owner}/{project}"
+            request = urllib.request.Request(url, method="PUT", headers={
+                "Authorization": "Bearer " + api.state.quota_token})
+            try:
+                with urllib.request.urlopen(request, timeout=5):
+                    pass
+            except OSError:
+                raise WorkspaceError(503, "项目配额设置失败。") from None
 
     @api.put(base, status_code=204)
     def ensure(owner: UUID, project: UUID):
@@ -80,16 +94,16 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             target = parent / str(project)
             target.mkdir(exist_ok=True)
             safe_stat(target)
-            if api.state.quota_url:
-                url = f"{api.state.quota_url}/quota/{owner}/{project}"
-                request = urllib.request.Request(url, method="PUT", headers={
-                    "Authorization": "Bearer " + api.state.quota_token})
-                try:
-                    with urllib.request.urlopen(request, timeout=5):
-                        pass
-                except OSError:
-                    raise WorkspaceError(503, "项目配额设置失败。") from None
+            apply_quota(owner, project)
         return Response(status_code=204)
+
+    def ensure_upload_project(owner, project):
+        files = workspace(owner, project)
+        files._path([])
+        # 目录可能在上一次设置配额时已创建，发布前仍需确认 XFS 项目号。
+        apply_quota(owner, project)
+
+    api.state.ensure_upload_project = ensure_upload_project
 
     @api.delete(base, status_code=204)
     def remove(owner: UUID, project: UUID):
@@ -100,6 +114,9 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             marker = files.root / ".removed" / str(owner) / str(project)
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch(exist_ok=True)
+            originals = upload_folder(files.root, "project", owner, project).parent
+            if originals.exists():
+                shutil.rmtree(originals)
             try:
                 safe_stat(parent)
                 safe_stat(target)

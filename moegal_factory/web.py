@@ -20,7 +20,7 @@ class WebUI(StaticFiles):
                 raise
             parts = scope["path"].strip("/").split("/")
             # API 和缺失的静态资源保留原响应，不能用 HTML 掩盖错误。
-            if parts[0] in {"auth", "chat", "models", "sessions", "workspaces", "assets", "fonts"}:
+            if parts[0] in {"auth", "chat", "models", "sessions", "workspaces", "uploads", "assets", "fonts"}:
                 raise
             match parts:
                 case ["c", _] | ["g", _] | ["g", _, "c", _]:

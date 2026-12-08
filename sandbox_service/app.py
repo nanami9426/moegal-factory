@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project: UUID | None = None
+    session: UUID | None = None
     command: str = Field(min_length=1, max_length=8192)
 
 
@@ -44,6 +45,10 @@ class Coordinator:
             CREATE INDEX IF NOT EXISTS turns_owner ON turns(owner,started);
 
         """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
+        for name in ("session", "upload_source"):
+            if name not in columns:
+                self.db.execute(f"ALTER TABLE turns ADD COLUMN {name} TEXT")
         self.quota_db = sqlite3.connect(runtime.config.root / ".quota.sqlite", isolation_level=None)
         self.quota_db.execute("""CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, owner TEXT,
                               project TEXT, UNIQUE(owner,project))""")
@@ -117,7 +122,8 @@ class Coordinator:
     async def run(self, owner, turn, call, body):
         project = str(body.project) if body.project else None
         row = self.row(turn)
-        if row and (row["owner"], row["project"]) != (owner, project):
+        session = str(body.session) if body.session else None
+        if row and (row["owner"], row["project"], row["session"]) != (owner, project, session):
             raise HTTPException(404, "未知的执行轮次。")
         old = self.db.execute("SELECT command,result FROM calls WHERE turn=? AND id=?", (turn, call)).fetchone()
         if old:
@@ -137,8 +143,9 @@ class Coordinator:
         if not row:
             if project:
                 self.runtime.quota(self.quota_db, owner, project)
-            self.db.execute("INSERT INTO turns(turn,owner,project,started) VALUES(?,?,?,?)",
-                            (turn, owner, project, time.time()))
+            uploads = self.runtime.upload_source(owner, project, session)
+            self.db.execute("INSERT INTO turns(turn,owner,project,session,upload_source,started) VALUES(?,?,?,?,?,?)",
+                            (turn, owner, project, session, str(uploads) if uploads else None, time.time()))
             try:
                 if project:
                     self.acquire(owner, project, turn)
@@ -148,14 +155,15 @@ class Coordinator:
         self.db.execute("INSERT INTO calls VALUES(?,?,?,NULL,?)", (turn, call, body.command, time.time()))
         self.active, self.task = turn, asyncio.current_task()
         try:
-            sid = self.row(turn)["sid"]
+            current = self.row(turn)
+            sid, uploads = current["sid"], current["upload_source"]
             if not sid:
-                sid = await self.runtime.create(turn, directory)
+                sid = await self.runtime.create(turn, directory, uploads=uploads)
                 self.db.execute("UPDATE turns SET sid=? WHERE turn=?", (sid, turn))
             async with asyncio.timeout(45):
                 while not self.runtime.containers(turn):
                     await asyncio.sleep(.1)
-                container = self.runtime.inspect(turn, sid, directory)
+                container = self.runtime.inspect(turn, sid, directory, uploads=uploads)
             remaining = self.row(turn)["started"] + 300 - time.time()
             result = await self.runtime.execute(container, body.command, min(60, remaining))
         except (asyncio.CancelledError, TimeoutError):

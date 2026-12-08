@@ -59,6 +59,21 @@ class Runtime:
             raise FileNotFoundError("Project unavailable")
         return directory
 
+    def upload_source(self, owner, project, session=None):
+        """定位原件的唯一宿主机来源，普通聊天只在已有原件目录时挂载。
+
+        Args:
+            owner: 已验证的账号 UUID。
+            project: 绑定的项目 UUID，普通聊天为空。
+            session: 普通聊天的会话 UUID。
+        """
+        if not (project or session):
+            return None
+        directory = self.config.root / ".uploads" / ("project" if project else "session") / owner / (project or session) / "user_upload"
+        if directory.resolve() != directory:
+            raise RuntimeError("Invalid upload directory")
+        return directory if directory.is_dir() else None
+
     def quota(self, db, owner, project):
         directory = self.project(owner, project)
         quota_volume(self.config.root)
@@ -71,18 +86,31 @@ class Runtime:
             answer = output("xfs_quota", "-x", "-c", command, self.config.root)
             return answer
         quota(f"limit -p bhard=256m ihard=16384 {number}")
-        attrs = output("xfs_io", "-r", "-c", "stat", directory)
-        if f"fsxattr.projid = {number}\n" not in attrs:
-            quota(f"project -s -p {directory} {number}")
-        if f"fsxattr.projid = {number}\n" not in output("xfs_io", "-r", "-c", "stat", directory):
-            raise RuntimeError("Project quota assignment failed")
+        # 原件与临时发布副本使用同一 XFS 项目号，宿主机目录不暴露在可写项目卷中。
+        parent = self.config.root
+        for component in (".uploads", "project", owner, project, "user_upload"):
+            parent = parent / component
+            if not parent.is_dir():
+                parent.mkdir(mode=0o700, exist_ok=True)
+                os.chown(parent, self.uid, self.gid)
+        for tree in (directory, parent.parent):
+            attrs = output("xfs_io", "-r", "-c", "stat", tree)
+            if f"fsxattr.projid = {number}\n" not in attrs:
+                quota(f"project -s -p {tree} {number}")
+            if f"fsxattr.projid = {number}\n" not in output("xfs_io", "-r", "-c", "stat", tree):
+                raise RuntimeError("Project quota assignment failed")
         for option, hard in (("-b", 262144), ("-i", 16384)):
             report = quota(f"quota -p -v -N {option} {number}").splitlines()
             if not any(len(fields := line.split()) >= 4 and fields[3] == str(hard) for line in report):
                 raise RuntimeError("Project quota limits are unavailable")
 
-    async def create(self, turn, directory, lifetime=300):
+    async def create(self, turn, directory, lifetime=300, uploads=None):
         mounts = [Volume(name="project", host=Host(path=str(directory)), mount_path="/workspace")] if directory else []
+        if uploads:
+            mountpoint = directory / "user_upload" if directory else None
+            if mountpoint and (mountpoint.is_symlink() or (mountpoint.exists() and (not mountpoint.is_dir() or any(mountpoint.iterdir())))):
+                raise RuntimeError("Upload mount point is occupied")
+            mounts.append(Volume(name="uploads", host=Host(path=str(uploads)), mount_path="/workspace/user_upload", read_only=True))
         result = await self.service.create_sandbox(
             spec=SandboxImageSpec(image=self.config.image), entrypoint=["sleep", "infinity"],
             env={}, metadata={"moegal.turn": turn}, timeout=timedelta(seconds=lifetime),
@@ -94,7 +122,7 @@ class Runtime:
     def containers(self, turn):
         return output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label=moegal.turn={turn}").split()
 
-    def inspect(self, turn, sid, directory):
+    def inspect(self, turn, sid, directory, uploads=None):
         ids = self.containers(turn)
         if len(ids) != 1:
             raise RuntimeError("Expected one OpenSandbox container")
@@ -102,6 +130,9 @@ class Runtime:
         config, host = data["Config"], data["HostConfig"]
         log_config = host["LogConfig"]
         mounts = [(m["Source"], m["Destination"], m["RW"]) for m in data["Mounts"]]
+        expected = [(str(directory), "/workspace", True)] if directory else []
+        if uploads:
+            expected.append((str(uploads), "/workspace/user_upload", False))
         if (config["Labels"].get("opensandbox.io/id") != sid or config["User"] != self.identity
                 or not data["State"]["Running"] or host["Privileged"] or host["Runtime"] != "runsc"
                 or log_config["Type"] != "json-file" or log_config["Config"].get("max-size") != "1m"
@@ -110,7 +141,7 @@ class Runtime:
                 or not any("no-new-privileges" in o for o in host["SecurityOpt"])
                 or host["NanoCpus"] != 500000000 or host["Memory"] != 512 * 1024**2
                 or host["PidsLimit"] != 128 or int(host["StorageOpt"]["size"]) != 128 * 1024**2
-                or mounts != ([(str(directory), "/workspace", True)] if directory else [])):
+                or sorted(mounts) != sorted(expected)):
             raise RuntimeError("Sandbox failed runtime isolation checks")
         return ids[0]
 
