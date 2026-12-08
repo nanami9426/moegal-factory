@@ -7,11 +7,14 @@ from uuid import uuid4
 
 import httpx
 
+from filesystem_service.config import Settings as FilesystemSettings
 from .config import Settings
 
 
 def main():
     config = Settings.load()
+    filesystem = FilesystemSettings.load()
+    assert config.root == filesystem.workspace_root
     import pwd
     user = pwd.getpwnam(config.account)
     client = httpx.Client(base_url=f"http://{config.host}:{config.port}", timeout=120, trust_env=False,
@@ -35,6 +38,7 @@ def main():
     try:
         for path in paths:
             path.mkdir(mode=0o700, parents=True)
+            os.chown(path.parent, user.pw_uid, user.pw_gid)
             os.chown(path, user.pw_uid, user.pw_gid)
             client.put("/quota/" + "/".join(path.parts[-2:])).raise_for_status()
         assert httpx.get(f"http://{config.host}:{config.port}/health", trust_env=False).status_code == 401
@@ -129,6 +133,11 @@ PY""", project).json()
             assert future.result(timeout=10).json()["status"] == "interrupted"
         assert not (paths[0] / "finished").exists()
         assert not (paths[0] / "result").exists()
+        # 用网关的服务账号清理经过真实挂载的项目，验证原件和挂载点一起回收。
+        httpx.delete(f"http://{filesystem.host}:{filesystem.port}/workspaces/{owner}/{project}",
+                     headers={"Authorization": "Bearer " + filesystem.token}, trust_env=False).raise_for_status()
+        assert not paths[0].exists() and not shared.parent.exists()
+        paths[0].parent.rmdir()
         print("PASS  authentication, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
               "quota enforcement, idempotency, offline network, output bound, cleanup")
     finally:

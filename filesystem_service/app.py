@@ -129,7 +129,9 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
                 for folder, directories, _ in os.walk(target, followlinks=False):
                     for name in directories:
                         child = Path(folder) / name
-                        if stat.S_ISDIR(child.lstat().st_mode):
+                        info = child.lstat()
+                        # Docker 创建的空挂载点归 root；网关可从父目录删除它。
+                        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
                             child.chmod(0o700)
             shutil.rmtree(target)
         return Response(status_code=204)
