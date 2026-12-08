@@ -46,9 +46,11 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
 
 .chat-shell { display: flex; height: 100vh; height: 100dvh; overflow: hidden; }
 .chat-page { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.desktop-sidebar, .history-drawer { background: #f3f1ef; color: var(--sidebar-foreground); }
-.desktop-sidebar { flex: none; width: 16rem; border-right: 1px solid #e3dedd; }
-.desktop-sidebar.collapsed { width: 3.9rem; }
+.sidebar-rail, .desktop-sidebar, .history-drawer { background: #f3f1ef; color: var(--sidebar-foreground); }
+.sidebar-rail, .desktop-sidebar { flex: none; border-right: 1px solid #e3dedd; }
+.sidebar-rail { display: flex; flex-direction: column; align-items: center; width: 2.75rem; padding-top: .85rem; }
+.sidebar-rail button:focus-visible { outline-offset: 0; }
+.desktop-sidebar { width: 16rem; }
 .sidebar-content { display: flex; flex-direction: column; height: 100%; padding: 0 .8rem .8rem; }
 .sidebar-top { display: flex; flex: none; align-items: center; justify-content: space-between; height: 4rem; padding: 0 .15rem; }
 .brand { display: inline-flex; align-items: center; gap: .5rem; font-size: 1.24rem; font-weight: 650; letter-spacing: -.05em; }
@@ -96,8 +98,6 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
 .toast-notice span { display: block; padding: .5rem 1rem; border-radius: .65rem; background: #443b49; color: white; font-size: .875rem; box-shadow: 0 3px 12px #30243924; }
 .history-status { padding: .6rem .7rem; color: #756f76; font-size: .81rem; }
 .history-status button { margin-left: .6rem; color: var(--plum); text-decoration: underline; }
-.collapsed .sidebar-content, .collapsed .sidebar-top { align-items: center; }
-.collapsed .sidebar-new { justify-content: center; width: 2.3rem; padding: 0; }
 .masthead {
   flex: none; display: flex; align-items: center; gap: .75rem;
   height: 4rem; padding: 0 clamp(1rem, 2.5vw, 2.6rem); border-bottom: 1px solid #e8e4e2;
@@ -292,7 +292,7 @@ a.message-attachment:focus-visible { outline: 2px solid var(--plum); outline-off
 .chat-notice button { display: inline-flex; align-items: center; gap: .25rem; margin-left: auto; padding: .3rem; color: #654b70; font-weight: 600; white-space: nowrap; }
 
 @media (max-width: 767px) {
-  .desktop-sidebar { display: none; }
+  .sidebar-rail, .desktop-sidebar { display: none; }
   .mobile-only { display: inline-flex; }
   .masthead { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) minmax(2.75rem, max-content); height: 3.65rem; padding: 0 .65rem; }
   .thread-title { text-align: center; }

@@ -11,6 +11,7 @@
 
 ## 项目文档
 
+- 桌面侧栏收起时，点最左侧顶部的展开按钮，再选「新对话」。手机从顶部打开历史侧栏。[网页聊天](docs/frontend/chat.md#登录与打开对话)
 - [项目 Wiki](docs/README.md) 可以按功能查找[前端操作](docs/frontend/README.md)和[后端实现](docs/backend/README.md)。[系统架构](docs/architecture.md) 从一次提问追到文件写入、命令执行和结果回传。
 - [上传与附件](docs/frontend/uploads.md) 说明怎样提供角色设定、在项目里共享素材，以及下载或删除原件。
 - [历史任务回查](docs/backend/agent/tasks.md#找回上周导出的警告) 说明怎样在原会话按描述找到以前的导出任务，再核对输出。
