@@ -1,0 +1,33 @@
+# 后台任务通知与历史回查
+
+[Agent](README.md) · [沙箱执行节点](../sandbox/README.md) · [网页任务面板](../../frontend/tasks.md)
+
+Agent 把耗时命令交给沙箱后，可以继续处理当前提问。Harness 里的 `RunJobs` 负责把任务和原会话对应起来，将节点结果送回模型。短命令当场返回结果，执行方式见[前台命令](../sandbox/README.md#前台命令与后台任务)。
+
+| Agent 工具 | 适用场景 | 结果从哪里来 |
+| --- | --- | --- |
+| `submit_command` | 提交一次耗时命令 | Harness 登记后联系节点，返回任务编号和提交或排队回执。 |
+| `list_tasks` | 用户问「还在跑吗」 | 查询本会话的活动任务，运行中的任务可附最近输出。 |
+| `search_tasks` | 按描述、状态或日期找历史任务 | Harness 在 PostgreSQL 中按会话筛选候选。 |
+| `get_task_result` | 已知编号，核对退出码、警告或输出 | 读取已保存的结果快照。指定日志游标时，再向节点取一页日志。 |
+
+## 从提交到自动续答
+
+1. Harness 先把提交记录写入 PostgreSQL，再用稳定的任务编号联系节点。提交回执丢失后，Harness 用同一编号重试，节点可识别重复请求。排队任务拿到名额后，原会话可收到一次「已提交」通知。[提交与状态同步](../../../moegal_factory/chat/jobs.py) · [节点队列](../../../sandbox_service/jobs.py)
+2. Harness 轮询节点并保存结果快照。模型正在工作时，`RunJobs.before_model_request` 在下一次请求前注入终态通知，内容包括任务编号、状态、结果和原始提问。会话空闲时，Harness 可以唤醒原会话处理结果。[会话调度](../../../moegal_factory/chat/service.py) · [旧通知如何压缩](context.md#哪些内容会缩短)
+3. 网页通过会话快照显示任务。Harness 的 `GET /sessions/{id}/tasks/{job}/logs` 按游标取日志，`DELETE /sessions/{id}/tasks/{job}` 请求取消单个任务。删除已结束任务的 `/list-entry` 只隐藏列表条目，历史结果仍可按 ID 查询。[任务接口](../../../moegal_factory/chat/routes.py)
+
+## 找回上周导出的警告
+
+例如，用户在 2026 年 12 月 7 日（周一）问「上周导出女主待机动作时，那个警告是什么？」。这次导出可能已经并入[旧任务概况](context.md#哪些内容会缩短)，上下文里只剩成功或失败的数量。Agent 仍可在**同一个会话**里完成以下查询。
+
+1. 调用 `search_tasks`，参数如下。没有指定 `state`，因为成功退出的任务也可能写出警告。
+
+   ```json
+   {"keywords": ["女主", "待机"], "created_from": "2026-11-30", "created_before": "2026-12-07"}
+   ```
+
+2. 每个关键词都要出现在任务描述、命令或原始提问中。每页至多五条，返回任务 ID、描述、创建时间和状态，更多候选通过 `next_cursor` 翻页。日期按用户当地零点解释，包含起点、排除终点。网页提交浏览器的 IANA 时区，API 客户端可传 `timezone`（如 `Asia/Shanghai`），默认 UTC。
+3. 若有两个同名导出，分别传候选 ID 给 `get_task_result(job_id)`，用时间和实际的 `stdout`、`stderr` 核对警告，再回答用户。要查节点仍保留的日志块，从 `log_after=0` 开始，用 `next_after` 取下一页。`truncated` 表示较早的日志已过期。查询已保存的结果不会重新执行导出。
+
+[任务检索与分页](../../../moegal_factory/chat/task_search.py) · [作用域、取消与恢复测试](../../../tests/test_background_jobs.py) · [200 个历史任务中重启后找回警告的用例](../../../tests/test_compaction.py)

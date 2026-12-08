@@ -1,12 +1,12 @@
 # 部署与开发验证
 
-[项目 Wiki](README.md)
+[项目 Wiki](../README.md)
 
 第一次部署先准备 PostgreSQL 和 Filesystem，再启动 Harness。需要让 Agent 执行命令时再接入 Sandbox。Windows 或 Linux 都可运行 Harness，Linux 常驻服务使用 systemd。
 
 ## 本地启动
 
-需要 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。使用 SSH 转发时还需要 OpenSSH 客户端。部署工具按锁文件安装依赖，优先复用启动脚本的 Python 3.11–3.14，其他版本使用 uv 提供的 3.14。单独安装 Filesystem 需要 Git、Python 3.11+ 和 uv。[部署脚本](../deploy.py) · [Filesystem 部署](../filesystem_service/README.md)
+需要 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。使用 SSH 转发时还需要 OpenSSH 客户端。部署工具按锁文件安装依赖，优先复用启动脚本的 Python 3.11–3.14，其他版本使用 uv 提供的 3.14。单独安装 Filesystem 需要 Git、Python 3.11+ 和 uv。[部署脚本](../../deploy.py) · [Filesystem 部署](../../filesystem_service/README.md)
 
 ```sh
 git clone https://github.com/nanami9426/moegal-factory.git
@@ -20,7 +20,7 @@ python deploy.py harness init
 
 ## 配置位置
 
-`init` 按模板创建本机配置，重复执行会保留已有文件。配置和私钥位于当前克隆，Git 跟踪示例模板。各服务独立管理配置与虚拟环境。[Harness 配置模板](../harness.example.toml)
+`init` 按模板创建本机配置，重复执行会保留已有文件。配置和私钥位于当前克隆，Git 跟踪示例模板。各服务独立管理配置与虚拟环境。[Harness 配置模板](../../harness.example.toml)
 
 | 位置 | 要填写的内容 |
 | --- | --- |
@@ -29,8 +29,8 @@ python deploy.py harness init
 | `[filesystem]` | `url` 为 Harness 可达的网关地址，`token` 与文件服务的服务端令牌一致。 |
 | `[model]`、`[sandbox]` | `model.api_key` 用于 DeepSeek 聊天和模型目录。`sandbox.enabled` 开启命令工具，`url` 和 `token` 指向内部沙箱协调器。 |
 | `[ssh]`、`.local/ssh/` | SSH 主机、账号、各服务的远端端口、转发私钥和可信主机公钥。 |
-| `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../filesystem_service/README.md) |
-| `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../sandbox_service/README.md) |
+| `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
+| `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
 
 ## SSH 转发
 
@@ -46,7 +46,7 @@ Harness 运行在 ECS 宿主机或能通过私网直连服务时，可设置 `ss
 
 首次接入时，在仓库根目录运行 `ssh-keygen -t ed25519 -f .local/ssh/id_ed25519`。`harness init` 会创建该目录。无人值守服务使用专用密钥，私钥仅供运行账号读取。由 ECS 管理员将公钥加入专用转发账号的 `authorized_keys`，限制到所启用服务的目的端口。三个服务都启用时，公钥行前缀可用 `restrict,port-forwarding,permitopen="127.0.0.1:5432",permitopen="127.0.0.1:5001",permitopen="127.0.0.1:5002"`。管理员还应将账号限制为仅可本地转发并禁用交互会话。
 
-从已信任的管理连接取得主机公钥（例如 `/etc/ssh/ssh_host_ed25519_key.pub`）。在 `.local/ssh/known_hosts` 写入 `主机名 ssh-ed25519 公钥内容`，非默认 SSH 端口使用 `[主机名]:端口`。Harness 启动时建立隧道，断线后重连。端口被占用、主机指纹或认证失败时，查看启动错误。[隧道实现](../moegal_factory/tunnel.py)
+从已信任的管理连接取得主机公钥（例如 `/etc/ssh/ssh_host_ed25519_key.pub`）。在 `.local/ssh/known_hosts` 写入 `主机名 ssh-ed25519 公钥内容`，非默认 SSH 端口使用 `[主机名]:端口`。Harness 启动时建立隧道，断线后重连。端口被占用、主机指纹或认证失败时，查看启动错误。[隧道实现](../../moegal_factory/tunnel.py)
 
 ## Linux 常驻部署
 
@@ -62,7 +62,7 @@ journalctl -u moegal-harness -n 50
 
 ## 开发验证
 
-在 `harness.toml` 的 `database.test_dsn` 填写一个**独立于正式库**的测试数据库，测试账号需要建 schema 权限。后端测试和连接真实后端的浏览器用例会在该数据库创建并清理各自的 schema。依赖 SSH 时先保持 Harness 运行，以提供转发端口。[测试服务夹具](../tests/services.py) · [浏览器后端夹具](../frontend/tests/streaming_backend.py)
+在 `harness.toml` 的 `database.test_dsn` 填写一个**独立于正式库**的测试数据库，测试账号需要建 schema 权限。后端测试和连接真实后端的浏览器用例会在该数据库创建并清理各自的 schema。依赖 SSH 时先保持 Harness 运行，以提供转发端口。[测试服务夹具](../../tests/services.py) · [浏览器后端夹具](../../frontend/tests/streaming_backend.py)
 
 在仓库根目录执行下列检查。前端依赖由首次启动安装，也可先执行 `npm --prefix frontend ci`。首次运行浏览器用例时，如本机缺少 Playwright 的 Chromium，在 `frontend/` 内执行 `npx playwright install chromium`。
 
@@ -72,4 +72,4 @@ npm --prefix frontend run build
 npm --prefix frontend run test:e2e
 ```
 
-要复现单一行为，可在各个[功能专题](README.md)末尾找到对应测试。[后端用例](../tests/) · [浏览器用例](../frontend/tests/) · [前端命令](../frontend/package.json)
+要复现单一行为，可在各个[功能专题](../README.md)末尾找到对应测试。[后端用例](../../tests/) · [浏览器用例](../../frontend/tests/) · [前端命令](../../frontend/package.json)

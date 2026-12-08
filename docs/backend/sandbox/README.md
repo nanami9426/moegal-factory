@@ -1,0 +1,27 @@
+# 沙箱执行与项目卷
+
+[后端](../README.md) · [Agent 任务工具](../agent/tasks.md) · [网页任务面板](../../frontend/tasks.md)
+
+Harness 开启 `sandbox.enabled` 后，Agent 可以在离线 Linux 沙箱的 `/workspace` 执行命令。节点负责容器、任务队列、近期日志和回收。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
+
+## 前台命令与后台任务
+
+| | 前台 `run_command` | 后台 `submit_command` |
+| --- | --- | --- |
+| 适合的工作 | 本轮就要读到结果的短命令，每条最长 60 秒 | 动作导出等耗时命令，提交后当前轮可继续或结束 |
+| Harness 如何调用 | `ShellTurn` 调用 `PUT /turns/{owner}/{turn}/commands/{call}`，同一轮复用沙箱 | Harness 先登记任务，再调用 `PUT /jobs/{owner}/{job}`。节点有名额就执行，满员则排队 |
+| 如何取结果 | 本轮取得退出码、标准输出、标准错误和截断标记。回复结束时释放沙箱 | 每项任务有独立容器。节点在 SQLite 保存队列和近期日志，Harness 轮询状态并保存结果快照 |
+
+[前台命令客户端](../../../moegal_factory/harness/shell.py) · [节点任务队列](../../../sandbox_service/jobs.py) · [从结果快照到 Agent 续答](../agent/tasks.md#从提交到自动续答)
+
+## 工作目录与租约
+
+普通聊天的前台临时目录仅在本轮复用，后台任务各自使用独立临时目录。项目聊天的前后台沙箱都读写同一项目卷，容器回收后，已写入的文件仍可在[项目文件面板](../../frontend/projects.md)打开。
+
+项目的前台沙箱持有独占租约，直到本轮沙箱释放。这期间文件面板可能提示工作区正在使用，Agent 应通过 `run_command` 完成本轮剩余的项目文件操作。后台任务允许文件面板同时访问，项目删除则要等占用该目录的沙箱回收。[文件网关锁](../../../filesystem_service/locking.py) · [项目删除流程](../filesystem/README.md#会话绑定与项目删除)
+
+上传原件位于独立目录，沙箱将它只读挂载到 `/workspace/user_upload/`。例如，命令可把项目素材读入后将处理结果写到项目工作目录。普通聊天的临时目录回收后，已上传的原件仍随聊天保留。[挂载与校验](../../../sandbox_service/runtime.py) · [原件归属与生命周期](../filesystem/uploads.md)
+
+## 验证
+
+[前台命令测试](../../../tests/test_sandbox.py)覆盖结果复用和沙箱释放，[后台任务测试](../../../tests/test_background_jobs.py)覆盖排队、日志分页、取消与重启恢复。真实节点的安装、配额、日志保留上限和挂载验收见 [Sandbox 运维说明](../../../sandbox_service/README.md)。

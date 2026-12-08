@@ -1,0 +1,33 @@
+# 账号、会话 API 与事件流
+
+[后端](README.md) · [网页聊天操作](../frontend/chat.md) · [从点击发送到收到回复](../architecture.md#从点击发送到收到回复)
+
+Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调每个会话的回复、待发队列和中止操作，再向订阅方推送进度。[聊天路由](../../moegal_factory/chat/routes.py) · [会话服务](../../moegal_factory/chat/service.py)
+
+## 登录与会话归属
+
+向 `POST /auth/register` 或 `POST /auth/login` 发送 `{"username":"用户名","password":"示例密码12345678"}`。注册密码至少 8 个字符。成功后返回用户 ID 和用户名，后续请求携带返回的 Cookie。登录默认七天有效，`GET /auth/me` 查询当前用户，`POST /auth/logout` 撤销这次登录。模型、会话和项目接口都校验登录身份。[认证路由](../../moegal_factory/auth/routes.py) · [登录会话存储](../../moegal_factory/auth/store.py) · [认证测试](../../tests/test_auth.py)
+
+## 提交与选择模型
+
+- **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)
+- **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`。`GET /models` 列出可选模型和默认模型。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
+- **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后默认 Flash 模型按问答生成中文标题并推送。命名失败时保留临时标题。
+
+## 详情与流式恢复
+
+`GET /sessions/{id}` 返回按时间排列的 `turns`、`queued_messages`、`last_reply_model` 和最近一次成功回复的 `context_usage`。轮次含提问、思考、正文、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。切换模型时含 `switched_from`。[会话字段](../../moegal_factory/chat/schemas.py) · [历史组装](../../moegal_factory/chat/history.py) · [上下文用量](agent/context.md#保存恢复与用量)
+
+订阅 `GET /sessions/{id}/events` 首先收到 `snapshot`。随后 `thinking_delta` 和 `delta` 分别携带 `turn_id` 和新增的思考或正文 `text`。开始思考的快照含 `thinking_started_at`，完成、失败和标题更新也会产生快照。客户端重连后可从快照恢复已生成的部分。服务进程重启导致生成中断时，已保存的提问支持原处重试。[SSE 输出](../../moegal_factory/chat/events.py) · [流式测试](../../tests/test_streaming.py)
+
+## 排队、中止与删除
+
+| 操作 | 接口与结果 |
+| --- | --- |
+| 回复期间继续提交 | 新提问排队。当前回复或自动任务更新结束后，Harness 取队首。仅有后台命令运行时可直接开始新提问。 |
+| 取消待发消息 | `DELETE /sessions/{id}/queued-messages/{turn_id}` 成功或重复取消返回 204，消息已开始执行返回 409。 |
+| 中止当前工作 | `PUT /sessions/{id}/stops/{operation_id}` 停止确认时的回复、前台命令和后台任务，清空待发队列，保留已有输出。每次确认使用新的 UUID，重试沿用原 ID。实际中止后，下次提问会带上中止通知。 |
+| 确认中止结果 | 回执和快照的 `last_stop` 中，`stopping` 表示正在等待中止结果，`stopped` 表示确实中止了工作，`finished` 表示工作已自然结束，`queue_cleared` 表示只清除了队列。 |
+| 删除会话 | `DELETE /sessions/{id}` 清理聊天并取消进行中及排队的生成、标题和相关任务，重复删除返回 204。其他订阅方收到 `deleted`。之后读取详情返回 404，重发该会话的轮次返回 410。[项目文件的生命周期](filesystem/README.md#会话绑定与项目删除) |
+
+[中止协调](../../moegal_factory/chat/stops.py) · [聊天 API 测试](../../tests/test_chat.py)

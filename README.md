@@ -5,13 +5,13 @@
 ## 启动本地 Harness
 
 1. 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。在仓库根目录运行 `python deploy.py harness init`。
-2. 编辑生成的 `harness.toml`，填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 服务地址与令牌，以及 DeepSeek 密钥。数据库账号需要建表权限。执行命令还需启用 Sandbox。首次部署和远程连接见[部署与开发验证](docs/deployment.md)。
+2. 编辑生成的 `harness.toml`，填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 服务地址与令牌，以及 DeepSeek 密钥。数据库账号需要建表权限。执行命令还需启用 Sandbox。首次部署和远程连接见[部署与开发验证](docs/operations/deployment.md)。
 3. 运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[聊天网页](http://127.0.0.1:5000/)创建账号，或查看[运行时 API 文档](http://127.0.0.1:5000/docs)。
 4. 在另一个终端运行 `python deploy.py harness status` 检查连接。前台启动的服务可用 Ctrl+C 关闭。
 
 ## 项目文档
 
-- [项目 Wiki](docs/README.md) 按功能介绍用途、实现和验证方法。[系统架构](docs/architecture.md) 从点击发送开始梳理一次回复。
-- [上传文件](docs/uploads.md) 说明怎样提供角色设定和原始素材、在项目里共享资料，以及下载或删除原件。
-- [命令与后台任务](docs/tasks.md#找回上周导出的警告) 说明怎样在原会话按描述找到历史任务，再核对输出。
-- [上下文管理](docs/context.md#上游模型收到的消息) 用请求 JSON 展示压缩后模型能看到哪些消息。
+- [项目 Wiki](docs/README.md) 可以按功能查找[前端操作](docs/frontend/README.md)和[后端实现](docs/backend/README.md)。[系统架构](docs/architecture.md) 从一次提问追到文件写入、命令执行和结果回传。
+- [上传与附件](docs/frontend/uploads.md) 说明怎样提供角色设定、在项目里共享素材，以及下载或删除原件。
+- [历史任务回查](docs/backend/agent/tasks.md#找回上周导出的警告) 说明怎样在原会话按描述找到以前的导出任务，再核对输出。
+- [上下文管理](docs/backend/agent/context.md#上游模型收到的消息) 用请求 JSON 展示压缩后模型能看到哪些消息。

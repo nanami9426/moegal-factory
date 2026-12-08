@@ -1,0 +1,15 @@
+# 前端 WebUI
+
+[Wiki 首页](../README.md) · [系统架构](../architecture.md) · [后端专题](../backend/README.md)
+
+网页通过 Harness 登录、提交操作和订阅会话变化。刷新后，聊天页从服务端快照重建历史、队列和当前回复，当前标签页另存输入草稿和待确认的提交。[页面路由](../../frontend/src/main.tsx) · [聊天页](../../frontend/src/chat/ChatPage.tsx) · [标签页状态](../../frontend/src/chat/tab-state.ts)
+
+| 页面 | 可以做什么 |
+| --- | --- |
+| [聊天](chat.md) | 登录、切换模型、发送或撤销提问、中止回复、查看上下文用量。 |
+| [项目与文件面板](projects.md) | 开始项目聊天，在不同聊天间预览同一个工作区。 |
+| [上传与附件](uploads.md) | 把素材随消息发送、在项目中共享、下载或删除原件。 |
+| [后台任务面板](tasks.md) | 区分正在执行和排队的任务，查看日志、取消任务或从列表移除已结束的条目。 |
+| [对话轨迹面板](trajectory.md) | 从一条回答回查模型请求、工具结果、重试及压缩记录。 |
+
+各专题附有对应的浏览器用例。前端构建、Playwright 和测试库配置见[开发验证](../operations/deployment.md#开发验证)。

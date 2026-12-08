@@ -15,7 +15,7 @@ sudo python3 ../deploy.py filesystem install
 sudo python3 ../deploy.py filesystem status
 ```
 
-首次初始化生成随机令牌，再次初始化保留原配置。将令牌填入 Harness 的 `[filesystem].token`。安装器在本目录安装锁定依赖，创建 `moegal-files` 专用账号和工作区，按 TOML 生成 systemd 注册并启用开机启动。代码与配置由管理员管理，服务账号只读配置，工作区权限为 `0700`。默认只监听回环地址，远程 Harness 可使用 [项目自带的 SSH 隧道](../docs/deployment.md#ssh-转发)。
+首次初始化生成随机令牌，再次初始化保留原配置。将令牌填入 Harness 的 `[filesystem].token`。安装器在本目录安装锁定依赖，创建 `moegal-files` 专用账号和工作区，按 TOML 生成 systemd 注册并启用开机启动。代码与配置由管理员管理，服务账号只读配置，工作区权限为 `0700`。默认只监听回环地址，远程 Harness 可使用 [项目自带的 SSH 隧道](../docs/operations/deployment.md#ssh-转发)。
 
 ## 配置在哪里，有什么用
 
@@ -72,7 +72,7 @@ PY
 
 若草稿上传成功，但普通聊天发送时报 500，可查看 `journalctl -u moegal-filesystem`。旧版沙箱验收脚本可能以 root 创建 `.uploads/session/`，日志会在 `/uploads/session/.../reservation` 报 `Permission denied`。在工作区卷内用 `stat -c '%U %G %a' .uploads/session` 核对。若这个目录归 root，执行 `sudo chown moegal-files:moegal-files .uploads/session` 和 `sudo chmod 700 .uploads/session` 修正目录本身，然后在聊天里重试。当前[验收脚本](../sandbox_service/smoke.py)通过文件网关发布测试原件，使用与聊天相同的服务账号。
 
-升级时先停止接收新请求并等待前后台任务退出，一起更新 Filesystem、Sandbox 和 Harness。Filesystem 启动时在项目独占租约内将旧的同名文件或目录移至 `user_upload.legacy`，如有重名则追加编号。先启动新 Sandbox 和 Filesystem，再开放 Harness。反向代理应允许至少 32 MiB 的原始请求体。可在普通聊天上传并下载二进制文件，核对两个文件的 SHA-256，然后删除聊天检查原件目录回收。[完整示例](../docs/uploads.md)
+升级时先停止接收新请求并等待前后台任务退出，一起更新 Filesystem、Sandbox 和 Harness。Filesystem 启动时在项目独占租约内将旧的同名文件或目录移至 `user_upload.legacy`，如有重名则追加编号。先启动新 Sandbox 和 Filesystem，再开放 Harness。反向代理应允许至少 32 MiB 的原始请求体。可在普通聊天上传并下载二进制文件，核对两个文件的 SHA-256，然后删除聊天检查原件目录回收。[上传与绑定示例](../docs/backend/filesystem/uploads.md#上传与绑定示例)
 
 ## 与沙箱共享工作区
 

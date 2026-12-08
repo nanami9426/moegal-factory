@@ -1,20 +1,20 @@
 # Moegal Factory Agent Wiki
 
-鸽酱可以在普通聊天里回答问题，也可以在绑定项目的会话里维护文件，调用沙箱执行命令。会话保存了什么、模型此刻能看到什么、项目磁盘上有什么，分别由不同组件管理。从一次请求看它们如何配合，见[系统架构](architecture.md)。
+想跟一遍从发送提问、写入项目文件到收到回复的过程，先读[系统架构与请求链路](architecture.md)。定位具体功能时，可从同一行进入网页操作或后端实现。
 
-| 我想了解 | 从这里读 |
-| --- | --- |
-| 一条提问怎样变成一段流式回复？应该从哪段代码查起？ | [系统架构与请求链路](architecture.md) |
-| 怎样登录、切换模型、排队、中止或恢复聊天？ | [账号、模型与聊天会话](sessions.md) |
-| 角色设定保存在哪里？两个对话同时修改会怎样？ | [项目与文件](workspaces.md) |
-| 如何在普通聊天或项目中上传素材、下载原件和管理权限？ | [上传文件](uploads.md) |
-| 怎样跑短命令、提交后台任务、找回以前的警告？ | [命令与后台任务](tasks.md) |
-| 长对话何时压缩？摘要、原话和任务通知怎样发给模型？ | [上下文管理](context.md) |
-| 怎样查看某次上游请求、工具结果或失败重试？ | [对话轨迹与排查](trajectory.md) |
-| 怎样从新机启动、配置 SSH、部署常驻服务或跑测试？ | [部署与开发验证](deployment.md) |
+| 功能 | [前端](frontend/README.md) | [后端](backend/README.md) |
+| --- | --- | --- |
+| 登录与聊天 | [发送、排队、中止与恢复](frontend/chat.md) | [认证、会话 API 与事件流](backend/sessions.md) |
+| 模型与上下文 | [切换模型](frontend/chat.md#发送与切换模型) · [查看用量与手动压缩](frontend/chat.md#上下文用量与手动压缩) | [Agent 运行与工具](backend/agent/README.md) · [压缩与上游请求示例](backend/agent/context.md) |
+| 项目工作区 | [创建项目与预览文件](frontend/projects.md) | [文件系统、会话绑定与版本冲突](backend/filesystem/README.md) |
+| 上传素材 | [发送附件与下载原件](frontend/uploads.md) | [上传接口、归属与恢复](backend/filesystem/uploads.md) |
+| 命令与后台任务 | [查看日志与结束任务](frontend/tasks.md) | [沙箱执行与项目卷](backend/sandbox/README.md) · [Agent 任务通知与历史回查](backend/agent/tasks.md) |
+| 排查一次回复 | [阅读对话轨迹](frontend/trajectory.md) | [轨迹采集与订阅接口](backend/agent/trajectory.md) |
+
+本地启动、SSH 转发、常驻部署和测试命令见[部署与开发验证](operations/deployment.md)。子服务的安装和运维分别见 [Filesystem README](../filesystem_service/README.md) 和 [Sandbox README](../sandbox_service/README.md)。
 
 ## 随代码更新
 
-修改功能时，在同一次变更里更新受影响的专题。例如，改了任务检索的日期语义，就更新[历史任务案例](tasks.md#找回上周导出的警告)和对应的验证用例。改了压缩后保留的消息，就核对[上游请求示例](context.md#上游模型收到的消息)。行为保持一致的重构，检查原有说明和源码链接是否仍准确即可。
+修改功能时，在同一次变更里更新受影响的专题。例如，改了任务检索的日期语义，就更新[历史任务案例](backend/agent/tasks.md#找回上周导出的警告)和对应的验证用例。改了压缩后保留的消息，就核对[上游请求示例](backend/agent/context.md#上游模型收到的消息)。跨模块调用有变化时，同步更新[系统架构](architecture.md)和调用双方的专题。
 
 新增功能时，把入口放在上表，并在专题里写明使用场景、实现入口和如何验证。首页导航或首次启动步骤有变时，同步更新[项目 README](../README.md)。仓库维护约定见 [AGENTS.md](../AGENTS.md)。
