@@ -1,5 +1,4 @@
 """On-host integration checks in two disposable projects. Run with the coordinator venv."""
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 import shutil
@@ -11,6 +10,27 @@ from filesystem_service.config import Settings as FilesystemSettings
 from .config import Settings
 
 
+def publish_original(gateway: httpx.Client, owner: str, kind: str, scope: str):
+    """用网关账号将测试原件从草稿发布到目标目录。
+
+    Args:
+        gateway: 已通过认证的文件网关客户端。
+        owner: 测试账号 ID。
+        kind: 普通聊天使用 session，项目使用 project。
+        scope: 对应的聊天或项目 ID。
+    """
+    item = str(uuid4())
+    draft = f"/staging/{owner}/{item}"
+    dest = f"/uploads/{kind}/{owner}/{scope}/{item}"
+    content = b"original"
+    try:
+        gateway.put(draft, params={"size": len(content)}, content=content).raise_for_status()
+        gateway.put(dest + "/reservation").raise_for_status()
+        gateway.put(dest, params={"name": "original.bin"}).raise_for_status()
+    finally:
+        gateway.delete(draft).raise_for_status()
+
+
 def main():
     config = Settings.load()
     filesystem = FilesystemSettings.load()
@@ -19,6 +39,8 @@ def main():
     user = pwd.getpwnam(config.account)
     client = httpx.Client(base_url=f"http://{config.host}:{config.port}", timeout=120, trust_env=False,
                           headers={"Authorization": "Bearer " + config.token})
+    gateway = httpx.Client(base_url=f"http://{filesystem.host}:{filesystem.port}", timeout=30, trust_env=False,
+                           headers={"Authorization": "Bearer " + filesystem.token})
     owner, other, project, foreign = (str(uuid4()) for _ in range(4))
     paths = [config.root / owner / project, config.root / other / foreign]
     example_session = str(uuid4())
@@ -36,11 +58,9 @@ def main():
         client.delete(turn).raise_for_status()
 
     try:
-        for path in paths:
-            path.mkdir(mode=0o700, parents=True)
-            os.chown(path.parent, user.pw_uid, user.pw_gid)
-            os.chown(path, user.pw_uid, user.pw_gid)
-            client.put("/quota/" + "/".join(path.parts[-2:])).raise_for_status()
+        for who, workspace in ((owner, project), (other, foreign)):
+            gateway.put(f"/workspaces/{who}/{workspace}").raise_for_status()
+            client.put(f"/quota/{who}/{workspace}").raise_for_status()
         assert httpx.get(f"http://{config.host}:{config.port}/health", trust_env=False).status_code == 401
         ephemeral = new(owner)
         check = execute(ephemeral, "pwd; id -u; ls -A; echo local > temporary").json()
@@ -55,12 +75,12 @@ def main():
         assert execute(fresh, "test ! -e temporary").json()["exit_code"] == 0
         close(fresh)
         assert execute(new(other), "true", project).status_code == 404
-        # 将原件本身设为可写，确保下面验证的确实是挂载层的只读标志。
-        private.mkdir(parents=True, exist_ok=True)
-        for originals in (shared, private):
-            originals.chmod(0o777)
+        for kind, scope, originals in (("session", example_session, private), ("project", project, shared)):
+            publish_original(gateway, owner, kind, scope)
             sample = originals / "original.bin"
-            sample.write_bytes(b"original")
+            assert sample.stat().st_uid == user.pw_uid and sample.read_bytes() == b"original"
+            # 即使测试文件本身可写，只读挂载也必须拒绝修改。
+            originals.chmod(0o777)
             sample.chmod(0o666)
         check_original = (
             "set -eu; test \"$(cat user_upload/original.bin)\" = original; "
@@ -134,11 +154,10 @@ PY""", project).json()
         assert not (paths[0] / "finished").exists()
         assert not (paths[0] / "result").exists()
         # 用网关的服务账号清理经过真实挂载的项目，验证原件和挂载点一起回收。
-        httpx.delete(f"http://{filesystem.host}:{filesystem.port}/workspaces/{owner}/{project}",
-                     headers={"Authorization": "Bearer " + filesystem.token}, trust_env=False).raise_for_status()
+        gateway.delete(f"/workspaces/{owner}/{project}").raise_for_status()
         assert not paths[0].exists() and not shared.parent.exists()
         paths[0].parent.rmdir()
-        print("PASS  authentication, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
+        print("PASS  authentication, session and project uploads, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
               "quota enforcement, idempotency, offline network, output bound, cleanup")
     finally:
         client.delete(background, params={"discard": True}).raise_for_status()
@@ -153,6 +172,7 @@ PY""", project).json()
         for originals in (shared, private):
             if originals.parent.is_dir():
                 shutil.rmtree(originals.parent)
+        gateway.close()
         client.close()
 
 

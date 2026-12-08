@@ -26,6 +26,8 @@
 
 文件网关保存字节，PostgreSQL 保存归属与引用。消息入队与草稿绑定一起提交，未完成的文件发布和删除会在恢复后重试。[接口](../moegal_factory/workspaces/upload_routes.py) · [绑定与恢复](../moegal_factory/workspaces/uploads.py)
 
+验证普通聊天时，先发一条文字并等到回复，再上传一份正文含校验码的 Word 文档，提问「请读取文档并回复校验码」。看到正确的校验码，就验证了从草稿到会话、再到沙箱读取原件的整条路径。如果页面提示「暂时无法确认消息是否送达」，点提示旁的「重试」会沿用这条消息和附件的 ID。[消息重试](../frontend/src/chat/submissions.ts)
+
 验证项目清理时，可在临时项目上传 `brief.md`，让沙箱执行 `cat /workspace/user_upload/brief.md`，再删除项目。文件网关会一起清理项目目录、沙箱留下的空挂载点和上传原件。[项目删除实现](../filesystem_service/app.py) · [执行节点验收用例](../sandbox_service/smoke.py)
 
 运行 `uv run --locked python -m unittest tests.test_uploads` 验证归属、配额、分段读取、排队和恢复。浏览器回归见[上传测试](../frontend/tests/uploads.spec.ts)，真实执行节点的验证见 [Sandbox 运维说明](../sandbox_service/README.md)。

@@ -28,6 +28,37 @@ test("uploads a binary draft, restores it on reload and sends it without text", 
   await expect(page.getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
 })
 
+test("retries an attachment in an existing chat using the same draft and turn", async ({ page, history }) => {
+  const session = history.save("你好", "你好呀")
+  const ref = { id: crypto.randomUUID(), name: "文章.docx", size: 1 }
+  let uploads = 0
+  const turns: string[] = []
+  await page.route("**/uploads/drafts?**", route => {
+    uploads++
+    return route.fulfill({ status: 201, json: ref })
+  })
+  await page.route(turnRoute, route => {
+    const body = route.request().postDataJSON()
+    expect(body.attachment_ids).toEqual([ref.id])
+    expect(body.create_session).toBe(false)
+    const turnId = new URL(route.request().url()).pathname.split("/").pop()!
+    turns.push(turnId)
+    if (turns.length === 1) return route.fulfill({ status: 500 })
+    const detail = history.save(body.message, "已读到正文", flash, session.session_id, turnId)
+    detail.turns.at(-1)!.attachments = [ref]
+    return route.fulfill({ status: 202, json: detail })
+  })
+  await page.goto("/c/" + session.session_id)
+  await page.getByLabel("选择上传文件").setInputFiles({ name: ref.name, mimeType: "application/octet-stream", buffer: Buffer.from("x") })
+  await page.getByRole("textbox", { name: "消息" }).fill("能看到我发的文章吗？")
+  await page.getByRole("button", { name: "发送消息" }).click()
+  await page.getByRole("alert").getByRole("button", { name: "重试" }).click()
+  await expect(page.getByText("已读到正文")).toBeVisible()
+  await expect(page.getByRole("link", { name: ref.name })).toBeVisible()
+  expect(uploads).toBe(1)
+  expect(turns).toEqual([turns[0], turns[0]])
+})
+
 test("drops multiple files, retries a failed upload and removes a draft", async ({ page }) => {
   const attempts: string[] = []
   await page.route("**/uploads/drafts?**", async route => {

@@ -70,6 +70,8 @@ PY
 
 在外部工作区卷内，`.uploads/draft/<账号>/` 存放暂存字节，`.uploads/project/<账号>/<项目>/user_upload/` 和 `.uploads/session/<账号>/<会话>/user_upload/` 存放原件。项目目录中可访问的 `user_upload/` 对应这个独立位置。备份要包含隐藏目录和同一时间点的 PostgreSQL 索引。
 
+若草稿上传成功，但普通聊天发送时报 500，可查看 `journalctl -u moegal-filesystem`。旧版沙箱验收脚本可能以 root 创建 `.uploads/session/`，日志会在 `/uploads/session/.../reservation` 报 `Permission denied`。在工作区卷内用 `stat -c '%U %G %a' .uploads/session` 核对。若这个目录归 root，执行 `sudo chown moegal-files:moegal-files .uploads/session` 和 `sudo chmod 700 .uploads/session` 修正目录本身，然后在聊天里重试。当前[验收脚本](../sandbox_service/smoke.py)通过文件网关发布测试原件，使用与聊天相同的服务账号。
+
 升级时先停止接收新请求并等待前后台任务退出，一起更新 Filesystem、Sandbox 和 Harness。Filesystem 启动时在项目独占租约内将旧的同名文件或目录移至 `user_upload.legacy`，如有重名则追加编号。先启动新 Sandbox 和 Filesystem，再开放 Harness。反向代理应允许至少 32 MiB 的原始请求体。可在普通聊天上传并下载二进制文件，核对两个文件的 SHA-256，然后删除聊天检查原件目录回收。[完整示例](../docs/uploads.md)
 
 ## 与沙箱共享工作区
