@@ -1,7 +1,8 @@
 import { Fragment, lazy, Suspense, useEffect, useId, useState } from "react"
-import { CircleAlert, CircleCheck, ChevronRight } from "lucide-react"
+import { CircleAlert, CircleCheck, ChevronRight, Download, FileText } from "lucide-react"
 
-import type { BackgroundTask, TaskNotice, Turn } from "./session"
+import { sessionPath, type BackgroundTask, type TaskNotice, type Turn, type UploadRef } from "./session"
+import { fileSize } from "@/workspaces/uploads"
 import type { ModelOption } from "@/models/use-model-catalog"
 import { CommandActivity } from "./command-activity"
 import { TaskActivity, taskLabel, taskTone } from "./task-activity"
@@ -147,6 +148,23 @@ function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
   return <p className="model-change">模型已从 {from.name} 切换到 {to.name}</p>
 }
 
+function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: string | null }) {
+  const dot = file.name.lastIndexOf(".")
+  const type = (dot > 0 && file.name.slice(dot + 1).toUpperCase()) || "文件"
+  const details = <>
+    <span className="attachment-icon" aria-hidden="true"><FileText size={20} /></span>
+    <span className="attachment-details">
+      <span className="attachment-name">{file.name}</span>
+      <span className="attachment-meta">{file.deleted ? "文件已删除" : type + " · " + fileSize(file.size)}</span>
+    </span>
+  </>
+  if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
+  return <a className="message-attachment" href={sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)}
+    download={file.name} title={"下载 " + file.name}>
+    {details}<Download className="attachment-download" size={15} aria-hidden="true" />
+  </a>
+}
+
 export function ChatThread({ sessionId, turns, preview, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
   const notices = tasks.filter((task): task is NoticeTask => !!task.notice)
     .sort((a, b) => Date.parse(a.notice.at) - Date.parse(b.notice.at))
@@ -174,14 +192,15 @@ export function ChatThread({ sessionId, turns, preview, tasks, onShowTask, onRet
               <MessageScrollerItem messageId={turn.id} className="turn">
                 {turn.switched_from && <ModelChange from={turn.switched_from} to={turn.model} />}
                 {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
-                  <Bubble variant="tinted" align="end" className="user-bubble">
-                    <BubbleContent>{turn.user}
-                      {turn.attachments?.map(f => <div className="message-file" key={f.id}>{f.deleted
-                        ? <span>{f.name} · 文件已删除</span>
-                        : <a download={f.name} href={"/sessions/" + sessionId + "/uploads/" + f.id}>{f.name}</a>}</div>)}
-                    </BubbleContent>
-                  </Bubble>
-                  <CopyButton label="复制提问" text={turn.user} />
+                  {!!turn.attachments?.length && <ul className="message-attachments" aria-label="本条消息的附件">
+                    {turn.attachments.map(file => <li key={file.id}><AttachmentCard file={file} sessionId={sessionId} /></li>)}
+                  </ul>}
+                  {turn.user && <>
+                    <Bubble variant="tinted" align="end" className="user-bubble">
+                      <BubbleContent>{turn.user}</BubbleContent>
+                    </Bubble>
+                    <CopyButton label="复制提问" text={turn.user} />
+                  </>}
                 </Message>}
                 <Message className="assistant-message" aria-label="Moegal 的回复">
                   <div className="assistant-byline">

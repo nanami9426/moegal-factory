@@ -23,10 +23,46 @@ test("uploads a binary draft, restores it on reload and sends it without text", 
   await page.getByRole("button", { name: "发送消息" }).click()
   await expect(page.getByText("已收到资料")).toBeVisible()
   await expect(page.getByRole("link", { name: ref.name })).toHaveAttribute("download", ref.name)
+  await expect(page.locator(".user-bubble")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "复制提问" })).toHaveCount(0)
   await page.route("**/sessions/*/uploads", route => route.fulfill({ json: [ref] }))
   await page.getByRole("button", { name: "查看本对话文件" }).click()
   await expect(page.getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
 })
+
+for (const width of [1280, 375]) {
+  test(`shows ordered attachment cards above the question at ${width}px`, async ({ page, history }) => {
+    await page.setViewportSize({ width, height: 800 })
+    const session = history.save("你能看到我发你的文章吗？", "看到了。")
+    const file = { id: crypto.randomUUID(), name: "GSCFS论文中文译文（修订版附研究方法与实验结果完整对照说明）.docx", size: 4718592 }
+    const removed = { id: crypto.randomUUID(), name: "旧版.pdf", size: 1024, deleted: true }
+    session.turns[0].attachments = [file, removed]
+    const path = "/sessions/" + session.session_id + "/uploads/" + file.id
+    await page.route("**" + path, route => route.fulfill({ contentType: "application/octet-stream", body: "download check" }))
+    await page.goto("/c/" + session.session_id)
+    const cards = page.getByRole("list", { name: "本条消息的附件" })
+    const rows = cards.getByRole("listitem")
+    await expect(rows).toHaveCount(2)
+    await expect(rows.nth(0)).toContainText(file.name)
+    await expect(rows.nth(0)).toContainText("DOCX · 4.5 MiB")
+    await expect(rows.nth(1)).toContainText(removed.name)
+    await expect(rows.nth(1)).toContainText("文件已删除")
+    await expect(rows.nth(1).getByRole("link")).toHaveCount(0)
+    const first = (await rows.nth(0).boundingBox())!
+    const last = (await rows.nth(1).boundingBox())!
+    const bubble = (await page.locator(".user-bubble [data-slot=bubble-content]").boundingBox())!
+    expect(last.y).toBeGreaterThan(first.y + first.height)
+    expect(bubble.y - last.y - last.height).toBeCloseTo(6, 0)
+    expect(last.x + last.width).toBeCloseTo(bubble.x + bubble.width, 0)
+    expect(first.x).toBeGreaterThanOrEqual(0)
+    expect(first.x + first.width).toBeLessThanOrEqual(width)
+    const name = rows.first().getByText(file.name, { exact: true })
+    expect(await name.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    const download = page.waitForEvent("download")
+    await cards.getByRole("link").click({ position: { x: 5, y: 8 } })
+    expect((await download).suggestedFilename()).toBe(file.name)
+  })
+}
 
 test("retries an attachment in an existing chat using the same draft and turn", async ({ page, history }) => {
   const session = history.save("你好", "你好呀")

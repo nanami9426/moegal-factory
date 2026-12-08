@@ -1,6 +1,6 @@
 .upload-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0; }
 .upload-chip { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; padding: .3rem .55rem; border-radius: .55rem; background: #eee9ef; font-size: .8rem; }
-.upload-chip span, .message-file, .upload-manager li span { overflow-wrap: anywhere; }
+.upload-chip span, .upload-manager li span { overflow-wrap: anywhere; }
 .upload-chip button, .upload-manager li button { cursor: pointer; }
 .upload-manager { padding: .8rem 1rem; overflow: auto; }
 .upload-heading, .upload-manager li, .upload-folder { display: flex; align-items: center; gap: .6rem; }
@@ -10,4 +10,3 @@
 .upload-manager li span { flex: 1; min-width: 0; }
 .upload-manager small { display: block; font-size: .75rem; color: #6b626a; }
 .upload-folder { padding: .6rem 1rem; }
-.message-file a { text-decoration: underline; }
