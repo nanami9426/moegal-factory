@@ -3,7 +3,7 @@ import { Dialog } from "@base-ui/react/dialog"
 import { ChevronRight, Folder, FolderOpen, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { SessionSummary } from "./session"
 import type { useSessions } from "./use-sessions"
-import { useAccount } from "@/auth/session"
+import { AccountMenu } from "@/auth/account-menu"
 import { CreateProjectDialog } from "@/workspaces/projects"
 import type { useProjects } from "@/workspaces/use-projects"
 import { ProjectActions } from "@/workspaces/project-actions"
@@ -13,6 +13,7 @@ import { HistoryRow } from "./history-row"
 import { Monogram } from "@/components/monogram"
 
 type History = ReturnType<typeof useSessions>
+const desktopQuery = "(min-width: 768px)"
 
 interface ShellProps {
   history: History
@@ -51,7 +52,6 @@ interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fi
 
 function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, projects, expanded,
   onToggleProject, onCreated, composerRef }: SidebarProps) {
-  const { user, logout } = useAccount()
   const navId = useId()
   const groups = new Map<string | null, SessionSummary[]>()
   for (const session of history.sessions) {
@@ -115,10 +115,7 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, pr
           {historyRows(groups.get(null))}
         </section>
       </div>
-      <div className="account-menu">
-        <span title={user.username}>{user.username}</span>
-        <button type="button" title="退出登录" onClick={logout}>退出登录</button>
-      </div>
+      {onCloseDrawer && <AccountMenu side="top" />}
     </nav>
   )
 }
@@ -130,6 +127,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
   const sidebarId = useId()
   const toggleLabel = collapsed ? "展开历史侧栏" : "折叠历史侧栏"
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(desktopQuery).matches)
   const [expanded, setExpanded] = useState(new Set<string>())
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
@@ -178,9 +176,13 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
   }, [deletedId])
 
   useEffect(() => {
-    const desktop = window.matchMedia("(min-width: 768px)")
-    const onResize = () => { if (desktop.matches) setDrawerOpen(false) }
+    const desktop = window.matchMedia(desktopQuery)
+    const onResize = () => {
+      setIsDesktop(desktop.matches)
+      if (desktop.matches) setDrawerOpen(false)
+    }
     desktop.addEventListener("change", onResize)
+    onResize()
     return () => desktop.removeEventListener("change", onResize)
   }, [])
 
@@ -197,6 +199,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
             aria-label={toggleLabel} title={toggleLabel} onClick={() => setCollapsed(value => !value)}>
             {collapsed ? <PanelLeft /> : <PanelLeftClose />}
           </button>
+          {isDesktop && <AccountMenu side="right" />}
         </div>
         <aside className="desktop-sidebar" id={sidebarId} hidden={collapsed}>
           <Sidebar {...sidebarProps} onHome={onHome} />
