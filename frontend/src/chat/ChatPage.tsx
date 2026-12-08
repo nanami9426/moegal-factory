@@ -164,6 +164,8 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
             stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
+            contextUsage={<ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} lastCompaction={chat.lastCompaction}
+              newChat={showWelcome} selectedModelId={chat.selectedModel?.id} />}
           >
             {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector
@@ -171,8 +173,6 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
               disabled={chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"}
               onRefresh={refresh} onSelect={chat.selectModel}
             />
-            <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} lastCompaction={chat.lastCompaction} newChat={showWelcome}
-              selectedModelId={chat.selectedModel?.id} />
           </ChatComposer>
         </div>
       </main>

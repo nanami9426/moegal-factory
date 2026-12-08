@@ -42,6 +42,8 @@ test("shows the measured call and its composition on hover, focus and reload", a
   await input.fill("尚未发送的草稿")
   await chooseModel(page, pro.name)
   await page.keyboard.press("Tab")
+  await expect(page.getByRole("button", { name: "上传文件", exact: true })).toBeFocused()
+  await page.keyboard.press("Tab")
   await expect(trigger).toBeFocused()
   await expect(card).toContainText("上次调用 · " + flash.name)
   await page.keyboard.press("Escape")

@@ -58,12 +58,13 @@ interface ComposerProps {
   onStop: () => void
   hasModel: boolean
   children: ReactNode
+  contextUsage: ReactNode
   inputRef: RefObject<HTMLTextAreaElement | null>
   onDraft: (text: string) => void
   onSend: () => void
 }
 
-export function ChatComposer({ draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, children, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+export function ChatComposer({ draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, children, contextUsage, inputRef, onDraft, onSend, onStop }: ComposerProps) {
   const { request } = useAccount()
   const uploads = useTransfers("/uploads/drafts", f => setAttachments(items => [...items, f]))
   const hasContent = Boolean(draft.trim() || attachments.length)
@@ -140,8 +141,9 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
           onKeyDown={onKeyDown}
         />
         <InputGroupAddon align="block-end" className="composer-tools">
-          {uploads.button}
           {children}
+          {uploads.button}
+          {contextUsage}
           {showStop ? <InputGroupButton type="button" size="icon-sm" className="send-button"
             aria-label={stopping ? "正在中止" : "中止当前聊天"} title={stopping ? "正在中止" : "中止当前聊天"}
             disabled={stopping} onClick={onStop}>

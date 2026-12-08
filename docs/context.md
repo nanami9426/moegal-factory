@@ -77,4 +77,6 @@ T6  跳跃  失败，Missing bone: Root
 
 PostgreSQL 分开保存原始会话记录与压缩检查点。自动压缩随成功回复一起提交。手动压缩在有变化时保存。检查点记录对应的历史位置，恢复时先核对它是否属于当前历史，再把后续的新消息接到压缩视图后。想知道某一次是否确实写入，可以在[对话轨迹](trajectory.md)中查看检查点状态。[保存和恢复实现](../moegal_factory/chat/store.py)
 
-模型选择器旁的圆环显示最近一次成功回复的上下文比例，一轮多次模型调用取最后一次的输入和输出。切换模型后保留上次读数，直到新回复完成。悬浮、聚焦或轻点可查看窗口容量、缓存命中率和 token 明细，带 `~` 的系统指令、工具定义和消息分类为估算。窗口容量来自 `context_window`，会话详情的 `context_usage`、`last_compaction` 提供用量和最近一次压缩的时间、触发方式与前后估算。[用量计算](../moegal_factory/models/usage.py) · [压缩浏览器测试](../frontend/tests/compaction.spec.ts) · [圆环测试](../frontend/tests/context-usage.spec.ts)
+聊天输入栏里，模型选择器、文件上传按钮和上下文圆环从左到右依次排列。选好模型后，按一次 Tab 会移到上传按钮，再按一次就能查看上下文明细。[输入栏实现](../frontend/src/chat/chat-composer.tsx)
+
+圆环显示最近一次成功回复的上下文比例，一轮多次模型调用取最后一次的输入和输出。切换模型后保留上次读数，直到新回复完成。悬浮、聚焦或轻点可查看窗口容量、缓存命中率和 token 明细，带 `~` 的系统指令、工具定义和消息分类为估算。窗口容量来自 `context_window`，会话详情的 `context_usage`、`last_compaction` 提供用量和最近一次压缩的时间、触发方式与前后估算。[用量计算](../moegal_factory/models/usage.py) · [压缩浏览器测试](../frontend/tests/compaction.spec.ts) · [圆环测试](../frontend/tests/context-usage.spec.ts)
