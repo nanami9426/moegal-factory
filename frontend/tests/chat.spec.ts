@@ -692,6 +692,15 @@ test("keeps a command open as its running snapshot completes", async ({ page, hi
   ])
 })
 
+test("offers checkpoint continuation without requiring a command card", async ({ page, history }) => {
+  const session = history.save("长任务", "")
+  Object.assign(session.turns[0], { status: "failed", error: "loop_detected", resumable: true })
+  await page.goto("/")
+  await page.getByRole("link", { name: session.title, exact: true }).click()
+  await expect(page.getByRole("alert")).toContainText("检测到重复且没有进展的操作")
+  await expect(page.getByRole("button", { name: "继续回答" })).toBeVisible()
+})
+
 test("opens the original workspace listing from a short title on an interrupted legacy turn", async ({ page, history }) => {
   const intro = "我先查看工作区里的内容。"
   const session = history.save("你看看工作区有什么东西", intro)

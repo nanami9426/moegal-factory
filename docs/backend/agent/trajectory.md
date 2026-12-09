@@ -6,7 +6,7 @@
 
 ## 事件来源与保存
 
-- 来源为「上游」的请求来自发往 `/chat/completions` 的 HTTP 请求，流中断时也可查看已收到的流式事件。来源为「SDK」时，记录的是适配器调用前的消息、工具和设置。[请求与响应采集](../../../moegal_factory/harness/trajectory.py)
+- 来源为「上游」的请求来自发往 `/chat/completions` 的 HTTP 请求，流中断时也可查看已收到的流式事件。来源为「SDK」时，记录的是适配器调用前的消息、工具和设置。上游模型事件还记录有序工具声明的 `tool_schema_hash`，可与缓存 token 用量对照。[请求与响应采集](../../../moegal_factory/harness/trajectory.py)
 - 压缩事件包含触发方式、前后用量估算及摘要，保存状态说明检查点是否已提交。[上下文与检查点](context.md#保存恢复与用量)
 - 轨迹自启用采集起随会话存入 PostgreSQL。Harness 在读取和订阅前校验登录账号拥有该会话。[轨迹存储](../../../moegal_factory/chat/trajectory.py) · [读取与订阅接口](../../../moegal_factory/chat/routes.py)
 

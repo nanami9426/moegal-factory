@@ -12,7 +12,7 @@ from pydantic_ai.messages import (
     CompactionPart, DataCapabilityPart, ModelMessage, ModelRequest, ModelResponse, ToolReturnPart, UserPromptPart,
 )
 from pydantic_ai.models import render_capability_parts
-from pydantic_ai.usage import RequestUsage
+from pydantic_ai.usage import RequestUsage, RunUsage
 from pydantic_ai_harness.compaction import (
     DEFAULT_CONTEXT_WINDOW, SummarizingCompaction, compact_now, estimate_context_tokens,
     estimate_message_tokens, estimate_token_count, resolve_context_window,
@@ -21,6 +21,7 @@ from pydantic_ai_harness.compaction import (
 from ..chat.jobs import TaskEvent
 from ..models.catalog import ModelOption
 from .task_history import TaskOverview, bounded_task_history
+from .policy import LocalDatePart
 from .trajectory import error_info, failure_status
 
 
@@ -112,8 +113,12 @@ def _carry_events_and_prompt(original, reduced):
     latest = next((m for m in reversed(original) if isinstance(m, ModelRequest)
                    and any(isinstance(p, UserPromptPart) for p in m.parts)), None)
     kept = [p for m in reduced if isinstance(m, ModelRequest) for p in m.parts]
+    current_date = next((p for m in reversed(original) if isinstance(m, ModelRequest)
+                         for p in reversed(m.parts) if isinstance(p, LocalDatePart)), None)
     missing = [p for m in original if isinstance(m, ModelRequest) for p in m.parts
-               if ((m is latest and isinstance(p, UserPromptPart)) or isinstance(p, DataCapabilityPart)) and p not in kept]
+               if ((m is latest and isinstance(p, UserPromptPart)) or
+                   (isinstance(p, DataCapabilityPart) and (not isinstance(p, LocalDatePart) or p is current_date)))
+               and p not in kept]
     if missing:
         boundary = next(i for i, m in enumerate(reduced) if any(isinstance(p, CompactionPart) for p in m.parts))
         return [*reduced[:boundary + 1], ModelRequest(parts=missing), *reduced[boundary + 1:]]
@@ -192,9 +197,11 @@ class ContextCompaction(AbstractCapability):
                                              tool_return_max_chars=4096,
                                              summarization_capabilities=[self.trace.child("压缩摘要")] if self.trace else [],
                                              model_settings={"max_tokens": max(1, min(4096, window // 12))})
+            # compact_now 的内部 Agent 有独立请求额度，不能继承长任务已经消耗的请求数。
+            summary_usage = RunUsage()
             try:
                 summary = await compact_now(strategy, reduced, model=model, focus=SUMMARY_FOCUS,
-                                            usage=usage, conversation_id=self.session_id)
+                                            usage=summary_usage, conversation_id=self.session_id)
             except (ModelAPIError, UnexpectedModelBehavior):
                 if trigger != "auto":
                     raise
@@ -203,6 +210,9 @@ class ContextCompaction(AbstractCapability):
                     summary = _carry_events_and_prompt(reduced, summary)
                     if estimate_token_count(summary) < pruned_size:
                         reduced = summary
+            finally:
+                if usage is not None:
+                    usage.incr(summary_usage)
         reclaimed = size - estimate_token_count(reduced)
         if reclaimed <= 0 and reduced != messages:
             # The generic estimator omits capability frames, including all the UUIDs

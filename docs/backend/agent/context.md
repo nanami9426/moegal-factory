@@ -78,3 +78,9 @@ T6  跳跃  失败，Missing bone: Root
 PostgreSQL 分开保存原始会话记录与压缩检查点。自动压缩随成功回复一起提交。手动压缩在有变化时保存。检查点记录对应的历史位置，恢复时先核对它是否属于当前历史，再把后续的新消息接到压缩视图后。想知道某一次是否确实写入，可以在[轨迹事件](trajectory.md)中查看检查点状态。[保存和恢复实现](../../../moegal_factory/chat/store.py)
 
 一轮多次调用模型时，用量取最后一次请求的输入和输出。会话详情的 `context_usage` 保存最近一次成功回复的读数，`last_compaction` 提供上次压缩的时间、触发方式与前后估算，模型窗口取自 `context_window`。[用量计算](../../../moegal_factory/models/usage.py) · [会话字段](../../../moegal_factory/chat/schemas.py)
+
+## 缓存与续行
+
+同一供应商、模型和权限范围内，工具定义及顺序保持稳定；运行时状态和本轮日期追加在历史尾部。Pydantic AI 从首次请求起发送固定的消息 framing 说明，避免第一次追加控制指令时改写开头。等待后台任务时需要结束本轮，只调整 `tool_choice`，不移除工具声明。
+
+切换模型、权限范围变化、上下文压缩或供应商缓存过期都会正常改变缓存。实际命中由上游返回的缓存 token 确认，Harness 使用 `WarnOnCacheBusts` 监测同一模型下的异常下降。[请求构造](../../../moegal_factory/harness/run.py) · [前缀与长任务测试](../../../tests/test_execution_policy.py)

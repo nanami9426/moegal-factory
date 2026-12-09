@@ -144,6 +144,74 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundChat(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_reads_terminal_result_once_without_model_polling(self):
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
+        await initialize(pool)
+        store = ChatStore(pool)
+        await store.install_guard()
+        state = "running"
+        owner, session, turn = (str(uuid4()) for _ in range(3))
+        waiting = asyncio.Event()
+        submitted = []
+        model_calls = []
+
+        def node(request):
+            job_id = request.url.path.split("/")[-1]
+            if request.method == "PUT":
+                submitted.append(job_id)
+            return httpx.Response(200, json={
+                "id": job_id, "state": state, "queued": False, "created": 1,
+                "started": 2, "admitted": 1,
+                "result": {"stdout": "完成", "exit_code": 0} if state == "completed" else None,
+            })
+
+        client = await self.enterAsyncContext(httpx.AsyncClient(
+            base_url="http://sandbox", transport=httpx.MockTransport(node)))
+        queue = JobQueue(pool, lambda: client, lambda _: None)
+        original_wait = queue.wait_terminal
+
+        async def wait_terminal(*args, **kwargs):
+            waiting.set()
+            return await original_wait(*args, **kwargs)
+
+        queue.wait_terminal = wait_terminal
+        jobs = RunJobs(queue, owner, session, turn, None, "model", "完成后台工作")
+
+        def respond(messages, info):
+            model_calls.append(1)
+            part = messages[-1].parts[-1]
+            if isinstance(part, ToolReturnPart):
+                if part.tool_name == "submit_command":
+                    return ModelResponse(parts=[ToolCallPart("get_task_result", {
+                        "job_id": part.content["id"], "wait": True, "timeout_seconds": 5,
+                    })])
+                self.assertEqual(part.content["state"], "completed")
+                return ModelResponse(parts=[TextPart("已完成")])
+            return ModelResponse(parts=[ToolCallPart("submit_command", {
+                "command": "render", "description": "渲染",
+            })])
+
+        tools = prepare_tools(files=None, sandbox=client, owner=owner, executions=[], jobs=jobs)
+        run = ChatRun(Agent(FunctionModel(respond)), owner, session, None,
+                      ModelOption(id="model", name="Model"), None, tools, jobs)
+        task = asyncio.create_task(run.reply("完成后台工作", Conversation(conversation_id=session)))
+        try:
+            await asyncio.wait_for(waiting.wait(), 10)
+            self.assertEqual(len(model_calls), 2)
+            state = "completed"
+            await queue.sync(submitted[0])
+            result = await asyncio.wait_for(task, 10)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(result.output, "已完成")
+        self.assertEqual(len(model_calls), 3)
+        self.assertFalse([p for m in result.new_messages() for p in m.parts if isinstance(p, TaskEvent)])
+        await store.save(result, scope=owner)
+        self.assertEqual(await pool.fetchval("SELECT delivered FROM moegal_jobs WHERE id=$1", submitted[0]), 2)
+
     async def test_search_scope_ranking_paging_and_local_date_boundaries(self):
         settings = await self.enterAsyncContext(test_services())
         pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
@@ -624,7 +692,8 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(detail["turns"][0]["tasks"][0]["notice"], notice)
             self.assertLessEqual(notice["at"], detail["turns"][-1]["created_at"])
             self.assertEqual([(t["assistant"], t["task_update"]) for t in detail["turns"][-3:]],
-                             [("处理完毕", True), ("已查进度", False), ("已查进度", False)])
+                             [("处理完毕", True), ("已查进度", False), ("已查进度", False)],
+                             [(t["user"], t["assistant"], t["task_update"], t["created_at"]) for t in detail["turns"]])
             self.assertEqual([t["user"] for t in detail["turns"][-2:]], ["完成后再问一次", "最后的问题"])
             self.assertEqual([stage for _, stage, _ in events], [1, 2])
             self.assertEqual(events[-1][2]["result"]["stdout"], "render finished")

@@ -11,26 +11,33 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
-from pydantic_ai import Agent, Conversation, capture_run_messages
+from pydantic_ai import Agent, AgentRunResult, Conversation
 from pydantic_ai.conversation_store import ConversationConflict, ConversationRecord
-from pydantic_ai.exceptions import ModelConnectionError, ModelNotFoundError, ModelRequestTimeout, UnexpectedModelBehavior
-from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta
+from pydantic_ai.exceptions import ModelNotFoundError, UnexpectedModelBehavior
+from pydantic_ai.messages import (
+    ModelRequest, OperatorSource, OperatorText, PartDeltaEvent, PartStartEvent,
+    TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta, UserPromptPart,
+)
+from pydantic_ai_harness.detect_loops import LoopDetectedError
 from pydantic_ai.models.openai import OpenAIChatModel
 
 from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextWindowFull
 from ..harness.run import ChatRun
+from ..harness.policy import CacheMonitors, ExecutionPaused, ExecutionReminder, transient_model_error
 from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
 from ..models.catalog import DEFAULT_MODEL, ModelOption
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
+from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import Uploads, UploadScope
 from .events import SessionChanges
 from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
 from .history import delivered_task_notices, first_title, session_detail, session_summary
 from .schemas import BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, StopReceipt, TaskNotice, ToolActivity, Turn, TurnInput
 from .store import ChatStore, SessionDeleted, UnknownSession
+from .recovery import RecoveryStore
 from .stops import StopContext, begin_stop, clear_waiting, finish_stop, is_stopping, write_stop
 from .workspace import select_workspace
 from .trajectory import Trajectories
@@ -49,6 +56,7 @@ class Sessions:
         self.store = store
         self._running: dict[str, Turn] = {}
         self.traces = Trajectories(workspaces.pool, trace_secrets)
+        self.cache_monitors = CacheMonitors()
         self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify, self._notice_position, self.traces.emit)
         self._title_agent = title_agent
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -96,6 +104,7 @@ class Sessions:
         key = str(session_id)
         async with self._edits.setdefault(key, asyncio.Lock()):
             await self.store.delete_session(key, owner)
+            self.cache_monitors.discard(key)
             tasks = [task for task, (session_key, _, _) in self._workers.items() if session_key == key]
             if title := self._titles.pop(key, None):
                 tasks.append(title)
@@ -186,7 +195,8 @@ class Sessions:
             else:
                 detail.unattached_tasks.append(task)
             wake = turns.get(wake_id(row["id"]))
-            if row["state"] in ACTIVE or (not row["suppress_wake"] and row["delivered"] < 2 and row["wake_failed"] < 2 and not wake):
+            if row["state"] in ACTIVE or (not row["suppress_wake"] and row["delivered"] < 2 and row["wake_failed"] < 2
+                    and not wake and (origin is None or origin.status != "failed")):
                 detail.tasks_pending = True
         return detail
 
@@ -275,9 +285,22 @@ class Sessions:
             tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs, on_change=command_changed,
                                   active_shells=self._active_shells, session_id=key, uploads=self.uploads)
             previous = switched_from(last_user_model(conversation.messages), choice)
-            run = ChatRun(agent, owner, key, model, choice, files, tools, jobs, self._stop_context(record, datetime.now(UTC)),
-                          switched_from=previous, compaction=await self.store.compaction(key, choice),
-                          local_time=sent_at.astimezone(body.timezone))
+            run = ChatRun(
+                agent=agent,
+                owner=owner,
+                session_id=key,
+                model=model,
+                choice=choice,
+                files=files,
+                tools=tools,
+                jobs=jobs,
+                stop_context=self._stop_context(record, datetime.now(UTC)),
+                switched_from=previous,
+                compaction=await self.store.compaction(key, choice),
+                local_time=sent_at.astimezone(body.timezone),
+                cache_monitor=self.cache_monitors.for_run(
+                    key, choice.id, choice.name, files is not None, self.sandbox is not None),
+            )
             trace = run.compaction.trace = RunTrace(self.traces.emit, key, jobs.tid if jobs else str(uuid4()))
             with self.traces.first_turn(key, new=record is None):
                 trace.note("user", "用户提问", body.message)
@@ -291,7 +314,7 @@ class Sessions:
                         result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
                     self._saving_replies.add(asyncio.current_task())
                     async with self._edits.setdefault(key, asyncio.Lock()):
-                        await self.store.save_reply(result, run.compaction, scope=owner)
+                        await self.store.save_reply(result, run.compaction, base=conversation, scope=owner)
                     saved = True
                 finally:
                     run.compaction.settle(saved)
@@ -574,10 +597,19 @@ class Sessions:
     def _upload_scope(owner, key, files):
         return UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else key)
 
-    def _make_run(self, agent, owner, key, model, files, turn: Turn, record) -> ChatRun:
+    def _make_run(
+        self,
+        agent: Agent[None, str],
+        owner: str,
+        key: str,
+        model: OpenAIChatModel | None,
+        files: WorkspaceFiles | None,
+        turn: Turn,
+        record: ConversationRecord | None,
+    ) -> ChatRun:
         tid = turn.id
 
-        async def persist_activity():
+        async def persist_activity() -> None:
             self._notify(key)
             async with self._edits.setdefault(key, asyncio.Lock()):
                 current = await self.store.owned_record(key, owner)
@@ -587,13 +619,13 @@ class Sessions:
                     pending[tid] = turn.model_dump(mode="json")
                     await self.store.update(key, metadata=metadata)
 
-        async def task_registered(job_id):
+        async def task_registered(job_id: str) -> None:
             if not any(item.id == job_id for item in turn.activity):
                 turn.activity.append(ToolActivity(kind="task", id=job_id, preamble=turn.assistant))
                 turn.assistant = ""
                 await persist_activity()
 
-        async def changed():
+        async def changed() -> None:
             card = turn.executions[-1]
             if card.status == "running" and card.preamble is None:
                 card.preamble, turn.assistant = turn.assistant, ""
@@ -604,11 +636,16 @@ class Sessions:
                        timezone=turn.timezone) if self.sandbox else None
         tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
                               executions=turn.executions, on_change=changed, jobs=jobs,
-                              active_shells=self._active_shells, session_id=key, uploads=self.uploads)
+                              active_shells=self._active_shells, session_id=key, uploads=self.uploads,
+                              resuming=turn.attempt > 1)
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
-        return ChatRun(agent, owner, key, model, turn.model, files, tools, jobs, context,
-                       local_time=(turn.sent_at or turn.created_at).astimezone(ZoneInfo(turn.timezone)))
+        turn.resumable = True
+        return ChatRun(
+            agent, owner, key, model, turn.model, files, tools, jobs, context,
+            local_time=(turn.sent_at or turn.created_at).astimezone(ZoneInfo(turn.timezone)),
+            recovery=RecoveryStore(self.workspaces.pool, key, tid, turn.attempt),
+        )
 
     async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
                           turn: Turn, upload_ids=()) -> SessionDetail:
@@ -654,34 +691,87 @@ class Sessions:
                              unattached_tasks=detail.unattached_tasks if detail else [],
                              turns=sorted([*turns, view], key=lambda t: t.created_at))
 
-    async def _generate_turn(self, run: ChatRun, turn: Turn, conversation: Conversation):
-        if turn.attempt > 1 and turn.executions:
-            return await run.answer_from_commands(turn.user, conversation, turn.id, turn.executions, [])
-        with capture_run_messages() as captured:
-            try:
-                async with run.stream(turn.user, conversation, turn.id) as events:
-                    async for event in events:
-                        match event:
-                            case PartStartEvent(part=TextPart(content=text)) | PartDeltaEvent(delta=TextPartDelta(content_delta=text)):
-                                turn.assistant += text
-                                self._notify(run.session_id, snapshot=False)
-                            case (PartStartEvent(part=ThinkingPart(content=text))
-                                  | PartDeltaEvent(delta=ThinkingPartDelta(content_delta=text))) if text is not None:
-                                first_thought = turn.thinking_started_at is None
-                                if first_thought:
-                                    turn.thinking_started_at = datetime.now(UTC)
-                                elif isinstance(event, PartStartEvent):
-                                    turn.thinking += "\n\n"
-                                turn.thinking += text
-                                self._notify(run.session_id, snapshot=first_thought)
-                    result = events.result
-                if result is None or result.response.state != "complete" or not result.output.strip():
-                    raise UnexpectedModelBehavior("Incomplete model response")
-                return result
-            except (UnexpectedModelBehavior, ModelConnectionError, ModelRequestTimeout):
-                if not any(card.status == "completed" for card in turn.executions):
-                    raise
-        return await run.answer_from_commands(turn.user, conversation, turn.id, turn.executions, captured)
+    async def _generate_turn(
+        self, run: ChatRun, turn: Turn, conversation: Conversation,
+    ) -> AgentRunResult[str]:
+        """从已确认的边界续行；只有上游模型错误可以自动重试。
+
+        Args:
+            run: 当前轮次的工具和运行策略。
+            turn: 网页可见的轮次。
+            conversation: 已正式提交的会话历史。
+        """
+        base = conversation
+        prompt = turn.user
+        if turn.attempt > 1:
+            suffix = await run.recovery.restore()
+            if suffix:
+                # 旧轮次暂停期间可能已有新的问答；仅追加未提交的原始轮次。
+                reminder = ExecutionReminder(
+                    content=OperatorText("继续原来的工作，保留已有结果。前台临时沙箱可能已回收；先核对工作区，不要重复结果不明的操作。"),
+                    source=OperatorSource(), scope="conversation")
+                if isinstance(suffix[-1], ModelRequest):
+                    parts = [*suffix[-1].parts, reminder]
+                    if run.switched_from:
+                        notice = f"模型已从 {run.switched_from.name} 切换到 {run.choice.name}。"
+                        if not any(isinstance(p, UserPromptPart) and p.content == notice for m in suffix
+                                   if isinstance(m, ModelRequest) for p in m.parts):
+                            parts.append(UserPromptPart(notice))
+                    suffix[-1] = replace(suffix[-1], parts=parts)
+                conversation = replace(base, messages=[*base.messages, *suffix])
+                prompt = None
+                if run.jobs:
+                    await run.jobs.restore(suffix)
+            elif turn.executions:
+                return await run.answer_from_commands(turn.user, conversation, turn.id, turn.executions, [])
+
+        boundary = (turn.assistant, turn.thinking, turn.thinking_started_at)
+
+        def remember_boundary() -> None:
+            nonlocal boundary
+            boundary = (turn.assistant, turn.thinking, turn.thinking_started_at)
+
+        run.policy.on_boundary = remember_boundary
+        empty_retries = 0
+        # 同一个前台沙箱跨模型重试保留，避免丢掉依赖和临时文件。
+        async with run.tools as toolsets:
+            while True:
+                try:
+                    async with run.stream(prompt, conversation, turn.id, toolsets=toolsets) as events:
+                        async for event in events:
+                            match event:
+                                case PartStartEvent(part=TextPart(content=text)) | PartDeltaEvent(delta=TextPartDelta(content_delta=text)):
+                                    turn.assistant += text
+                                    self._notify(run.session_id, snapshot=False)
+                                case (PartStartEvent(part=ThinkingPart(content=text))
+                                      | PartDeltaEvent(delta=ThinkingPartDelta(content_delta=text))) if text is not None:
+                                    first_thought = turn.thinking_started_at is None
+                                    if first_thought:
+                                        turn.thinking_started_at = datetime.now(UTC)
+                                    elif isinstance(event, PartStartEvent):
+                                        turn.thinking += "\n\n"
+                                    turn.thinking += text
+                                    self._notify(run.session_id, snapshot=first_thought)
+                        result = events.result
+                    if result is None or result.response.state != "complete" or not result.output.strip():
+                        empty_retries += 1
+                        run.policy.failed_model_step = True
+                        raise UnexpectedModelBehavior("Incomplete model response")
+                    return result
+                except Exception as exc:
+                    if not transient_model_error(exc) or not (run.policy.model_in_flight or run.policy.failed_model_step):
+                        raise
+                    if empty_retries > 2 or not await run.policy.retry():
+                        raise
+                    suffix = await run.recovery.restore()
+                    if not suffix:
+                        raise
+                    turn.assistant, turn.thinking, turn.thinking_started_at = boundary
+                    self._notify(run.session_id)
+                    conversation = replace(base, messages=[*base.messages, *suffix])
+                    prompt = None
+                    if run.jobs:
+                        await run.jobs.restore(suffix)
 
     async def _stream_reply(self, run: ChatRun, turn: Turn, expected_title: str | None) -> None:
         key = run.session_id
@@ -689,7 +779,11 @@ class Sessions:
             async with self._lock_for(key):
                 conversation = await self.store.load(key, scope=run.owner)
                 assert conversation is not None
-                run = replace(run, compaction=await self.store.compaction(key, run.choice))
+                run = replace(
+                    run, compaction=await self.store.compaction(key, run.choice),
+                    cache_monitor=self.cache_monitors.for_run(
+                        key, run.choice.id, run.choice.name, run.files is not None, run.jobs is not None),
+                )
                 trace = run.compaction.trace = RunTrace(self.traces.emit, key, turn.id, turn.attempt,
                                                         "后台任务唤醒" if turn.task_update else "回复")
                 trace.note("user", "后台任务唤醒" if turn.task_update else "用户提问", turn.user)
@@ -719,6 +813,8 @@ class Sessions:
                     "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
                     "moegal_timezone": turn.timezone, "moegal_prompted_at": (turn.sent_at or turn.created_at).isoformat(),
                     "moegal_task_update": turn.task_update, "moegal_activity": [item.model_dump() for item in turn.activity],
+                    "moegal_waiting_for_tasks": bool(run.jobs and run.jobs.yielding),
+                    "moegal_waiting_task_ids": sorted(run.jobs.waiting) if run.jobs else [],
                 }
                 # Text before calls such as list_tasks has no tool card to hold it.
                 # Keep that text so live notice offsets still refer to the same reply after reload.
@@ -726,10 +822,13 @@ class Sessions:
                     result.response.metadata["moegal_reply_prefix"] = turn.assistant[:-len(result.output)]
                 self._saving_replies.add(asyncio.current_task())
                 async with self._edits.setdefault(key, asyncio.Lock()):
-                    await self.store.save_reply(result, run.compaction)
+                    await self.store.save_reply(result, run.compaction, base=conversation)
                     run.compaction.settle(True)
                     turn.assistant = result.response.metadata.get("moegal_reply_prefix", "") + result.output
                     turn.status = "completed"
+                    turn.resumable = False
+                    turn.waiting_for_tasks = bool(run.jobs and run.jobs.yielding)
+                    turn.waiting_task_ids = sorted(run.jobs.waiting) if run.jobs else []
                 if first and not turn.task_update:
                     self._start_title(key, turn.user, result.output, expected_title=expected_title, tid=turn.id)
         except asyncio.CancelledError:
@@ -737,8 +836,16 @@ class Sessions:
             raise
         except ContextWindowFull:
             turn.error = "context_window_full"
+        except LoopDetectedError:
+            turn.error = "loop_detected"
+        except ExecutionPaused:
+            turn.error = "execution_paused"
         except Exception as exc:
-            turn.error = turn.error or ("model_unavailable" if isinstance(exc, ModelNotFoundError) else "generation_failed")
+            turn.error = turn.error or (
+                "model_unavailable" if isinstance(exc, ModelNotFoundError) else
+                "upstream_retry_exhausted" if transient_model_error(exc) and (
+                    run.policy.failed_model_step or run.policy.model_in_flight) else "generation_failed"
+            )
             logger.warning("Reply generation for %s failed (%s)", key, type(exc).__name__)
         finally:
             if run.compaction:
@@ -863,12 +970,14 @@ class Sessions:
                 stage = 2 if row["state"] in TERMINAL else 1
                 tid = wake_id(row["id"], stage)
                 existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
-                if existing and existing.error != "interrupted":
+                if existing:
                     if existing.status == "failed":
                         await self.jobs.pool.execute("UPDATE moegal_jobs SET wake_failed=GREATEST(wake_failed,$1) WHERE id=$2",
                                                      stage, row["id"])
                     continue
                 origin_turn = next((t for t in detail.turns if t.id == row["turn_id"]), None) if detail else None
+                if origin_turn and origin_turn.status == "failed":
+                    continue
                 choice = (origin_turn.model if origin_turn and origin_turn.model.id == model_id
                           else ModelOption(id=model_id, name=model_id))
                 async def resolve():

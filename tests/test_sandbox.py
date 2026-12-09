@@ -70,31 +70,33 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
         answer = "工作区里有 README.md。"
         notice = "模型已从 模型 A 切换到 deepseek-flash。"
         def check_inputs(messages):
-            prompts = [part.content for message in messages for part in message.parts if isinstance(part, UserPromptPart)]
+            prompts = [part.content for message in messages for part in message.parts if isinstance(part, UserPromptPart) and isinstance(part.content, str) and not part.content.startswith("<system>")]
             self.assertEqual(prompts, ["你好", "列出文件", notice])
 
-        async def broken_stream(messages, _info):
+        allow_answer = False
+        failures = 0
+
+        async def broken_stream(messages, info):
+            nonlocal failures
             check_inputs(messages)
-            if isinstance(messages[-1].parts[-1], ToolReturnPart):
-                raise UnexpectedModelBehavior("invalid upstream stream")
+            returned = next((p for m in reversed(messages) for p in m.parts
+                             if isinstance(p, ToolReturnPart) and p.tool_name == "run_command"), None)
+            if returned is not None:
+                self.assertIn("run_command", {tool.name for tool in info.function_tools})
+                self.assertEqual(returned.content["stdout"], "README.md\n")
+                if not allow_answer or failures == 0:
+                    failures += 1
+                    raise UnexpectedModelBehavior("invalid upstream stream")
+                yield answer
+                return
             yield intro
             yield {0: DeltaToolCall(name="run_command", tool_call_id="list1",
                                     json_args=json.dumps({"command": "ls", "description": "查看工作区文件"}))}
 
-        allow_answer = False
         def finish(messages, info):
             if messages[-1].parts[-1].content == "你好":
                 return ModelResponse(parts=[TextPart("你好")])
-            check_inputs(messages)
-            self.assertFalse(info.function_tools)
-            self.assertIn("你是 deepseek-flash。", info.instructions)
-            self.assertIn("根据本轮已有工具结果直接回答用户", info.instructions)
-            part = messages[-1].parts[-1]
-            self.assertIsInstance(part, ToolReturnPart)
-            self.assertEqual(part.content["stdout"], "README.md\n")
-            if not allow_answer:
-                raise UnexpectedModelBehavior("temporarily unavailable")
-            return ModelResponse(parts=[TextPart(answer)])
+            self.fail("流式恢复不应退回到只回答已有命令的同步请求")
 
         sandbox_calls = []
         def sandbox(req):
@@ -120,12 +122,17 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
             path, tid = "/sessions/" + first.json()["session_id"], str(uuid4())
             endpoint = path + "/turns/" + tid
             allow_answer = not manual_retry
+            failures = 0
             (await client.put(endpoint, json={"message": "列出文件"})).raise_for_status()
             await client.get(path + "/events")
             if manual_retry:
                 failed = (await client.get(path)).json()["turns"][-1]
                 self.assertEqual(failed["status"], "failed")
+                self.assertEqual(failed["error"], "upstream_retry_exhausted")
+                self.assertEqual(failures, 3)
                 self.assertEqual(failed["executions"][0]["preamble"], intro)
+                self.assertGreater(await app.state.sessions.workspaces.pool.fetchval(
+                    "SELECT count(*) FROM moegal_run_checkpoints WHERE turn_id=$1", tid), 0)
                 allow_answer = True
                 (await client.put(endpoint, json={"message": "列出文件", "attempt": 2})).raise_for_status()
                 await client.get(path + "/events")
@@ -133,6 +140,8 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(turn["switched_from"]["id"], "a")
             self.assertEqual((turn["id"], turn["user"], turn["assistant"], turn["status"]), (tid, "列出文件", answer, "completed"))
             card, = turn["executions"]
+            self.assertEqual(await app.state.sessions.workspaces.pool.fetchval(
+                "SELECT count(*) FROM moegal_run_checkpoints WHERE turn_id=$1", tid), 0)
             self.assertEqual((card["preamble"], card["description"], card["stdout"]), (intro, "查看工作区文件", "README.md\n"))
         self.assertEqual(len(sandbox_calls), 2)
 

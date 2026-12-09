@@ -31,3 +31,5 @@ Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspa
 ## 验证
 
 [前台命令测试](../../../tests/test_sandbox.py)覆盖结果复用和沙箱释放，[后台任务测试](../../../tests/test_background_jobs.py)覆盖排队、日志分页、取消与重启恢复。真实节点的安装、配额、日志保留上限和挂载验收见 [Sandbox 运维说明](../../../sandbox_service/README.md)。
+
+网页轮次异常中断后，可以[从执行检查点继续回答](../agent/README.md#长任务和中断恢复)。恢复不重新运行已确认的命令；新的前台命令使用新的沙箱，已回收的普通聊天临时文件和安装环境不能恢复。沙箱自身的超时与命令配额不随模型请求次数限制的取消而改变。

@@ -35,7 +35,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.fail_reply = False
 
         async def stream(messages, _info):
-            self.calls.append([p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)])
+            self.calls.append([p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str) and not p.content.startswith("<system>")])
             await self.first_chunk.wait()
             yield {0: DeltaThinkingPart(content="先看提问。", signature="private signature")}
             await self.more_thinking.wait()
@@ -230,7 +230,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((failed["status"], failed["assistant"]), ("failed", "第一段"))
         self.assertEqual(failed["thinking"], "先看提问。\n再整理答案。")
         await self.client.put(self.submit, json=self.body)
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 3)
 
         self.fail_reply = False
         self.release_title.set()
@@ -240,7 +240,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         done, = (await self.client.get(self.session)).json()["turns"]
         self.assertEqual((done["id"], done["status"], done["attempt"]), (failed["id"], "completed", 2))
         self.assertEqual(done["thinking"], failed["thinking"])
-        self.assertEqual(self.calls, [[self.question], [self.question]])
+        self.assertEqual(self.calls, [[self.question]] * 4)
 
     async def test_delete_stops_stream_and_queued_turns(self):
         self.start_answer.clear()

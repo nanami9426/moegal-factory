@@ -24,13 +24,24 @@ class Execution(BaseModel):
 
 
 class ShellTurn:
-    def __init__(self, client: httpx.AsyncClient, owner, project, executions: list[Execution],
-                 changed: Callable[[], Awaitable[None]], *, session_id: str = ""):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        owner: str,
+        project: str | None,
+        executions: list[Execution],
+        changed: Callable[[], Awaitable[None]],
+        *,
+        session_id: str = "",
+        resuming: bool = False,
+    ) -> None:
         self.client, self.project = client, project
         self.session_id = session_id
         self.path = f"/turns/{owner}/{uuid4()}"
         self.executions, self.changed = executions, changed
         self.previous = {card.command: card for card in executions}
+        self.resuming = resuming
+        self.new_calls = 0
         self.started = False
         self.uncertain = False
 
@@ -64,10 +75,15 @@ class ShellTurn:
             return {"status": "failed", "stderr": "命令不能包含空字符。"}
         if self.previous:
             if prior := self.previous.get(command):
-                return prior.tool_result()
-            return {"status": "interrupted", "stderr": "此轮已执行过命令。请根据已有结果回复，新增命令需要新一轮提问。"}
-        if self.uncertain or len(self.executions) >= 16:
+                result = prior.tool_result()
+                if self.resuming:
+                    result["message"] = "这是恢复前保存的结果，不代表当前沙箱状态。"
+                return result
+            if not self.resuming:
+                return {"status": "interrupted", "stderr": "此轮已执行过命令。请根据已有结果回复，新增命令需要新一轮提问。"}
+        if self.uncertain or self.new_calls >= 16:
             return {"status": "failed", "stderr": "本轮执行已结束。"}
+        self.new_calls += 1
         card = Execution(id=str(uuid4()), command=command, description=description)
         self.executions.append(card)
         await self.changed()

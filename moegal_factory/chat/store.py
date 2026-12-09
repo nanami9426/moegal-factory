@@ -4,14 +4,16 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import asyncpg
+from pydantic_ai import AgentRunResult, Conversation
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, ToolReturnPart
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextCompaction
+from ..harness.policy import turn_suffix
 from .history import first_title, user_text
-from .jobs import TaskEvent
+from .jobs import TERMINAL, TaskEvent
 from .stops import UserStopEvent
 
 
@@ -50,6 +52,12 @@ class ChatStore(PostgresConversationStore):
                     session_id text PRIMARY KEY REFERENCES moegal_conv_records(conversation_id) ON DELETE CASCADE,
                     head_id text NOT NULL, messages text NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS moegal_run_checkpoints (
+                    session_id text REFERENCES moegal_conv_records(conversation_id) ON DELETE CASCADE,
+                    turn_id text, attempt integer, settled text, frontier text,
+                    effects jsonb NOT NULL DEFAULT '{}',
+                    PRIMARY KEY(session_id,turn_id,attempt)
+                );
                 CREATE OR REPLACE FUNCTION moegal_check_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$
                 DECLARE project text := NEW.metadata::jsonb ->> 'workspace_id';
                 BEGIN
@@ -85,12 +93,44 @@ class ChatStore(PostgresConversationStore):
             view = ModelMessagesTypeAdapter.validate_json(row["messages"])
         return ContextCompaction(choice, key, view)
 
-    async def save_reply(self, result, context, *, scope=None):
+    async def save_reply(
+        self,
+        result: AgentRunResult[str],
+        context: ContextCompaction,
+        *,
+        base: Conversation,
+        scope: str | None = None,
+    ) -> list[ConversationEntry]:
+        """提交新轮次，保持数据库中已提交的历史和逻辑轮次 ID 不变。
+
+        Args:
+            result: 本次 SDK 执行的结果。
+            context: 当前轮次的压缩视图。
+            base: 开始本轮之前从数据库取得的原始会话。
+            scope: 首次同步请求所属账号。
+        """
+        produced = result.conversation
+        physical = result.response.run_id
+        logical = (result.response.metadata or {}).get("moegal_turn_id", physical)
+        # SDK 规范化相邻的 ModelRequest 时会丢掉它们的应用元数据与 run_id。
+        # 这只应该影响发给模型的视图，不应该覆盖已正式提交的历史。
+        if not physical or not logical:
+            raise ValueError("The completed run has no identity")
+        suffix = turn_suffix(produced.messages, logical, physical)
+        if not suffix:
+            raise ValueError("No messages for the completed turn")
+        if not any(user_text(message) is not None for message in suffix):
+            raise ValueError("The completed turn has no saved user prompt")
+        conversation = replace(
+            base, messages=[*base.messages, *suffix], usage=produced.usage,
+            deferred_tool_requests=produced.deferred_tool_requests,
+            new_message_index=len(base.messages),
+        )
         if context.stats is None:
-            return await self.save(result, scope=scope)
+            return await self.save(conversation, scope=scope)
         async with self._pool.acquire() as db, db.transaction():
             store = ChatStore(TransactionPool(db))
-            entries = await store.save(result, scope=scope)
+            entries = await store.save(conversation, scope=scope)
             await self.write_checkpoint(db, context.session_id, entries[-1].id, context)
             return entries
 
@@ -155,6 +195,17 @@ class ChatStore(PostgresConversationStore):
                 if isinstance(part, TaskEvent):
                     await connection.execute("""UPDATE moegal_jobs SET delivered=GREATEST(delivered,$1)
                                                 WHERE id=$2 AND session_id=$3""", part.stage, part.job_id, record.conversation_id)
+                if (isinstance(part, ToolReturnPart) and part.tool_name == "get_task_result"
+                        and isinstance(part.content, dict) and part.content.get("state") in TERMINAL
+                        and isinstance(part.content.get("id"), str)):
+                    await connection.execute("""UPDATE moegal_jobs SET delivered=2
+                        WHERE id=$1 AND session_id=$2 AND state=ANY($3::text[])""",
+                        part.content["id"], record.conversation_id, list(TERMINAL))
+            if isinstance(entry.message, ModelResponse):
+                tid = (entry.message.metadata or {}).get("moegal_turn_id")
+                if tid:
+                    await connection.execute("DELETE FROM moegal_run_checkpoints WHERE session_id=$1 AND turn_id=$2",
+                                             record.conversation_id, tid)
 
     async def write_record(
         self, record: ConversationRecord, *, new_entries: Sequence[ConversationEntry] = (),

@@ -134,6 +134,8 @@ function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: strin
 }
 
 export function ChatThread({ sessionId, turns, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+  const activeTaskIds = new Set([...unattachedTasks, ...turns.flatMap(turn => turn.tasks ?? [])]
+    .filter(task => ["submitting", "queued", "starting", "running"].includes(task.state)).map(task => task.id))
   // 找不到原轮次的历史任务按创建时间放在下一条回复之前。
   const standalone = new Map<string | undefined, BackgroundTask[]>()
   for (const task of [...unattachedTasks].sort((a, b) => a.created - b.created)) {
@@ -172,13 +174,22 @@ export function ChatThread({ sessionId, turns, preview, unattachedTasks, onShowT
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
                     <TurnContent turn={turn} onShow={onShowTask} />
-                    {turn.error === "user_stopped" ? <p className="stopped-reply">用户已中止</p> : turn.status === "failed" && (
+                    {turn.status === "completed" && (
+                      turn.waiting_task_ids?.some(id => activeTaskIds.has(id)) ||
+                      turn.tasks?.some(task => activeTaskIds.has(task.id)))
+                      && <p className="thinking" role="status">等待后台任务，完成后自动继续</p>}
+                    {turn.error === "user_stopped" && !turn.resumable ? <p className="stopped-reply">用户已中止</p> : turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
                         <span>{turn.error === "context_window_full" ? "当前请求超过上下文窗口，请缩短提问或选择窗口更大的模型。"
                           : turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"
+                          : turn.error === "loop_detected" ? "检测到重复且没有进展的操作，已保存进度。"
+                          : turn.error === "upstream_retry_exhausted" ? "模型请求重试后仍未成功，已保存进度。"
+                          : turn.error === "execution_paused" ? "执行已暂停，请核对已有结果后继续。"
+                          : turn.error === "user_stopped" ? "用户已中止，已保存进度。"
+                          : turn.resumable ? "回答中断，执行进度已保存。"
                           : turn.executions?.length ? "回答未完成。命令记录已保存。" : "回复已中断。"}</span>
                         <button type="button" onClick={() => onRetry(turn)} disabled={!canRetry}>
-                          {turn.executions?.length ? "继续回答" : "重新生成"}
+                          {turn.resumable || turn.executions?.length ? "继续回答" : "重新生成"}
                         </button>
                       </div>
                     )}

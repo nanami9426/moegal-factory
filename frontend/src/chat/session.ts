@@ -55,6 +55,9 @@ export interface Turn {
   created_at?: string
   activity?: { kind: "command" | "task"; id: string; preamble: string }[]
   task_update?: boolean
+  waiting_for_tasks?: boolean
+  waiting_task_ids?: string[]
+  resumable?: boolean
   tasks?: BackgroundTask[]
   executions?: Execution[]
   id: string

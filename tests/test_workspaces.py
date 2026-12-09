@@ -23,7 +23,7 @@ BRIEF = "角色/主角.md"
 
 def reply(messages, info):
     part = messages[-1].parts[-1]
-    prompt = next(p.content for m in reversed(messages) for p in m.parts if isinstance(p, UserPromptPart))
+    prompt = next(p.content for m in reversed(messages) for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str) and not p.content.startswith("<system>"))
     if isinstance(part, UserPromptPart):
         if part.content == "工具":
             return ModelResponse(parts=[TextPart(",".join(t.name for t in info.function_tools) or "普通聊天")])
@@ -122,7 +122,7 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
                 (await self.a.get(session + "/events")).raise_for_status()
                 detail = (await self.a.get(session)).json()
                 for answer in (reply.json()["reply"], detail["turns"][0]["assistant"]):
-                    self.assertCountEqual(answer.split(",") if answer != "普通聊天" else [], expected)
+                    self.assertCountEqual(answer.split(",") if answer != "普通聊天" else [], expected | {"list_uploads", "read_upload"})
 
         sandbox.put.assert_not_called()
         sandbox.delete.assert_not_called()
@@ -137,10 +137,10 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.b.put(turn, json={**body, "create_session": True})).status_code, 404)
         self.assertEqual((await self.a.get(self.base + "/files")).json(), [])
         plain = (await self.a.post("/chat", json={"message": "工具"})).json()
-        self.assertEqual(plain["reply"], "普通聊天")
+        self.assertEqual(set(plain["reply"].split(",")), {"list_uploads", "read_upload"})
         self.assertEqual((await self.a.post("/chat", json={**body, "session_id": plain["session_id"]})).status_code, 409)
         bound = (await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).json()
-        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory"})
+        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory", "list_uploads", "read_upload"})
         continued = await self.a.post("/chat", json={"message": "工具", "session_id": bound["session_id"]})
         self.assertEqual(continued.json()["reply"], bound["reply"])
         conflict = await self.a.put("/sessions/" + bound["session_id"] + "/turns/" + str(uuid4()),

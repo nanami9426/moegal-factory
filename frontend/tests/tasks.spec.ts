@@ -2,6 +2,21 @@ import { expect } from "@playwright/test"
 import { test } from "./chat-fixture"
 import type { BackgroundTask } from "../src/chat/session"
 
+test("shows a normal wait rather than a failed answer", async ({ page, history }) => {
+  const session = history.save("等待后台", "安装仍在运行。")
+  const job = crypto.randomUUID()
+  Object.assign(session.turns[0], {
+    status: "completed", waiting_for_tasks: true, waiting_task_ids: [job],
+    tasks: [{ id: job, description: "安装依赖", command: "install dependency", state: "running",
+      created: 1, started: 1, admitted: 1, queued: false, cancel_requested: false, result: null }],
+  })
+  await page.goto("/")
+  await page.getByRole("link", { name: session.title, exact: true }).click()
+  await expect(page.getByText("等待后台任务，完成后自动继续")).toBeVisible()
+  await expect(page.getByRole("button", { name: "继续回答" })).toHaveCount(0)
+  await expect(page.getByRole("alert")).toHaveCount(0)
+})
+
 test("keeps background tasks between their introduction and the foreground fallback", async ({ page, history }) => {
   const session = history.save("测试长任务", "最终回复")
   const turn = session.turns[0]

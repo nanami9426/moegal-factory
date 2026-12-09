@@ -70,7 +70,7 @@ def delivered_task_notices(entries: Sequence[ConversationEntry], turns: Mapping[
     card_counts: dict[str, int] = {}
     for entry in entries:
         message = entry.message
-        if not isinstance(message, ModelRequest) or not (turn := turns.get(message.run_id)):
+        if not isinstance(message, ModelRequest) or not (turn := turns.get((message.metadata or {}).get("moegal_turn_id", message.run_id))):
             continue
         count = card_counts.get(turn.id, 0)
         for part in message.parts:
@@ -101,13 +101,14 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
         if not message.run_id:
             continue
         if isinstance(message, ModelRequest):
+            tid = (message.metadata or {}).get("moegal_turn_id", message.run_id)
             if (prompt := user_text(message)) is not None:
-                prompts[message.run_id] = prompt
-                started.setdefault(message.run_id, message.timestamp)
+                prompts.setdefault(tid, prompt)
+                started.setdefault(tid, message.timestamp)
             for part in message.parts:
                 if (isinstance(part, ToolReturnPart) and part.tool_name == "submit_command"
                         and isinstance(part.content, dict) and isinstance(part.content.get("id"), str)):
-                    task_ids.setdefault(message.run_id, {})[part.tool_call_id] = part.content["id"]
+                    task_ids.setdefault(tid, {})[part.tool_call_id] = part.content["id"]
         elif isinstance(message, ModelResponse):
             metadata = message.metadata or {}
             tid = metadata.get("moegal_turn_id", message.run_id)
@@ -119,6 +120,8 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
             else:
                 turn = turns[tid] = Turn(
                     id=tid, user=prompts.pop(tid), attachments=metadata.get("moegal_uploads", []), task_update=metadata.get("moegal_task_update", False),
+                    waiting_for_tasks=metadata.get("moegal_waiting_for_tasks", False),
+                    waiting_task_ids=metadata.get("moegal_waiting_task_ids", []),
                     assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""), thinking=message.thinking or "",
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),

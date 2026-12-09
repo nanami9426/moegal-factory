@@ -61,6 +61,9 @@ class Turn(BaseModel):
     attachments: list[UploadRef] = Field(default_factory=list)
     activity: list[ToolActivity] = Field(default_factory=list)
     task_update: bool = False
+    waiting_for_tasks: bool = False
+    waiting_task_ids: list[str] = Field(default_factory=list)
+    resumable: bool = False
     tasks: list[BackgroundTask] = Field(default_factory=list)
     id: str
     user: str
@@ -75,7 +78,10 @@ class Turn(BaseModel):
     timezone: str = "UTC"
     sent_at: datetime | None = None
     thinking_started_at: datetime | None = None
-    error: Literal["generation_failed", "model_unavailable", "context_window_full", "interrupted", "user_stopped"] | None = None
+    error: Literal[
+        "generation_failed", "model_unavailable", "context_window_full", "interrupted", "user_stopped",
+        "loop_detected", "upstream_retry_exhausted", "execution_paused",
+    ] | None = None
 
 
 class QueuedMessage(BaseModel):

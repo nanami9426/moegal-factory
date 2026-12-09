@@ -32,13 +32,13 @@ flowchart LR
 
 1. `ChatComposer` 将输入交给 `useChat.send`。前端把轮次 ID 和待发送内容记到当前标签页，调用 `PUT /sessions/{id}/turns/{turn_id}`。同一提交重送时沿用 ID，页面可将回执与本地提交匹配。[提交与匹配](../frontend/src/chat/submissions.ts) · [标签页恢复](../frontend/src/chat/tab-state.ts) · [聊天协调](../frontend/src/chat/use-chat.ts)
 2. `Sessions.submit` 校验归属、保存提问并安排本会话的执行顺序。轮到它时，`ChatRun.stream` 使用该轮选定的模型。同步客户端可用 `POST /chat` 进入 `Sessions.reply`。当前部署由同一个 Harness worker 协调会话中的事件与任务。[聊天路由](../moegal_factory/chat/routes.py) · [会话服务](../moegal_factory/chat/service.py)
-3. Harness 为本轮装配可用工具，每次模型请求前传递任务通知并按需压缩历史。模型调用 `write_file` 时，工具经文件客户端把相对路径、正文和预期版本交给 Filesystem，写入结果返回模型。网页文件面板也经 Harness 读取这份文件。[Agent 工具](backend/agent/README.md) · [文件版本校验](backend/filesystem/README.md#两个聊天同时修改怎么办) · [上下文管理](backend/agent/context.md)
+3. Harness 为本轮装配可用工具，每次模型请求前传递任务通知并按需压缩历史。网页轮次保存工具执行边界和结果检查点，无固定模型请求次数上限。模型调用 `write_file` 时，工具经文件客户端把相对路径、正文和预期版本交给 Filesystem，写入结果返回模型。网页文件面板也经 Harness 读取这份文件。[Agent 工具](backend/agent/README.md) · [文件版本校验](backend/filesystem/README.md#两个聊天同时修改怎么办) · [上下文管理](backend/agent/context.md)
 4. WebUI 订阅 `GET /sessions/{id}/events`。连接和重连先收到会话快照，再按轮次合并思考和正文增量。服务端保存完成的回复并推送更新，浏览器据此恢复历史或继续显示当前输出。[历史组装](../moegal_factory/chat/history.py) · [SSE 输出](../moegal_factory/chat/events.py) · [订阅](../frontend/src/chat/use-session-stream.ts) · [消息展示](../frontend/src/chat/chat-thread.tsx)
 
 ## 从后台命令到原会话续答
 
 1. Agent 调用 `submit_command` 时，Harness 将任务编号和所属会话写入 PostgreSQL，然后向 Sandbox 提交命令。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
 2. 在项目聊天中，Sandbox 把 Filesystem 管理的项目目录挂到容器的 `/workspace`，命令写出的文件可在网页面板预览。原件目录单独只读挂到 `/workspace/user_upload/`。配置 XFS 配额时，Filesystem 还会调用 Sandbox 的配额接口，为项目文件和原件设置共同的空间上限。[沙箱挂载与租约](backend/sandbox/README.md#工作目录与租约) · [上传原件](backend/filesystem/uploads.md)
-3. Harness 轮询节点，将终态和结果快照存入 PostgreSQL。模型仍在工作时，通知进入下一次模型请求。会话空闲时，Harness 可以唤醒原会话续答。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
+3. Harness 轮询节点，将终态和结果快照存入 PostgreSQL。模型仍在工作时，通知进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求；会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
 
 流式提交和重连分别有[服务端用例](../tests/test_streaming.py)和[浏览器用例](../frontend/tests/streaming.spec.ts)。要验证关闭页面后任务仍可续答，见[后台任务测试](../tests/test_background_jobs.py)。运行方式见[开发验证](operations/deployment.md#开发验证)。

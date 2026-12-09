@@ -24,7 +24,7 @@
 
 ## 按 ID 读取原件
 
-发送两份设定稿并问「分别引用两份文件中写角色动机的原话」时，Agent 收到附件 ID、逻辑路径和大小。当前上传区有原件时，`list_uploads` 可列出它们，`read_upload(id, offset)` 可分段读 UTF-8 文本。首次传 0，后续使用返回的字节位置 `next_offset`，末段返回 `null`。后续追问或上下文压缩后仍可凭 ID 读取原件。[工具装配](../../../moegal_factory/harness/tools.py) · [上下文管理](../agent/context.md)
+发送两份设定稿并问「分别引用两份文件中写角色动机的原话」时，Agent 收到附件 ID、逻辑路径和大小。无论当前上传区是否有原件，`list_uploads` 都可调用，没有原件时返回空列表，`read_upload(id, offset)` 可分段读 UTF-8 文本。首次传 0，后续使用返回的字节位置 `next_offset`，末段返回 `null`。后续追问或上下文压缩后仍可凭 ID 读取原件。[工具装配](../../../moegal_factory/harness/tools.py) · [上下文管理](../agent/context.md)
 
 启用 Sandbox 后，前台命令和后台任务还可从 `/workspace/user_upload/` 读取原件，用镜像内已有工具处理二进制格式，并将结果写到工作目录。[沙箱挂载与校验](../../../sandbox_service/runtime.py)
 

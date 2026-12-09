@@ -1,5 +1,6 @@
 """Observe one agent run. Trace records never enter model history."""
 import asyncio
+import hashlib
 import json
 import time
 from contextlib import contextmanager
@@ -8,10 +9,14 @@ from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import httpx
+import httpx2
 from pydantic import BaseModel
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import CompactionPart, DataCapabilityPart, ModelRequest, UserPromptPart
+
+from .policy import ExecutionReminder, LocalDatePart, TaskWaitPart
 
 PRIVATE_FIELDS = {
     "authorization", "api_key", "x_api_key", "cookie", "set_cookie", "signature", "extra_headers", "headers",
@@ -129,6 +134,12 @@ class RunTrace(AbstractCapability):
             for p in m.parts:
                 if isinstance(p, CompactionPart):
                     label = "压缩摘要"
+                elif isinstance(p, LocalDatePart) and m.run_id in (ctx.run_id, None):
+                    label = "本轮日期"
+                elif isinstance(p, ExecutionReminder) and m.run_id in (ctx.run_id, None):
+                    label = "执行提醒"
+                elif isinstance(p, TaskWaitPart):
+                    label = "等待后台任务"
                 elif isinstance(p, DataCapabilityPart) and m.run_id in (ctx.run_id, None):
                     label = "后台任务通知" if hasattr(p, "job_id") else "用户中止通知"
                 elif (isinstance(p, UserPromptPart) and m.run_id in (ctx.run_id, None) and isinstance(p.content, str)
@@ -200,7 +211,7 @@ class RunTrace(AbstractCapability):
         return result
 
 
-async def upstream_request(request):
+async def upstream_request(request: httpx.Request | httpx2.Request) -> None:
     run = active_model.get()
     if run is None or not request.url.path.endswith("/chat/completions"):
         return
@@ -213,6 +224,10 @@ async def upstream_request(request):
     else:
         record.header["source"] = "上游"
         record.write(input=data)
+    # 稳定指纹方便从轨迹区分工具定义变化，与上游实际返回的缓存使用量对照。
+    record.header["tool_schema_hash"] = hashlib.sha256(
+        json.dumps(data.get("tools", []), ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
     request.extensions["moegal_trace"] = record
 
 

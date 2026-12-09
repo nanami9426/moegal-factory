@@ -27,7 +27,7 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("moegal_factory.app.create_provider"))
 
         def respond(messages, _info):
-            prompts = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
+            prompts = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)]
             return ModelResponse(parts=[ThinkingPart("回顾提问。", signature="private signature", provider_name="function"),
                                         ThinkingPart("核对名字。"), TextPart(" / ".join(prompts))])
 

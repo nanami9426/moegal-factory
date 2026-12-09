@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
 from datetime import date
-from typing import Annotated
+from typing import Annotated, TYPE_CHECKING
 from uuid import UUID
 
 import httpx
@@ -16,6 +16,9 @@ from ..chat.task_search import JobState
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadScope, Uploads
 from .shell import Execution, ShellTurn
+
+if TYPE_CHECKING:
+    from ..chat.jobs import RunJobs
 
 
 async def _ignore_changes() -> None:
@@ -32,9 +35,17 @@ def _file_errors():
 
 @asynccontextmanager
 async def prepare_tools(
-    *, files: WorkspaceFiles | None, sandbox: httpx.AsyncClient | None, owner: str,
-    executions: list[Execution], on_change: Callable[[], Awaitable[None]] = _ignore_changes, jobs=None,
-    active_shells: dict[ShellTurn, str] | None = None, session_id: str = "", uploads: Uploads | None = None,
+    *,
+    files: WorkspaceFiles | None,
+    sandbox: httpx.AsyncClient | None,
+    owner: str,
+    executions: list[Execution],
+    on_change: Callable[[], Awaitable[None]] = _ignore_changes,
+    jobs: "RunJobs | None" = None,
+    active_shells: dict[ShellTurn, str] | None = None,
+    session_id: str = "",
+    uploads: Uploads | None = None,
+    resuming: bool = False,
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
     toolsets: list[FunctionToolset] = []
@@ -65,7 +76,8 @@ async def prepare_tools(
         toolsets.append(project_tools)
 
     scope = UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else session_id)
-    if uploads is not None and await uploads.has_files(scope):
+    # 是否有附件属于运行数据，不应改变上游工具定义和缓存前缀。
+    if uploads is not None:
         uploaded = FunctionToolset(instructions="用户上传的文件是只读资料。使用 list_uploads 找到 ID，read_upload 分段读 UTF-8 原文。用沙箱处理历史附件前，核对 ID 和当前路径。")
 
         @uploaded.tool_plain
@@ -90,13 +102,14 @@ async def prepare_tools(
     shell = None
     if sandbox is not None:
         project = str(files.workspace_id) if files is not None else None
-        shell = ShellTurn(sandbox, owner, project, executions, on_change, session_id=session_id)
+        shell = ShellTurn(sandbox, owner, project, executions, on_change, session_id=session_id, resuming=resuming)
         if active_shells is not None:
             active_shells[shell] = session_id
         command_tools = FunctionToolset(sequential=True, instructions=(
             "命令在 Linux 沙箱的 /workspace 执行。联网节点可用 curl 请求网页或 API。短命令使用 run_command，最长 60 秒。"
             + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
-               "查询进度用 list_tasks，按描述回查以前的任务用 search_tasks，已知编号则直接用 get_task_result。"
+               "查询进度用 list_tasks，按描述回查以前的任务用 search_tasks，已知编号用 get_task_result。"
+               "需要等任务时使用 get_task_result(wait=true)，不要反复轮询。等待超时可结束本轮，Harness 会自动通知。"
                "查警告时成功任务也可能相关。核对候选的结果，多个同名任务用日期区分。按工具给出的中文回执告知用户。"
                if jobs is not None else "")
             + ("项目内的 run_command 和 submit_command 共享项目文件。首次调用 run_command 后，"
@@ -140,10 +153,16 @@ async def prepare_tools(
                 return await jobs.search_tasks(keywords, state, created_from, created_before, cursor)
 
             @command_tools.tool_plain
-            async def get_task_result(job_id: UUID, log_after: Annotated[int, Field(ge=0)] | None = None) -> dict:
+            async def get_task_result(
+                job_id: UUID,
+                log_after: Annotated[int, Field(ge=0)] | None = None,
+                wait: bool = False,
+                timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 30,
+            ) -> dict:
                 """按任务编号读取本会话已保存的结果，包括退出码和命令输出。查日志片段时传 log_after=0，
-                后续页传返回的 next_after。日志有保留上限，truncated 表示较早的日志已过期。"""
-                return await jobs.get_task_result(str(job_id), log_after)
+                后续页传返回的 next_after。日志有保留上限，truncated 表示较早的日志已过期。
+                等待执行结束用 wait=true，timeout_seconds 为最多等待秒数；超时不取消任务。日志分页时不要同时等待。"""
+                return await jobs.get_task_result(str(job_id), log_after, wait, timeout_seconds)
 
         toolsets.append(command_tools)
 

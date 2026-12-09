@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
@@ -12,8 +13,17 @@ import httpx
 from fastapi import HTTPException
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import DataCapabilityPart, OperatorSource
+from pydantic_ai.messages import ModelMessage, OperatorText, ModelRequest, ToolReturnPart, ToolCallPart
+from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.tools import RunContext, ToolDefinition
+from typing import Any, Callable, Awaitable, TYPE_CHECKING
+import asyncpg
 from ..harness.trajectory import RunTrace
+from ..harness.policy import ExecutionPaused, TaskWaitPart
 from .task_search import search_tasks
+
+if TYPE_CHECKING:
+    from ..workspaces.client import WorkspaceFiles
 
 ACTIVE = {"submitting", "queued", "starting", "running"}
 TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
@@ -89,6 +99,7 @@ class JobQueue:
         self.trace = trace
         self.pool, self.client, self.notify = pool, client, notify
         self.locks = WeakValueDictionary()
+        self.waiters = WeakValueDictionary()
         self.poll_slots = asyncio.Semaphore(8)
 
     async def rows(self, owner, key, *, pending_only=False):
@@ -173,8 +184,41 @@ class JobQueue:
                     trace = RunTrace(self.trace, row["session_id"], row["turn_id"], purpose="后台任务")
                     trace.note("job", row["description"], task_view(updated), job=row["id"], job_state=state)
                 row = updated
+                if event := self.waiters.get(job):
+                    event.set()
                 self.notify(row["session_id"])
             return row
+
+    async def wait_terminal(
+        self,
+        owner: str,
+        key: str,
+        job: str,
+        seconds: int,
+    ) -> asyncpg.Record:
+        """等待任务终态，不占用数据库连接、沙箱请求或会话编辑锁。
+
+        Args:
+            owner: 当前账号。
+            key: 当前会话。
+            job: 本会话已登记的任务 ID。
+            seconds: 等待的最长秒数。
+        """
+        event = self.waiters.setdefault(job, asyncio.Event())
+        deadline = asyncio.get_running_loop().time() + seconds
+        while True:
+            event.clear()
+            row = await self.scoped(owner, key, job)
+            if row["state"] in TERMINAL:
+                return row
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return row
+            # 监视器通常会唤醒等待者；短间隔重查也覆盖丢失通知、其他进程更新。
+            try:
+                await asyncio.wait_for(event.wait(), min(remaining, 1.0))
+            except TimeoutError:
+                pass
 
     async def scoped(self, owner, key, job):
         row = await self.pool.fetchrow("""SELECT * FROM moegal_jobs WHERE id=$1 AND owner=$2 AND session_id=$3
@@ -223,7 +267,32 @@ class JobQueue:
 
 
 class RunJobs(AbstractCapability):
-    def __init__(self, queue, owner, key, tid, files, model, prompt, on_registered=None, *, timezone="UTC"):
+    """面向模型的本轮任务工具和通知协调器。
+
+    Args:
+        queue: 持久化后台任务队列。
+        owner: 当前账号。
+        key: 当前会话 ID。
+        tid: 当前轮次 ID。
+        files: 当前项目的文件客户端（普通聊天为 None）。
+        model: 任务唤醒时使用的模型 ID。
+        prompt: 用户原始提问。
+        on_registered: 登记任务后更新网页活动记录的回调。
+        timezone: 用户当地 IANA 时区。
+    """
+    def __init__(
+        self,
+        queue: JobQueue,
+        owner: str,
+        key: str,
+        tid: str,
+        files: "WorkspaceFiles | None",
+        model: str,
+        prompt: str,
+        on_registered: Callable[[str], Awaitable[None]] | None = None,
+        *,
+        timezone: str = "UTC",
+    ) -> None:
         self.on_registered = on_registered
         self.queue, self.owner, self.key, self.tid = queue, owner, key, tid
         self.project = str(files.workspace_id) if files else None
@@ -231,10 +300,41 @@ class RunJobs(AbstractCapability):
         self.zone = ZoneInfo(timezone)
         self.seen = {}
         self.occurrences = {}
+        self.poll_counts = {}
+        self.list_signature = None
+        self.list_count = 0
+        self.waiting = set()
+        self.yielding = False
+        self.recovered_jobs: dict[str, str] = {}
 
-    async def submit(self, command, description):
+    async def restore(self, messages: Sequence[ModelMessage]) -> None:
+        """恢复已提交命令的序号及已消费的结果，避免恢复时重复提交。"""
+        self.occurrences.clear()
+        self.seen.clear()
+        self.recovered_jobs.clear()
+        for row in await self.queue.rows(self.owner, self.key):
+            if row["turn_id"] == self.tid:
+                command = row["command"]
+                self.occurrences[command] = self.occurrences.get(command, 0) + 1
+                self.recovered_jobs[command] = row["id"]
+        for message in messages:
+            if isinstance(message, ModelRequest):
+                for part in message.parts:
+                    if isinstance(part, TaskEvent):
+                        self.seen[part.job_id] = max(self.seen.get(part.job_id, 0), part.stage)
+                    if (isinstance(part, ToolReturnPart) and part.tool_name == "get_task_result"
+                            and isinstance(part.content, dict) and part.content.get("state") in TERMINAL
+                            and isinstance(part.content.get("id"), str)):
+                        self.seen[part.content["id"]] = 2
+
+    async def submit(self, command: str, description: str) -> dict:
         if "\x00" in command or "\x00" in description or not command.strip() or not description.strip():
             return {"error": "请提供有效的命令和任务名称。"}
+        if job := self.recovered_jobs.get(command):
+            if self.on_registered:
+                await self.on_registered(job)
+            task = task_view(await self.queue.scoped(self.owner, self.key, job))
+            return {"id": job, "state": task["state"], "message": "此任务在恢复前已登记，请查询已有结果。"}
         count = self.occurrences.get(command, 0)
         self.occurrences[command] = count + 1
         job = str(uuid5(NAMESPACE_URL, json.dumps([self.owner, self.key, self.tid, command, count])))
@@ -256,7 +356,7 @@ class RunJobs(AbstractCapability):
             return {"id": job, "message": "等待沙箱确认" if row["state"] == "submitting" else "提交失败"}
         return {"id": job, "message": "正在排队" if snapshot["queued"] else "已提交"}
 
-    async def list_tasks(self):
+    async def list_tasks(self) -> dict:
         groups = {"执行中": [], "排队中": [], "等待提交确认": []}
         for row in await self.queue.refresh_pending(self.owner, self.key):
             if row["state"] not in ACTIVE:
@@ -272,25 +372,63 @@ class RunJobs(AbstractCapability):
                     item["recent_output"] = []
             group = {"submitting": "等待提交确认", "queued": "排队中"}.get(task["state"], "执行中")
             groups[group].append(item)
-        return {key: value for key, value in groups.items() if key != "等待提交确认" or value}
+        # elapsed_seconds 不是任务进展；状态或新日志才会重置等待计数。
+        signature = tuple((item["id"], item["state"], item.get("recent_output", []))
+                          for group in groups.values() for item in group)
+        self.list_count = self.list_count + 1 if signature == self.list_signature else 1
+        self.list_signature = signature
+        if signature and self.list_count >= 3:
+            row = await self.queue.wait_terminal(self.owner, self.key, signature[0][0], 30)
+            if row["state"] in ACTIVE:
+                self.waiting.add(row["id"])
+            else:
+                return await self.list_tasks()
+        result = {key: value for key, value in groups.items() if key != "等待提交确认" or value}
+        if self.waiting:
+            result["提示"] = "任务仍在运行；请结束本轮等待完成通知。"
+        return result
 
     async def search_tasks(self, keywords=None, state=None, created_from=None, created_before=None, cursor=None):
         return await search_tasks(self.queue.pool, self.owner, self.key, self.zone, keywords, state, created_from,
                                   created_before, cursor)
 
-    async def get_task_result(self, job_id: str, log_after: int | None = None) -> dict:
+    async def get_task_result(
+        self,
+        job_id: str,
+        log_after: int | None = None,
+        wait: bool = False,
+        timeout_seconds: int = 30,
+    ) -> dict:
         try:
             if log_after is not None:
+                if wait:
+                    return {"error": "等待终态与日志分页请分别调用。"}
                 logs = await self.queue.logs(self.owner, self.key, job_id, log_after)
                 entries = logs["entries"][:4]
                 return {"id": job_id, "entries": entries, "truncated": logs["truncated"],
                         "next_after": entries[-1]["seq"] if len(entries) < len(logs["entries"]) else None}
-            task = task_view(await self.queue.scoped(self.owner, self.key, job_id))
-            return {k: task[k] for k in ("id", "description", "state", "ended_by_user", "result")}
+            row = await self.queue.scoped(self.owner, self.key, job_id)
+            state, count = self.poll_counts.get(job_id, (None, 0))
+            count = count + 1 if state == row["state"] else 1
+            self.poll_counts[job_id] = row["state"], count
+            if row["state"] in ACTIVE and (wait or count >= 3):
+                row = await self.queue.wait_terminal(self.owner, self.key, job_id, max(1, min(60, timeout_seconds)))
+                if row["state"] in ACTIVE:
+                    self.waiting.add(job_id)
+            task = task_view(row)
+            if task["state"] in TERMINAL:
+                self.waiting.discard(job_id)
+                self.seen[job_id] = 2
+            result = {k: task[k] for k in ("id", "description", "state", "ended_by_user", "result")}
+            if job_id in self.waiting:
+                result["message"] = "任务仍在运行；Harness 将在任务结束后自动通知，请结束本轮等待。"
+            return result
         except HTTPException as exc:
             return {"error": exc.detail}
 
-    async def before_model_request(self, ctx, request_context):
+    async def before_model_request(
+        self, ctx: RunContext[None], request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
         for row in await self.queue.refresh_pending(self.owner, self.key):
             task = task_view(row)
             delivered = max(self.seen.get(row["id"], 0), row["delivered"])
@@ -306,5 +444,34 @@ class RunJobs(AbstractCapability):
                 content = json.dumps({"description": row["description"], **value}, ensure_ascii=False)
                 ctx.enqueue(TaskEvent(job_id=row["id"], stage=stage, source=OperatorSource(), content=content))
                 self.seen[row["id"]] = stage
+            if task["state"] in TERMINAL:
+                self.waiting.discard(row["id"])
+        if self.waiting:
+            self.yielding = True
+            ctx.enqueue(TaskWaitPart(content=OperatorText("后台任务仍在运行。请说明当前进度，结束本轮；任务完成会自动续答。"),
+                                     source=OperatorSource(), scope="request"))
+            return replace(request_context, model_settings={**(request_context.model_settings or {}), "tool_choice": "none"})
+        self.yielding = False
         return request_context
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: Callable[[dict[str, Any]], Awaitable[Any]],
+    ) -> Any:
+        if self.yielding:
+            # 上游即使没有遵守 tool_choice，也不得在让出轮次时继续执行副作用。
+            raise ExecutionPaused("等待后台任务时模型仍尝试调用工具。")
+        result = await handler(args)
+        if call.tool_name not in {"get_task_result", "list_tasks"} and not (
+            isinstance(result, dict) and (result.get("error") or result.get("status") in ("failed", "interrupted"))
+        ):
+            self.poll_counts.clear()
+            self.list_count = 0
+            self.waiting.clear()
+        return result
 

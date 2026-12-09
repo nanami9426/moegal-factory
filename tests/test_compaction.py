@@ -334,12 +334,12 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
                 visible = sum(j.encode() in wire for j in jobs)
                 self.assertGreater(visible, 0)
                 self.assertTrue(f"成功 {len(jobs) - visible}".encode() in wire)
-                self.assertIn(f"{today}，时区为 Asia/Shanghai", info.instructions)
+                self.assertIn(f"{today}，时区为 Asia/Shanghai", str(messages))
                 calls.append("search_tasks")
                 return ModelResponse(parts=[ToolCallPart("search_tasks", {"keywords": ["女主", "待机"],
                     "created_from": last_monday.isoformat(), "created_before": this_monday.isoformat()})])
             if prompt == "第一问":
-                self.assertIn(f"{submitted_at.date()}，时区为 UTC", info.instructions)
+                self.assertIn(f"{submitted_at.date()}，时区为 UTC", str(messages))
                 return ModelResponse(parts=[TextPart("旧的会话内容。" * 400)])
             return ModelResponse(parts=[TextPart("已交接")])
 
@@ -436,7 +436,7 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
                 await finish_reply.wait()
             else:
                 self.assertTrue(parts(messages, CompactionPart))
-                self.assertIn(f"{queued_date}，时区为 Pacific/Honolulu", info.instructions)
+                self.assertIn(f"{queued_date}，时区为 Pacific/Honolulu", str(messages))
             yield "回复完成"
         agent = Agent(FunctionModel(respond, stream_function=stream))
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))

@@ -10,13 +10,13 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 ## 提交与选择模型
 
-- **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)
+- **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。存在执行检查点时，恢复已确认的工具结果，允许继续调用新工具。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)
 - **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`。`GET /models` 列出可选模型和默认模型。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
 - **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后默认 Flash 模型按问答生成中文标题并推送。命名失败时保留临时标题。
 
 ## 详情与流式恢复
 
-`GET /sessions/{id}` 返回按时间排列的 `turns`、`queued_messages`、`last_reply_model` 和最近一次成功回复的 `context_usage`。轮次含提问、思考、正文、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。切换模型时含 `switched_from`。[会话字段](../../moegal_factory/chat/schemas.py) · [历史组装](../../moegal_factory/chat/history.py) · [上下文用量](agent/context.md#保存恢复与用量)
+`GET /sessions/{id}` 返回按时间排列的 `turns`、`queued_messages`、`last_reply_model` 和最近一次成功回复的 `context_usage`。轮次含提问、思考、正文、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。切换模型时含 `switched_from`。`resumable` 表示已接纳的轮次可继续，`waiting_for_tasks` 表示该回复主动让出执行轮次等待后台任务，`waiting_task_ids` 保存相应任务 ID。失败原因区分模型重试耗尽、循环和其他暂停。[会话字段](../../moegal_factory/chat/schemas.py) · [历史组装](../../moegal_factory/chat/history.py) · [上下文用量](agent/context.md#保存恢复与用量)
 
 订阅 `GET /sessions/{id}/events` 首先收到 `snapshot`。随后 `thinking_delta` 和 `delta` 分别携带 `turn_id` 和新增的思考或正文 `text`。开始思考的快照含 `thinking_started_at`，完成、失败和标题更新也会产生快照。客户端重连后可从快照恢复已生成的部分。服务进程重启导致生成中断时，已保存的提问支持原处重试。[SSE 输出](../../moegal_factory/chat/events.py) · [流式测试](../../tests/test_streaming.py)
 

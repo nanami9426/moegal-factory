@@ -102,7 +102,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         body = json.loads(request.content)
         model = body["model"]
         self.wire_messages.append(body["messages"])
-        prompts = [m["content"] for m in body["messages"] if m["role"] == "user"]
+        prompts = [m["content"] for m in body["messages"] if m["role"] == "user" and isinstance(m.get("content"), str)]
         self.chat_calls.append((model, prompts))
         self.system_prompts.append("\n".join(m["content"] for m in body["messages"] if m["role"] in {"system", "developer"}))
         if model == self.removed_model:
@@ -138,7 +138,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
                          (31454, 515, 20736))
         self.assertEqual(previous["model"]["context_window"], 1048576)
         self.assertGreater(previous["system_tokens"], 0)
-        self.assertEqual(previous["tool_tokens"], 0)
+        self.assertGreater(previous["tool_tokens"], 0)
         self.reported_usage = {"prompt_tokens": 900, "completion_tokens": 35, "total_tokens": 935, "prompt_cache_hit_tokens": 0}
         admitted = await self.client.put(f"{path}/turns/{uuid4()}", json={"message": "继续", "model": "deepseek-v4-pro"})
         self.assertEqual(admitted.json()["context_usage"], previous)
@@ -174,7 +174,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.status_code, 200)
         self.assertEqual(set(reply.json()), {"session_id", "reply"})
         self.assertEqual(self.chat_calls, [(DEFAULT_MODEL, ["你好"])])
-        self.assertTrue(self.system_prompts[0].startswith(f"你是 {DEFAULT_MODEL}。"))
+        self.assertIn(f"你是 {DEFAULT_MODEL}。", self.system_prompts[0])
         self.removed_model = DEFAULT_MODEL
         default_failure = await self.client.post("/chat", json={"message": "再试一次"})
         self.assertEqual(default_failure.status_code, 502)
@@ -197,7 +197,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         retry = await self.client.post("/chat", json=turn)
         self.assertEqual(retry.json(), {"session_id": sid, "reply": "小夏 / 叫什么"})
         self.assertNotIn("切换到", self.system_prompts[-1])
-        self.assertEqual([m["content"] for m in self.wire_messages[-1] if m["role"] == "user"], ["小夏", "叫什么"])
+        self.assertEqual([m["content"] for m in self.wire_messages[-1] if m["role"] == "user" and isinstance(m.get("content"), str)], ["小夏", "叫什么"])
         turns = (await self.client.get(f"/sessions/{sid}")).json()["turns"]
         self.assertEqual([t["switched_from"] for t in turns], [None, None])
 
@@ -225,22 +225,22 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
             (DEFAULT_MODEL, ["小夏"]), ("deepseek-v4-pro", ["小夏", "慢一轮", notice]), (DEFAULT_MODEL, ["小冬"]),
         ])
         for instructions in (self.system_prompts[0], self.system_prompts[2]):
-            self.assertTrue(instructions.startswith("你是 DeepSeek Flash。"))
+            self.assertIn("你是 DeepSeek Flash。", instructions)
             self.assertNotIn("切换到", instructions)
-        self.assertTrue(self.system_prompts[1].startswith("你是 DeepSeek Pro。"))
+        self.assertIn("你是 DeepSeek Pro。", self.system_prompts[1])
         self.assertNotIn("切换到", self.system_prompts[1])
         switched = self.wire_messages[1]
         self.assertEqual(switched[-2:], [{"role": "user", "content": "慢一轮"},
                                          {"role": "user", "content": notice}])
         self.assertEqual(turns[1]["switched_from"], turns[0]["model"])
         (await self.client.post("/chat", json={"session_id": sid, "model": "deepseek-v4-pro", "message": "同一模型"})).raise_for_status()
-        self.assertEqual(self.wire_messages[-1][:-2], switched)
+        self.assertEqual(self.wire_messages[-1][:len(switched)], switched)
         self.assertEqual(self.wire_messages[-1][-1], {"role": "user", "content": "同一模型"})
         # A provider rename changes the current display name without changing the selected model.
         self.options["deepseek-v4-pro"] = "renamed provider model"
         await self.client.get("/models")
         (await self.client.post("/chat", json={"session_id": sid, "model": "deepseek-v4-pro", "message": "继续"})).raise_for_status()
-        self.assertTrue(self.system_prompts[-1].startswith("你是 renamed provider model。"))
+        self.assertIn("你是 renamed provider model。", self.system_prompts[-1])
         self.assertNotIn("切换到", self.system_prompts[-1])
         self.assertIsNone((await self.client.get(f"/sessions/{sid}")).json()["turns"][-1]["switched_from"])
 
@@ -266,7 +266,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["status"] for t in turns], ["completed"] * 3)
         self.assertEqual([t["switched_from"] for t in turns], [None, turns[0]["model"], turns[1]["model"]])
         self.assertEqual(len(self.system_prompts), 3)
-        self.assertTrue(self.system_prompts[-1].startswith("你是 模型 C。"))
+        self.assertIn("你是 模型 C。", self.system_prompts[-1])
         self.assertEqual(self.wire_messages[-1][-1], {"role": "user", "content": "模型已从 DeepSeek Pro 切换到 模型 C。"})
         self.assertNotIn("DeepSeek Flash", self.system_prompts[-1])
 
