@@ -12,7 +12,7 @@ test("shows a normal wait rather than a failed answer", async ({ page, history }
   })
   await page.goto("/")
   await page.getByRole("link", { name: session.title, exact: true }).click()
-  await expect(page.getByText("等待后台任务，完成后自动继续")).toBeVisible()
+  await expect(page.getByText("等待后台任务完成后自动继续")).toBeVisible()
   await expect(page.getByRole("button", { name: "继续回答" })).toHaveCount(0)
   await expect(page.getByRole("alert")).toHaveCount(0)
 })

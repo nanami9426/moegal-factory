@@ -177,7 +177,7 @@ export function ChatThread({ sessionId, turns, preview, unattachedTasks, onShowT
                     {turn.status === "completed" && (
                       turn.waiting_task_ids?.some(id => activeTaskIds.has(id)) ||
                       turn.tasks?.some(task => activeTaskIds.has(task.id)))
-                      && <p className="thinking" role="status">等待后台任务，完成后自动继续</p>}
+                      && <p className="thinking" role="status">等待后台任务完成后自动继续</p>}
                     {turn.error === "user_stopped" && !turn.resumable ? <p className="stopped-reply">用户已中止</p> : turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
                         <span>{turn.error === "context_window_full" ? "当前请求超过上下文窗口，请缩短提问或选择窗口更大的模型。"
