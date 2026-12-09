@@ -11,4 +11,5 @@ image = "moegal-sandbox:python311"
 network_mode = "moegal-egress" # 允许命令联网；改为 "none" 使用离线沙箱
 # dns_servers = ["192.0.2.53"] # 按需替换为从沙箱可达的 DNS 服务器 IP
 background_slots = 10
+foreground_slots = 2
 background_seconds = 3600

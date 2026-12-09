@@ -18,6 +18,8 @@ Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspa
 
 [前台命令客户端](../../../moegal_factory/harness/shell.py) · [节点任务队列](../../../sandbox_service/jobs.py) · [从结果快照到 Agent 续答](../agent/tasks.md#从提交到自动续答)
 
+例如，同时在两个普通聊天里调用 `run_command("pwd")`，两个命令都可以立即获得独立沙箱。每个节点默认有两个前台名额，可配置 `sandbox.foreground_slots`。若两个聊天绑定同一项目，后一个会等待前一个释放项目。名额满时也会等待，Harness 最多重试 5 分钟；只有节点明确回复命令尚未登记时才会重试。[前台名额与项目租约](../../../sandbox_service/app.py) · [并行与中止验收](../../../sandbox_service/smoke.py)
+
 ## 工作目录与租约
 
 普通聊天的前台临时目录仅在本轮复用，后台任务各自使用独立临时目录。项目聊天的前后台沙箱都读写同一项目卷，容器回收后，已写入的文件仍可在[项目文件面板](../../frontend/projects.md)打开。

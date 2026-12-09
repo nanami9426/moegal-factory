@@ -34,6 +34,31 @@ class ShellTurn:
         self.started = False
         self.uncertain = False
 
+    async def _submit(self, card: Execution) -> httpx.Response:
+        """等待节点分配名额，始终使用同一命令 ID。
+
+        Args:
+            card: 已登记到当前轮次的命令记录。
+        """
+        url = self.path + "/commands/" + card.id
+        body = {"command": card.command, "project": self.project}
+        if self.session_id:
+            body["session"] = self.session_id
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 300
+        while True:
+            response = await self.client.put(url, json=body, timeout=120)
+            # 只有明确发生在命令登记前的冲突才带 Retry-After。重复提交和结果不明均不能自动重发。
+            if response.status_code != 409:
+                return response
+            try:
+                delay = int(response.headers.get("Retry-After", ""))
+            except ValueError:
+                return response
+            if delay < 1 or delay > deadline - loop.time():
+                return response
+            await asyncio.sleep(delay)
+
     async def execute(self, command: str, description: str = "") -> dict:
         if "\x00" in command:
             return {"status": "failed", "stderr": "命令不能包含空字符。"}
@@ -48,8 +73,7 @@ class ShellTurn:
         await self.changed()
         try:
             self.started = True
-            r = await self.client.put(self.path + "/commands/" + card.id,
-                                      json={"command": command, "project": self.project, **({"session": self.session_id} if self.session_id else {})}, timeout=120)
+            r = await self._submit(card)
             if r.is_success:
                 result = Execution.model_validate({**r.json(), "id": card.id, "command": command,
                                                   "description": description, "preamble": card.preamble})
@@ -57,8 +81,15 @@ class ShellTurn:
                 self.uncertain = result.status in ("interrupted", "failed")
             else:
                 card.status = "failed"
-                card.stderr = {409: "沙箱或工作区正在使用。", 410: "本轮沙箱已关闭。",
+                card.stderr = {409: "沙箱请求冲突。", 410: "本轮沙箱已关闭。",
                                429: "沙箱执行次数已达上限。", 404: "项目不存在。"}.get(r.status_code, "沙箱不可用。")
+                if r.status_code == 409:
+                    try:
+                        detail = r.json().get("detail")
+                    except (ValueError, AttributeError):
+                        detail = None
+                    if isinstance(detail, str) and detail:
+                        card.stderr = detail
                 self.uncertain = r.status_code >= 500
         except (httpx.RequestError, ValueError):
             self.uncertain = True

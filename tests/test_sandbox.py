@@ -15,7 +15,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from moegal_factory.app import app, filesystem_client
 from moegal_factory.config import Settings
 from moegal_factory.harness.run import ChatRun
-from moegal_factory.harness.shell import Execution
+from moegal_factory.harness.shell import Execution, ShellTurn
 from moegal_factory.harness.tools import prepare_tools
 from moegal_factory.models.catalog import ModelOption
 from tests.services import test_services
@@ -40,6 +40,31 @@ async def stream(messages, info):
 
 
 class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_retries_conflicts_that_precede_command_admission(self):
+        for retryable in (False, True):
+            with self.subTest(retryable=retryable):
+                requests = []
+
+                def respond(request):
+                    requests.append(request)
+                    if len(requests) == 1:
+                        return httpx.Response(409, json={"detail": "名额已满" if retryable else "命令已提交"},
+                                              headers={"Retry-After": "1"} if retryable else {})
+                    return httpx.Response(200, json={"status": "completed", "stdout": "ok", "exit_code": 0})
+
+                async with httpx.AsyncClient(base_url="http://node", transport=httpx.MockTransport(respond)) as client:
+                    turn = ShellTurn(client, str(uuid4()), None, [], AsyncMock())
+                    result = await turn.execute("echo ok")
+                if retryable:
+                    self.assertEqual(result["stdout"], "ok")
+                    self.assertEqual(len(requests), 2)
+                    self.assertEqual(requests[0].url, requests[1].url)
+                    self.assertEqual(requests[0].content, requests[1].content)
+                else:
+                    self.assertEqual(result["stderr"], "命令已提交")
+                    self.assertEqual(len(requests), 1)
+                self.assertEqual(len(turn.executions), 1)
+
     async def test_finishes_from_saved_output_without_running_the_command_twice(self):
         intro = "我先查看工作区里的内容。"
         answer = "工作区里有 README.md。"

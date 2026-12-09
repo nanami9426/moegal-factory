@@ -33,8 +33,7 @@ class BackgroundCommand(Command):
 class Coordinator:
     def __init__(self, runtime):
         self.runtime = runtime
-        self.active = None
-        self.task = None
+        self.tasks: dict[str, asyncio.Task] = {}
         self.db = sqlite3.connect(STATE / "sessions.sqlite", isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -113,13 +112,21 @@ class Coordinator:
 
     async def reap(self, recovery=False):
         for row in self.db.execute("SELECT * FROM turns WHERE closed<>1").fetchall():
-            if row["turn"] != self.active and (recovery or row["closed"] == -1 or time.time() > row["started"] + 300):
+            if row["turn"] not in self.tasks and (recovery or row["closed"] == -1 or time.time() > row["started"] + 300):
                 await self.retire(row)
         cutoff = time.time() - 86400
         self.db.execute("DELETE FROM calls WHERE turn IN (SELECT turn FROM turns WHERE closed=1 AND started<?)", (cutoff,))
         self.db.execute("DELETE FROM turns WHERE closed=1 AND started<?", (cutoff,))
 
     async def run(self, owner, turn, call, body):
+        """在本轮的前台沙箱执行命令，按轮次登记名额与取消任务。
+
+        Args:
+            owner: 已鉴权的用户 ID。
+            turn: 前台沙箱所属的轮次 ID。
+            call: 用于核对重复提交的命令 ID。
+            body: 命令内容及绑定的项目、会话。
+        """
         project = str(body.project) if body.project else None
         row = self.row(turn)
         session = str(body.session) if body.session else None
@@ -132,15 +139,20 @@ class Coordinator:
             raise HTTPException(409, "命令已提交，请核对结果。")
         if row and (row["closed"] or time.time() >= row["started"] + 300):
             raise HTTPException(410, "本轮沙箱已关闭。")
-        busy = self.db.execute("SELECT turn FROM turns WHERE closed<>1 AND turn<>?", (turn,)).fetchone()
-        if busy or self.task:
-            raise HTTPException(409, "沙箱正在使用，请稍后再试。")
+        if turn in self.tasks:
+            raise HTTPException(409, "本轮已有命令正在执行。")
         count, = self.db.execute("""SELECT count(*) FROM calls JOIN turns USING(turn)
             WHERE owner=? AND calls.started>?""", (owner, time.time()-3600)).fetchone()
         if count >= 60 or self.db.execute("SELECT count(*) FROM calls WHERE turn=?", (turn,)).fetchone()[0] >= 16:
             raise HTTPException(429, "本轮或本小时命令次数已达上限。")
         directory = self.runtime.project(owner, project) if project else None
         if not row:
+            # 从检查到登记轮次之间没有 await；新轮次占名额，复用已打开的轮次无需再占一个。
+            if project and self.db.execute("SELECT 1 FROM turns WHERE owner=? AND project=? AND closed<>1",
+                                           (owner, project)).fetchone():
+                raise HTTPException(409, "另一个前台沙箱正在使用此项目。", headers={"Retry-After": "2"})
+            if self.db.execute("SELECT count(*) FROM turns WHERE closed<>1").fetchone()[0] >= self.runtime.config.foreground_slots:
+                raise HTTPException(409, "节点的前台沙箱名额已满。", headers={"Retry-After": "2"})
             if project:
                 self.runtime.quota(self.quota_db, owner, project)
             uploads = self.runtime.upload_source(owner, project, session)
@@ -149,11 +161,17 @@ class Coordinator:
             try:
                 if project:
                     self.acquire(owner, project, turn)
+            except HTTPException as exc:
+                # 网关持锁时尚未登记命令，也没有容器或租约，可安全地再次申请同一轮次。
+                self.db.execute("DELETE FROM turns WHERE turn=?", (turn,))
+                if exc.status_code == 409:
+                    raise HTTPException(409, exc.detail, headers={"Retry-After": "2"}) from exc
+                raise
             except BaseException:
                 self.db.execute("UPDATE turns SET closed=1 WHERE turn=?", (turn,))
                 raise
         self.db.execute("INSERT INTO calls VALUES(?,?,?,NULL,?)", (turn, call, body.command, time.time()))
-        self.active, self.task = turn, asyncio.current_task()
+        self.tasks[turn] = asyncio.current_task()
         try:
             current = self.row(turn)
             sid, uploads = current["sid"], current["upload_source"]
@@ -174,7 +192,7 @@ class Coordinator:
             await self.retire(self.row(turn))
             result = dict(status="failed", stdout="", stderr="沙箱启动或执行失败。", exit_code=None, truncated=False)
         finally:
-            self.active = self.task = None
+            self.tasks.pop(turn)
         self.db.execute("UPDATE calls SET result=? WHERE turn=? AND id=?", (json.dumps(result), turn, call))
         return result
 
@@ -185,9 +203,9 @@ class Coordinator:
             return
         if row["owner"] != owner:
             raise HTTPException(404)
-        if self.active == turn:
-            task = self.task
-            task.cancel()
+        if task := self.tasks.get(turn):
+            if not task.cancelling():
+                task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         await self.retire(self.row(turn))
 

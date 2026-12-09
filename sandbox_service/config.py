@@ -20,6 +20,7 @@ class Settings:
     background_seconds: int = 3600
     network_mode: str = "none"
     dns_servers: tuple[str, ...] = ()
+    foreground_slots: int = 2
 
     @classmethod
     def load(cls):
@@ -32,6 +33,9 @@ class Settings:
         if not root.is_absolute() or root.resolve() != root or root == Path("/") or root.is_relative_to(DIRECTORY.parent):
             raise ValueError("workspace_root must be a dedicated absolute path outside the checkout")
         slots = sandbox.get("background_slots", 10)
+        foreground_slots = sandbox.get("foreground_slots", 2)
+        if type(foreground_slots) is not int or foreground_slots < 1:
+            raise ValueError("sandbox.foreground_slots must be a positive integer")
         seconds = sandbox.get("background_seconds", 3600)
         if type(slots) is not int or type(seconds) is not int or min(slots, seconds) < 1:
             raise ValueError("Background slots and execution time must be positive integers")
@@ -44,4 +48,4 @@ class Settings:
         dns_servers = tuple(str(ip_address(s)) for s in servers)
         return cls(server["host"], server["port"], sandbox["control_port"], root,
                    sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds,
-                   network_mode, dns_servers)
+                   network_mode, dns_servers, foreground_slots)

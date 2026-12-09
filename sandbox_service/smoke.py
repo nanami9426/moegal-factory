@@ -87,7 +87,13 @@ def main():
         check = execute(ephemeral, "pwd; id -u; ls -A; echo local > temporary").json()
         assert check["stdout"].splitlines() == ["/workspace", str(user.pw_uid)], check
         assert execute(ephemeral, "cat temporary").json()["stdout"] == "local\n"
-        assert execute(new(other), "true").status_code == 409
+        second = new(owner)
+        parallel = execute(second, "test ! -e temporary")
+        if config.foreground_slots > 1:
+            assert parallel.raise_for_status().json()["exit_code"] == 0, parallel.text
+        else:
+            assert parallel.status_code == 409 and "Retry-After" in parallel.headers
+        close(second)
         for target in ("/workspace", "/tmp"):
             quota = execute(ephemeral, f"fallocate -l 160M {target}/over-limit").json()
             assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
@@ -114,6 +120,15 @@ def main():
         close(reading)
         persistent = new(owner)
         assert execute(persistent, check_original, project).json()["exit_code"] == 0
+        again = new(owner)
+        next_call = str(uuid4())
+        read_saved = "cat result; rm result"
+        conflict = execute(again, read_saved, project, next_call)
+        assert conflict.status_code == 409 and "Retry-After" in conflict.headers, conflict.text
+        if config.foreground_slots > 1:
+            independent = new(other)
+            assert execute(independent, "pwd", foreign).json()["stdout"] == "/workspace\n"
+            close(independent)
         call = str(uuid4())
         cmd = "echo saved >> result; printf error >&2; exit 7"
         result = execute(persistent, cmd, project, call).json()
@@ -130,8 +145,7 @@ def main():
         quota = execute(persistent, "fallocate -l 300M over-limit", project).json()
         assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
         close(persistent)
-        again = new(owner)
-        assert execute(again, "cat result; rm result", project).json()["stdout"] == "saved\n"
+        assert execute(again, read_saved, project, next_call).json()["stdout"] == "saved\n"
         close(again)
         body = {"session": str(uuid4()), "command": check_original + "; echo started; while [ ! -e release ]; do sleep 0.1; done; cat release",
                 "description": "验证共享目录", "project": project}
@@ -166,8 +180,14 @@ def main():
             while not (paths[0] / "running").exists() and time.monotonic() < deadline:
                 time.sleep(.1)
             assert (paths[0] / "running").exists()
+            if config.foreground_slots > 1:
+                sibling = new(owner)
+                assert execute(sibling, "echo independent > own-file").json()["exit_code"] == 0
             client.delete(f"/projects/{owner}/{project}/sandboxes").raise_for_status()
             assert future.result(timeout=10).json()["status"] == "interrupted"
+            if config.foreground_slots > 1:
+                assert execute(sibling, "cat own-file").json()["stdout"] == "independent\n"
+                close(sibling)
         assert not (paths[0] / "finished").exists()
         assert not (paths[0] / "result").exists()
         # 用网关的服务账号清理经过真实挂载的项目，验证原件和挂载点一起回收。
