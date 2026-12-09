@@ -1,5 +1,6 @@
 import tomllib
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from pathlib import Path
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -18,6 +19,7 @@ class Settings:
     background_slots: int = 10
     background_seconds: int = 3600
     network_mode: str = "none"
+    dns_servers: tuple[str, ...] = ()
 
     @classmethod
     def load(cls):
@@ -36,5 +38,10 @@ class Settings:
         network_mode = sandbox.get("network_mode", "none")
         if network_mode not in ("none", EGRESS_NETWORK):
             raise ValueError(f"sandbox.network_mode must be 'none' or '{EGRESS_NETWORK}'")
+        servers = sandbox.get("dns_servers", [])
+        if not isinstance(servers, list) or len(servers) > 3 or not all(isinstance(s, str) for s in servers):
+            raise ValueError("sandbox.dns_servers must list up to three DNS server addresses")
+        dns_servers = tuple(str(ip_address(s)) for s in servers)
         return cls(server["host"], server["port"], sandbox["control_port"], root,
-                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds, network_mode)
+                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds,
+                   network_mode, dns_servers)

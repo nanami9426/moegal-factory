@@ -6,6 +6,8 @@ Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspa
 
 节点负责容器、任务队列、近期日志和回收。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
 
+联网沙箱可以通过节点的 `sandbox.dns_servers` 指定域名解析服务器。运行时只读挂载生成的 DNS 配置，并在执行命令前核对挂载来源和权限。[运行时实现](../../../sandbox_service/runtime.py)
+
 ## 前台命令与后台任务
 
 | | 前台 `run_command` | 后台 `submit_command` |

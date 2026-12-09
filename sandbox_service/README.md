@@ -73,6 +73,8 @@ network_mode = "moegal-egress"
 
 新配置模板使用 `moegal-egress`。已有配置缺少这个字段时沿用离线模式，也可以显式填写 `"none"`。选项适用于该节点所有用户的前台命令和后台任务。curl、Python 和其他进程都使用容器的网络。
 
+如果 curl 报 `Could not resolve host`，且容器内的 `/etc/resolv.conf` 指向无应答的 `127.0.0.11`，可以在同一段添加 `dns_servers = ["192.0.2.53"]`，将示例地址换成从网桥可达的上游 DNS。支持一到三个 IP，防火墙需放行到这些地址的 UDP 和 TCP 53 端口。服务启动后将指定地址写入只读挂载的 `/etc/resolv.conf`；省略此项时使用 Docker 默认解析器。
+
 等当前任务结束后，在仓库根目录运行以下命令。`install` 重建含 curl 的镜像，按需创建专用 Docker 网桥并重启协调器。[镜像](Dockerfile) · [安装逻辑](install.py) · [网络模式校验](runtime.py)
 
 ```sh

@@ -22,6 +22,17 @@ from opensandbox.models.sandboxes import Host, SandboxImageSpec, Volume
 from .config import EGRESS_NETWORK, STATE
 
 
+def resolver_mount(config):
+    """返回联网沙箱可选的 DNS 配置文件路径。
+
+    Args:
+        config: 当前节点加载的沙箱网络模式和 DNS 服务器设置。
+    """
+    if config.network_mode == EGRESS_NETWORK and config.dns_servers:
+        return STATE / "sandbox-resolv.conf"
+    return None
+
+
 def output(*args):
     return subprocess.check_output(args, text=True, timeout=20).strip()
 
@@ -136,6 +147,8 @@ class Runtime:
         log_config = host["LogConfig"]
         mounts = [(m["Source"], m["Destination"], m["RW"]) for m in data["Mounts"]]
         expected = [(str(directory), "/workspace", True)] if directory else []
+        if resolver := resolver_mount(self.config):
+            expected.append((str(resolver), "/etc/resolv.conf", False))
         if uploads:
             expected.append((str(uploads), "/workspace/user_upload", False))
         if (config["Labels"].get("opensandbox.io/id") != sid or config["User"] != self.identity
@@ -194,6 +207,12 @@ async def control(config):
     STATE.mkdir(mode=0o700, exist_ok=True)
     token = token_urlsafe(36)
     path = STATE / "opensandbox.toml"
+    binds = []
+    if resolver := resolver_mount(config):
+        # gVisor 内的 Docker 回环 DNS 可能不可达，直接使用节点指定的上游解析器。
+        resolver.write_text("".join(f"nameserver {server}\n" for server in config.dns_servers), encoding="ascii")
+        resolver.chmod(0o644)
+        binds.append(f"{resolver}:/etc/resolv.conf:ro")
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", config.control_port))
@@ -206,6 +225,7 @@ type = "docker"
 execd_image = "opensandbox/execd:v1.1.0"
 [docker]
 network_mode = {json.dumps(config.network_mode)}
+sandbox_binds = {json.dumps(binds)}
 publish_host = "127.0.0.1"
 host_ip = "127.0.0.1"
 no_new_privileges = true
