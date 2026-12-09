@@ -4,7 +4,7 @@ import pwd
 import subprocess
 from pathlib import Path
 
-from .config import DIRECTORY, STATE, Settings
+from .config import DIRECTORY, EGRESS_NETWORK, STATE, Settings
 
 
 def install(python):
@@ -22,6 +22,11 @@ def install(python):
                        stdin=dockerfile, check=True)
     subprocess.run(["docker", "image", "inspect", "opensandbox/execd:v1.1.0"],
                    stdout=subprocess.DEVNULL, check=True)
+    if config.network_mode == EGRESS_NETWORK:
+        networks = subprocess.check_output(["docker", "network", "ls", "--format", "{{.Name}}"], text=True)
+        if EGRESS_NETWORK not in networks.splitlines():
+            subprocess.run(["docker", "network", "create", "--driver", "bridge",
+                            "--opt", "com.docker.network.bridge.enable_icc=false", EGRESS_NETWORK], check=True)
     unit = Path("/etc/systemd/system/moegal-sandbox.service")
     unit.write_text(f"""[Unit]
 Description=Moegal OpenSandbox coordinator

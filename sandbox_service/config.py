@@ -4,6 +4,7 @@ from pathlib import Path
 
 DIRECTORY = Path(__file__).resolve().parent
 STATE = DIRECTORY / ".local"
+EGRESS_NETWORK = "moegal-egress"
 
 @dataclass(frozen=True)
 class Settings:
@@ -16,6 +17,7 @@ class Settings:
     token: str = field(repr=False)
     background_slots: int = 10
     background_seconds: int = 3600
+    network_mode: str = "none"
 
     @classmethod
     def load(cls):
@@ -31,5 +33,8 @@ class Settings:
         seconds = sandbox.get("background_seconds", 3600)
         if type(slots) is not int or type(seconds) is not int or min(slots, seconds) < 1:
             raise ValueError("Background slots and execution time must be positive integers")
+        network_mode = sandbox.get("network_mode", "none")
+        if network_mode not in ("none", EGRESS_NETWORK):
+            raise ValueError(f"sandbox.network_mode must be 'none' or '{EGRESS_NETWORK}'")
         return cls(server["host"], server["port"], sandbox["control_port"], root,
-                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds)
+                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds, network_mode)

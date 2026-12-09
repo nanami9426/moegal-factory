@@ -10,6 +10,27 @@ from filesystem_service.config import Settings as FilesystemSettings
 from .config import Settings
 
 
+def network_probe(mode: str) -> str:
+    """生成供前后台沙箱执行的联网验收命令，以退出码报告结果。
+
+    Args:
+        mode: 节点配置中的 Docker 网络模式。
+    """
+    if mode != "none":
+        return "curl --fail --silent --show-error --max-time 10 --output /dev/null https://example.com/"
+    return """curl --version >/dev/null && python - <<'PY'
+import errno
+import socket
+assert {name for _, name in socket.if_nameindex()} == {"lo"}
+try:
+    socket.create_connection(("198.51.100.1", 443), 1)
+except OSError as exc:
+    assert exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH), exc
+else:
+    raise AssertionError("Unexpected outbound connection")
+PY"""
+
+
 def publish_original(gateway: httpx.Client, owner: str, kind: str, scope: str):
     """用网关账号将测试原件从草稿发布到目标目录。
 
@@ -99,14 +120,9 @@ def main():
         assert result["exit_code"] == 7 and result["stderr"] == "error", result
         assert execute(persistent, cmd, project, call).json() == result
         assert (paths[0] / "result").read_text() == "saved\n"
-        network = execute(persistent, """python - <<'PY'
-import socket
-print(socket.if_nameindex())
-try: socket.create_connection(('198.51.100.1', 443), 1)
-except OSError as e: print(e.errno)
-PY""", project).json()
-        assert network["stdout"].splitlines()[-1] in {"101", "113"}, network
-        assert "lo" in network["stdout"] and "eth0" not in network["stdout"] and network["exit_code"] == 0, network
+        probe = network_probe(config.network_mode)
+        network = execute(persistent, probe, project).json()
+        assert network["exit_code"] == 0, network
         capped = execute(persistent, "python -c 'print(1_000_000 * chr(120))'", project).json()
         assert capped["truncated"] and len(capped["stdout"]) == 8192, capped["status"]
         # Fallocate reserves blocks without writing 300 MiB onto the shared disk.
@@ -135,7 +151,8 @@ PY""", project).json()
         assert job["state"] == "completed" and job["result"]["stdout"] == "started\nreleased\n", job
         assert client.put(background, json=body).json() == job
         session_job = f"/jobs/{owner}/{uuid4()}"
-        client.put(session_job, json={"session": example_session, "description": "验证会话原件", "command": check_original}).raise_for_status()
+        client.put(session_job, json={"session": example_session, "description": "验证会话原件和网络",
+                                      "command": check_original + "\n" + probe}).raise_for_status()
         deadline = time.monotonic() + 45
         while (job := client.get(session_job).json())["state"] in {"queued", "starting", "running"}:
             assert time.monotonic() < deadline, job
@@ -158,7 +175,7 @@ PY""", project).json()
         assert not paths[0].exists() and not shared.parent.exists()
         paths[0].parent.rmdir()
         print("PASS  authentication, session and project uploads, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
-              "quota enforcement, idempotency, offline network, output bound, cleanup")
+              f"quota enforcement, idempotency, network mode {config.network_mode}, output bound, cleanup")
     finally:
         client.delete(background, params={"discard": True}).raise_for_status()
         for turn in turns:

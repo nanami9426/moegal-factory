@@ -7,9 +7,9 @@
 | 普通会话 | 空目录，同一轮命令共享 | 回收整个容器 |
 | 项目会话 | 读写挂载 Filesystem 上该用户的项目目录 | 回收容器，项目文件保留，包括删除和失败命令已写入的内容 |
 
-前台工具 `run_command` 每轮复用一个沙箱。项目沙箱执行期间，网页文件面板可能提示工作区正在使用。每条命令从 `/workspace` 启动 Bash，内置 Python 3.11。前台每个节点有一个名额，每轮最多 5 分钟、16 条命令，每条最多 60 秒，每个账号每小时最多 60 条。输出按 stdout、stderr 各保留前 8 KiB。
+前台工具 `run_command` 每轮复用一个沙箱。项目沙箱执行期间，网页文件面板可能提示工作区正在使用。每条命令从 `/workspace` 启动 Bash，内置 Python 3.11 和 curl。前台每个节点有一个名额，每轮最多 5 分钟、16 条命令，每条最多 60 秒，每个账号每小时最多 60 条。输出按 stdout、stderr 各保留前 8 KiB。
 
-耗时命令使用 `submit_command(command, description)`。每个任务有独立离线容器，项目任务直接读写同一项目目录，普通对话的临时文件仅在该任务内可用。节点默认允许 10 个后台任务并行，超出后按提交顺序排队。可在 `[sandbox]` 设置 `background_slots` 和 `background_seconds`，后者默认 3600 秒，从命令开始执行算起。
+耗时命令使用 `submit_command(command, description)`。每个任务有独立容器，网络模式与前台命令一致。项目任务直接读写同一项目目录，普通对话的临时文件仅在该任务内可用。节点默认允许 10 个后台任务并行，超出后按提交顺序排队。可在 `[sandbox]` 设置 `background_slots` 和 `background_seconds`，后者默认 3600 秒，从命令开始执行算起。
 
 有空位时工具返回任务编号和“已提交”。排队时先返回“正在排队”，获得空位时再向原会话发送一次“已提交”。`list_tasks()` 可查看本会话执行中、排队中的任务及最近输出。展开聊天中的任务行可读日志、查看退出码或取消任务。Harness 把结果送进下一次模型请求，会话空闲时会自动续答，浏览器可以关闭。
 
@@ -19,7 +19,7 @@
 
 本版执行节点使用 Linux、systemd、Docker Engine、gVisor systrap 和开启项目配额的 XFS。Windows 可以运行 Harness 并通过 SSH 使用 ECS。也可在支持 systemd、loop、XFS 项目配额及 gVisor 的 WSL2 发行版内安装执行节点，项目数据放在 Linux 文件系统。具体发行版用下文的实机检查验收。持久化模式要求本机能看到 Filesystem 的同一个项目卷。当前的独占租约与 XFS 配额实现面向同机部署。
 
-1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs 及 util-linux。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。项目工具可从 [gVisor 官方发布源](https://gvisor.dev/docs/user_guide/install/) 安装运行时并校验 SHA-512。镜像使用 `python:3.11-slim-bookworm` 和 `opensandbox/execd:v1.1.0`。
+1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs 及 util-linux。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。项目工具可从 [gVisor 官方发布源](https://gvisor.dev/docs/user_guide/install/) 安装运行时并校验 SHA-512。镜像使用带 curl 和 CA 证书的 `python:3.11-bookworm` 和 `opensandbox/execd:v1.1.0`。
 2. 在新执行节点上准备存储。以下命令为新建的 Docker 数据和项目卷分别预留 6 GiB、4 GiB，并登记到 fstab。Docker 须使用传统 `overlay2`，写层配额依赖 XFS。确认主机有足够空间。已有 Docker 数据或工作区请先按下节迁移。
 
    ```sh
@@ -33,7 +33,7 @@
 
    ```sh
    sudo python3 -m sandbox_service.host runtime
-   sudo docker pull python:3.11-slim-bookworm
+   sudo docker pull python:3.11-bookworm
    sudo docker pull opensandbox/execd:v1.1.0
    ```
 
@@ -62,6 +62,28 @@
 | 外部 XFS 工作区 | 用户/项目目录、删除标记、租约和项目配额编号数据库。每个项目最多 256 MiB、16384 个 inode。备份整个卷。 |
 | `/var/lib/moegal-sandbox/*.xfs` | 使用项目工具新建的固定大小卷镜像。Docker 镜像/可写层与用户工作区分卷。 |
 
+## 让沙箱命令联网
+
+在执行节点的 `sandbox_service/sandbox.toml` 中，编辑已有的 `[sandbox]` 段：
+
+```toml
+[sandbox]
+network_mode = "moegal-egress"
+```
+
+新配置模板使用 `moegal-egress`。已有配置缺少这个字段时沿用离线模式，也可以显式填写 `"none"`。选项适用于该节点所有用户的前台命令和后台任务。curl、Python 和其他进程都使用容器的网络。
+
+等当前任务结束后，在仓库根目录运行以下命令。`install` 重建含 curl 的镜像，按需创建专用 Docker 网桥并重启协调器。[镜像](Dockerfile) · [安装逻辑](install.py) · [网络模式校验](runtime.py)
+
+```sh
+sudo python3 deploy.py sandbox install
+sudo sandbox_service/.venv/bin/python -m sandbox_service.smoke
+```
+
+联网模式下，冒烟测试分别在前台项目沙箱和后台会话沙箱中通过 curl 访问 `https://example.com/`，同时验证 DNS 和 TLS。离线模式下，测试检查 curl 能启动、容器只有回环网卡且外部地址不可达。
+
+网桥关闭同桥容器之间的直接通信。沙箱能访问哪些宿主机、内网和公网地址取决于节点的路由和防火墙。仅允许公网访问的部署应在宿主机或网络出口限制目标地址，包括节点自身、内网和云元数据服务，并放行所需的 DNS 和公网流量。
+
 ## 已有工作区迁移与回退
 
 先在独立的 XFS 测试卷验证两种模式与配额。切换时停止 Filesystem 与 Sandbox，确认已无带 `moegal.turn` 标签的容器。在暂挂的新卷上用 `rsync -aHAX --numeric-ids` 复制整个工作区（含隐藏项），再用 `rsync -aHAXnci --numeric-ids` 比较文件内容、属主和权限。将新卷改挂到原路径并按卷镜像路径更新 fstab。保留原目录的数据。对已有活跃项目调用协调器受鉴权的 `PUT /quota/{owner}/{project}` 初始化配额，检查服务状态后重新开放访问。
@@ -74,4 +96,4 @@
 
 运行上面的 `smoke` 会创建两个一次性项目，使用真实容器验证隔离、持久化、硬配额和退出码，最后清理测试目录。
 
-OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出，容器使用 `network_mode=none`。每次执行前会核验 gVisor、非特权身份、无 capabilities、挂载源和资源限制（0.5 CPU、512 MiB、128 个 PID、128 MiB 写层）。控制面和协调器都只监听 ECS 回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。
+OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出。每次执行前会核验实际连接的网络、gVisor、非特权身份、无 capabilities、挂载源和资源限制（0.5 CPU、512 MiB、128 个 PID、128 MiB 写层）。控制面和协调器都只监听 ECS 回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。

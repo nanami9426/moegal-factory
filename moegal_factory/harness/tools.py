@@ -94,7 +94,7 @@ async def prepare_tools(
         if active_shells is not None:
             active_shells[shell] = session_id
         command_tools = FunctionToolset(sequential=True, instructions=(
-            "命令在离线沙箱的 /workspace 执行。短命令使用 run_command，最长 60 秒。"
+            "命令在 Linux 沙箱的 /workspace 执行。联网节点可用 curl 请求网页或 API。短命令使用 run_command，最长 60 秒。"
             + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
                "查询进度用 list_tasks，按描述回查以前的任务用 search_tasks，已知编号则直接用 get_task_result。"
                "查警告时成功任务也可能相关。核对候选的结果，多个同名任务用日期区分。按工具给出的中文回执告知用户。"
@@ -107,7 +107,7 @@ async def prepare_tools(
         @command_tools.tool_plain
         async def run_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                               description: Annotated[str, Field(max_length=64)] = "") -> dict:
-            """在离线 Linux 沙箱的 /workspace 执行 Bash，可使用 Python 3.11。同一回复复用沙箱。
+            """在 Linux 沙箱的 /workspace 执行 Bash，可使用 Python 3.11 和 curl。同一回复复用沙箱。
 
             Args:
                 command: 完整 Bash 命令。

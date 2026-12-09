@@ -1,4 +1,4 @@
-"""OpenSandbox owns instance lifecycle. An offline instance only receives commands over Docker exec."""
+"""OpenSandbox manages containers. Commands and logs travel over Docker exec."""
 import asyncio
 import codecs
 import json
@@ -19,7 +19,7 @@ from opensandbox.adapters.factory import AdapterFactory
 from opensandbox.config import ConnectionConfig
 from opensandbox.models.sandboxes import Host, SandboxImageSpec, Volume
 
-from .config import STATE
+from .config import EGRESS_NETWORK, STATE
 
 
 def output(*args):
@@ -42,6 +42,11 @@ class Runtime:
         self.uid, self.gid = user.pw_uid, user.pw_gid
 
     def check(self):
+        if self.config.network_mode == EGRESS_NETWORK:
+            network, = json.loads(output("docker", "network", "inspect", EGRESS_NETWORK))
+            if (network["Driver"] != "bridge" or network["Internal"]
+                    or network["Options"].get("com.docker.network.bridge.enable_icc") != "false"):
+                raise RuntimeError(f"{EGRESS_NETWORK} requires a non-internal bridge with enable_icc=false")
         quota_volume(self.config.root)
         info = json.loads(output("docker", "info", "--format", "{{json .}}"))
         quota_volume(Path(info["DockerRootDir"]))
@@ -137,7 +142,9 @@ class Runtime:
                 or not data["State"]["Running"] or host["Privileged"] or host["Runtime"] != "runsc"
                 or log_config["Type"] != "json-file" or log_config["Config"].get("max-size") != "1m"
                 or log_config["Config"].get("max-file") != "2"
-                or host["NetworkMode"] != "none" or host["CapAdd"] or "ALL" not in host["CapDrop"]
+                or host["NetworkMode"] != self.config.network_mode
+                or set(data["NetworkSettings"]["Networks"]) != {self.config.network_mode}
+                or host["CapAdd"] or "ALL" not in host["CapDrop"]
                 or not any("no-new-privileges" in o for o in host["SecurityOpt"])
                 or host["NanoCpus"] != 500000000 or host["Memory"] != 512 * 1024**2
                 or host["PidsLimit"] != 128 or int(host["StorageOpt"]["size"]) != 128 * 1024**2
@@ -198,7 +205,7 @@ api_key = "{token}"
 type = "docker"
 execd_image = "opensandbox/execd:v1.1.0"
 [docker]
-network_mode = "none"
+network_mode = {json.dumps(config.network_mode)}
 publish_host = "127.0.0.1"
 host_ip = "127.0.0.1"
 no_new_privileges = true

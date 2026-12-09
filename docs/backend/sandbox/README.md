@@ -2,7 +2,9 @@
 
 [后端](../README.md) · [Agent 任务工具](../agent/tasks.md) · [网页任务面板](../../frontend/tasks.md)
 
-Harness 开启 `sandbox.enabled` 后，Agent 可以在离线 Linux 沙箱的 `/workspace` 执行命令。节点负责容器、任务队列、近期日志和回收。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
+Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspace` 执行 Bash 命令。执行节点的 `sandbox.network_mode` 决定前台和后台命令能否联网。例如，启用 `moegal-egress` 后，让 Agent 执行 `curl -fsS --max-time 10 https://example.com/` 可读取网页正文，也可以用 Python 调用 API。节点配置和验收步骤见 [让沙箱命令联网](../../../sandbox_service/README.md#让沙箱命令联网)。
+
+节点负责容器、任务队列、近期日志和回收。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
 
 ## 前台命令与后台任务
 
