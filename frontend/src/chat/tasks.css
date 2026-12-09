@@ -34,6 +34,7 @@
 .task-row-action:hover:not(:disabled) { color: #98453e; background: #f2e1df; }
 .task-row-action:disabled { opacity: .45; }
 .task-activity-link { text-align: start; }
+.task-activity-link .command-icon, .task-activity-link .command-status { color: var(--task-color); }
 .task-name { font-size: .87rem; overflow-wrap: anywhere; line-height: 1.45; }
 
 .task-dot { flex: none; height: .4rem; width: .4rem; border-radius: 50%; background: var(--task-color); }
@@ -75,15 +76,6 @@
 .task-stop { margin-top: 1rem; padding: .4rem .75rem; color: #92463f; border: 1px solid #e2cdc8; border-radius: .5rem; font-size: .82rem; }
 .task-stop:hover:not(:disabled) { background: #f9eeea; }
 .task-stop:disabled { opacity: .6; }
-.task-note {
-  display: flex; align-items: center; gap: .5rem; width: fit-content; max-width: 100%;
-  margin-block: .3rem; padding: .38rem .55rem; border-radius: .5rem; text-align: start;
-  background: color-mix(in srgb, var(--task-color) 6%, transparent); font-size: .81rem; color: #504952; cursor: pointer;
-}
-.task-note:hover { background: color-mix(in srgb, var(--task-color) 12%, transparent); }
-.task-note span { min-width: 0; overflow-wrap: anywhere; }
-.task-note svg { flex: none; height: .95rem; width: .95rem; color: var(--task-color); }
-.task-note svg:last-child { width: .78rem; color: #736b77; }
 @media (max-width: 767px) {
   .task-panel-header .rail-icon, .task-rows button, .task-finished { min-height: 2.75rem; }
   .task-row-action { min-width: 2.75rem; }

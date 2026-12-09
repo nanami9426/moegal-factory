@@ -64,7 +64,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
     target?.focus({ preventScroll: true })
   }
 
-  const hasMessages = chat.turns.length > 0
+  const hasMessages = chat.turns.length > 0 || chat.unattachedTasks.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
   const readError = chat.detailStatus === "error"
   const { catalog, loading, error: catalogError, refresh } = chat.models
@@ -118,7 +118,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
       onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread sessionId={chat.sessionId} turns={chat.turns} preview={chat.modelPreview} tasks={tasks} onShowTask={showTask}
+          <ChatThread sessionId={chat.sessionId} turns={chat.turns} preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}
             onRetry={chat.retryTurn}
             canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (

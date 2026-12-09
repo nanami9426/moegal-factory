@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ChevronRight, Clock3, SquareTerminal } from "lucide-react"
+import { Ban, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleStop, Clock3, TimerOff } from "lucide-react"
 
 import { useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask } from "./session"
@@ -109,10 +109,16 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
 }
 
 export function TaskActivity({ task, onShow }: { task: BackgroundTask; onShow: (id: string) => void }) {
-  return <button type="button" className="task-activity-link" onClick={() => onShow(task.id)}>
-    {task.state === "queued" ? <Clock3 className="command-icon" /> : <SquareTerminal className="command-icon" />}
+  const Icon = task.cancel_requested && isActiveTask(task) ? CircleStop : taskIcons[task.state]
+  return <button type="button" className="task-activity-link" data-tone={taskTone(task)} onClick={() => onShow(task.id)}>
+    <Icon className="command-icon" aria-hidden="true" />
     <span className="command-preview">{task.description}</span>
-    <span className="command-status" data-tone={taskTone(task)}>{taskLabel(task)}</span>
+    <span className="command-status">{taskLabel(task)}</span>
     <ChevronRight className="command-chevron" aria-hidden="true" />
   </button>
 }
+
+const taskIcons = {
+  submitting: Clock3, queued: Clock3, starting: CircleDashed, running: CircleDashed,
+  completed: CircleCheck, failed: CircleAlert, timed_out: TimerOff, interrupted: CircleStop, cancelled: Ban,
+} satisfies Record<BackgroundTask["state"], typeof Clock3>

@@ -1,11 +1,11 @@
 import { Fragment, lazy, Suspense, useEffect, useId, useState } from "react"
-import { CircleAlert, CircleCheck, ChevronRight, Download, FileText } from "lucide-react"
+import { ChevronRight, Download, FileText } from "lucide-react"
 
-import { sessionPath, type BackgroundTask, type TaskNotice, type Turn, type UploadRef } from "./session"
+import { sessionPath, type BackgroundTask, type Turn, type UploadRef } from "./session"
 import { fileSize } from "@/workspaces/uploads"
 import type { ModelOption } from "@/models/use-model-catalog"
 import { CommandActivity } from "./command-activity"
-import { TaskActivity, taskLabel, taskTone } from "./task-activity"
+import { TaskActivity } from "./task-activity"
 import { CopyButton } from "./copy-button"
 import { Monogram } from "@/components/monogram"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -21,7 +21,7 @@ interface ThreadProps {
   sessionId: string | null
   turns: Turn[]
   preview?: { from: ModelOption; to: ModelOption }
-  tasks: BackgroundTask[]
+  unattachedTasks: BackgroundTask[]
   onShowTask: (id: string) => void
   onRetry: (turn: Turn) => void
   canRetry: boolean
@@ -73,35 +73,8 @@ function ReplyText({ text, streaming = false }: { text: string; streaming?: bool
   )
 }
 
-type NoticeTask = BackgroundTask & { notice: TaskNotice }
-type ShowTask = (id: string) => void
-
-function CompletionNote({ task, onShow }: { task: NoticeTask; onShow: ShowTask }) {
-  const Icon = task.state === "completed" ? CircleCheck : CircleAlert
-  return <button type="button" className="task-note" data-tone={taskTone(task)} onClick={() => onShow(task.id)}>
-    <Icon aria-hidden="true" /><span>任务「{task.description}」{taskLabel(task)}</span><ChevronRight aria-hidden="true" />
-  </button>
-}
-
-function TextWithNotices({ text = "", notices, onShow, streaming = false }: {
-  text?: string | null; notices: NoticeTask[]; onShow: ShowTask; streaming?: boolean
-}) {
-  if (!notices.length) return text ? <ReplyText text={text} streaming={streaming} /> : null
-  // The Harness records Unicode code points. JS substring offsets count UTF-16 units.
-  const chars = Array.from(text ?? "")
-  let cursor = 0
-  const pieces = notices.map(task => {
-    const end = Math.min(chars.length, Math.max(cursor, task.notice.text_offset))
-    const before = chars.slice(cursor, end).join("")
-    cursor = end
-    return <Fragment key={task.id}>{before && <ReplyText text={before} />}
-      <CompletionNote task={task} onShow={onShow} /></Fragment>
-  })
-  return <>{pieces}{cursor < chars.length && <ReplyText text={chars.slice(cursor).join("")} streaming={streaming} />}</>
-}
-
-function TurnContent({ turn, notices, onShow }: {
-  turn: Turn; notices: NoticeTask[]; onShow: ShowTask
+function TurnContent({ turn, onShow }: {
+  turn: Turn; onShow: (id: string) => void
 }) {
   const commands = turn.executions ?? []
   const tasks = turn.tasks ?? []
@@ -115,20 +88,16 @@ function TurnContent({ turn, notices, onShow }: {
     ...tasks.filter(task => !placed.has(task.id)).map(task => ({ kind: "task", id: task.id, preamble: "" }))]
   const legacyPartial = !order.length && turn.status === "failed" && commands.length > 0
     && commands.every(card => card.preamble == null)
-  const atStep = (index: number) => notices.filter(task => Math.min(task.notice.activity_index, items.length) === index)
-    .map(task => task.notice.attempt !== (turn.attempt ?? 1) && index === items.length
-      ? { ...task, notice: { ...task.notice, text_offset: 0 } } : task)
-    .sort((a, b) => a.notice.text_offset - b.notice.text_offset)
   return (
     <>
       {legacyPartial && turn.assistant && <ReplyText text={turn.assistant} />}
       {items.length > 0 && (
         <ul className="command-list" aria-label="命令执行记录">
-          {items.map((item, index) => {
+          {items.map(item => {
             const command = item.kind === "command" ? byId.get(item.id) : undefined
             const task = item.kind === "task" ? tasksById.get(item.id) : undefined
             return <li key={item.id}>
-              <TextWithNotices text={item.preamble} notices={atStep(index)} onShow={onShow} />
+              {item.preamble && <ReplyText text={item.preamble} />}
               {command && <CommandActivity execution={command} />}
               {task && <TaskActivity task={task} onShow={onShow} />}
             </li>
@@ -137,8 +106,7 @@ function TurnContent({ turn, notices, onShow }: {
       )}
       {turn.status === "streaming" && !turn.assistant && items.at(-1)?.kind === "command" && commands.at(-1)?.status !== "running"
         && <div className="thinking" role="status">正在根据命令结果回答…</div>}
-      <TextWithNotices text={legacyPartial ? "" : turn.assistant} notices={atStep(items.length)} onShow={onShow}
-        streaming={turn.status === "streaming"} />
+      {!legacyPartial && turn.assistant && <ReplyText text={turn.assistant} streaming={turn.status === "streaming"} />}
       {turn.assistant && <CopyButton label="复制回答" text={turn.assistant} />}
     </>
   )
@@ -165,30 +133,24 @@ function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: strin
   </a>
 }
 
-export function ChatThread({ sessionId, turns, preview, tasks, onShowTask, onRetry, canRetry }: ThreadProps) {
-  const notices = tasks.filter((task): task is NoticeTask => !!task.notice)
-    .sort((a, b) => Date.parse(a.notice.at) - Date.parse(b.notice.at))
-  const inline = new Map<string, NoticeTask[]>()
-  const standalone = new Map<string | undefined, NoticeTask[]>()
-  for (const task of notices) {
-    const id = task.notice.turn_id
-    if (id && turns.some(turn => turn.id === id)) {
-      inline.set(id, [...(inline.get(id) ?? []), task])
-    } else {
-      const at = Date.parse(task.notice.at)
-      const next = turns.find(turn => turn.created_at && Date.parse(turn.created_at) >= at)?.id
-      standalone.set(next, [...(standalone.get(next) ?? []), task])
-    }
+export function ChatThread({ sessionId, turns, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+  // 找不到原轮次的历史任务按创建时间放在下一条回复之前。
+  const standalone = new Map<string | undefined, BackgroundTask[]>()
+  for (const task of [...unattachedTasks].sort((a, b) => a.created - b.created)) {
+    const next = turns.find(turn => turn.created_at && Date.parse(turn.created_at) >= task.created * 1000)?.id
+    const group = standalone.get(next)
+    if (group) group.push(task)
+    else standalone.set(next, [task])
   }
-  const notesBefore = (id?: string) => standalone.get(id)?.map(task =>
-    <MessageScrollerItem key={task.id} messageId={task.id}><CompletionNote task={task} onShow={onShowTask} /></MessageScrollerItem>)
+  const tasksBefore = (id?: string) => standalone.get(id)?.map(task =>
+    <MessageScrollerItem key={task.id} messageId={task.id}><TaskActivity task={task} onShow={onShowTask} /></MessageScrollerItem>)
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="thread">
         <MessageScrollerViewport aria-label="聊天消息">
           <MessageScrollerContent className="thread-content" aria-live="polite">
             {turns.map(turn => <Fragment key={turn.id}>
-              {notesBefore(turn.id)}
+              {tasksBefore(turn.id)}
               <MessageScrollerItem messageId={turn.id} className="turn">
                 {turn.switched_from && <ModelChange from={turn.switched_from} to={turn.model} />}
                 {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
@@ -209,7 +171,7 @@ export function ChatThread({ sessionId, turns, preview, tasks, onShowTask, onRet
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
-                    <TurnContent turn={turn} notices={inline.get(turn.id) ?? []} onShow={onShowTask} />
+                    <TurnContent turn={turn} onShow={onShowTask} />
                     {turn.error === "user_stopped" ? <p className="stopped-reply">用户已中止</p> : turn.status === "failed" && (
                       <div className="chat-notice" role="alert">
                         <span>{turn.error === "context_window_full" ? "当前请求超过上下文窗口，请缩短提问或选择窗口更大的模型。"
@@ -224,7 +186,7 @@ export function ChatThread({ sessionId, turns, preview, tasks, onShowTask, onRet
                 </Message>
               </MessageScrollerItem>
             </Fragment>)}
-            {notesBefore()}
+            {tasksBefore()}
             {preview && <MessageScrollerItem messageId="model-preview"><ModelChange {...preview} /></MessageScrollerItem>}
           </MessageScrollerContent>
         </MessageScrollerViewport>

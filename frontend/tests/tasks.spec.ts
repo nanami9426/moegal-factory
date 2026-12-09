@@ -124,8 +124,10 @@ test("opens on submission without taking focus, follows the selected task throug
   session.turns.push(wake)
   await expect(detail.getByText("退出码 0")).toBeVisible()
   await expect(detail.getByText("渲染结束")).toBeVisible()
-  const note = page.getByRole("button", { name: "任务「渲染」已完成" })
-  await expect(page.locator(".thread-content .markdown, .thread-content .task-note")).toHaveText(["已提交", "任务「渲染」已完成", "渲染文件已生成"])
+  const renderRow = page.locator(".thread-content").getByRole("button", { name: /渲染.*已完成/ })
+  await expect(renderRow).toHaveCount(1)
+  await expect(page.locator(".turn").first().getByRole("button", { name: /渲染.*已完成/ })).toBeVisible()
+  await expect(page.locator(".thread-content .markdown")).toHaveText(["已提交", "渲染文件已生成"])
   await detail.getByRole("button", { name: "关闭任务侧栏" }).click()
   await page.getByRole("button", { name: "当前聊天任务，2 项未结束" }).click()
   await expect(panel.getByRole("button", { name: /已结束/ })).toHaveAttribute("aria-expanded", "false")
@@ -137,9 +139,9 @@ test("opens on submission without taking focus, follows the selected task throug
   await expect(panel).toHaveCount(0)
   await expect(input).toHaveValue("继续写草稿。")
   await page.reload()
-  await expect(note).toHaveCount(1)
+  await expect(renderRow).toHaveCount(1)
   await expect(page.locator(".reply-model").last()).toHaveText(wake.model.name + " | 任务更新")
-  await note.click()
+  await renderRow.click()
   await expect(detail.getByText("echo 渲染")).toBeVisible()
   await expect(divider).toHaveAttribute("aria-valuenow", "464")
   await page.getByRole("link", { name: other.title, exact: true }).click()
@@ -148,15 +150,16 @@ test("opens on submission without taking focus, follows the selected task throug
   await expect(panel.getByText("当前聊天暂无后台任务")).toBeVisible()
 })
 
-test("shows in-turn notices at their text positions and opens project task details on mobile", async ({ page, history }) => {
+test("keeps same-name tasks distinct and in-turn text intact on mobile", async ({ page, history }) => {
   const session = history.save("手机任务", "已经准备好了🎨结果如下")
   const project = crypto.randomUUID()
   Object.assign(session, { workspace_id: project })
   await page.route("**/workspaces", route => route.fulfill({ json: [{ id: project, name: "角色项目" }] }))
   const turn = session.turns[0]
-  turn.tasks = ["制作草图", "生成预览"].map((description, i) => ({
-    id: crypto.randomUUID(), description, command: "echo " + i, state: "failed", created: 1,
-    queued: false, started: null, admitted: null, cancel_requested: false, result: { phase: "submit", stderr: "节点未接收" },
+  turn.tasks = [0, 1].map(i => ({
+    id: crypto.randomUUID(), description: "制作草图", command: "echo " + i, state: i ? "completed" : "failed", created: i + 1,
+    queued: false, started: null, admitted: null, cancel_requested: false,
+    result: i ? { stdout: "草图已生成", exit_code: 0 } : { phase: "submit", stderr: "节点未接收" },
     notice: { at: "2026-01-01T00:00:0" + i + "Z", turn_id: turn.id, attempt: 1, activity_index: 2, text_offset: 7 },
   }))
   await page.setViewportSize({ width: 375, height: 710 })
@@ -168,10 +171,10 @@ test("shows in-turn notices at their text positions and opens project task detai
   const trigger = await page.getByRole("button", { name: "当前聊天任务" }).boundingBox()
   expect(files!.y).toEqual(trigger!.y)
   expect(files!.x + files!.width).toBeLessThanOrEqual(trigger!.x)
-  await expect(page.locator(".assistant-message .markdown, .task-note")).toHaveText([
-    "已经准备好了🎨", "任务「制作草图」提交失败", "任务「生成预览」提交失败", "结果如下",
-  ])
-  await page.getByRole("button", { name: "任务「制作草图」提交失败" }).click()
+  await expect(page.locator(".assistant-message .markdown")).toHaveText(["已经准备好了🎨结果如下"])
+  const rows = page.locator(".thread-content").getByRole("button", { name: /制作草图/ })
+  await expect(rows).toHaveCount(2)
+  await rows.filter({ hasText: "提交失败" }).click()
   const panel = page.getByRole("complementary", { name: "任务详情" })
   await expect(panel).toHaveAttribute("data-overlay", "true")
   await expect(panel.getByText("节点未接收")).toBeVisible()
@@ -180,6 +183,30 @@ test("shows in-turn notices at their text positions and opens project task detai
   expect(box!.x + box!.width).toBeLessThanOrEqual(375)
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
+  await rows.filter({ hasText: "已完成" }).click()
+  await expect(panel.getByText("echo 1")).toBeVisible()
+  await expect(panel.getByLabel("标准输出")).toHaveText("草图已生成")
+})
+
+test("places tasks without their original turn by creation time, even without a notice", async ({ page, history }) => {
+  const session = history.save("历史聊天", "稍后的回复")
+  session.turns[0].created_at = new Date(3000).toISOString()
+  const orphan = (description: string, created: number): BackgroundTask => ({
+    id: crypto.randomUUID(), description, command: "echo " + description, created, state: "completed",
+    result: { exit_code: 0, stdout: description }, queued: false, started: created, admitted: created, cancel_requested: false,
+  })
+  Object.assign(session, { unattached_tasks: [orphan("较晚的任务", 4), orphan("最早的任务", 1)] })
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
+  await page.goto("/")
+  await page.getByRole("link", { name: session.title, exact: true }).click()
+  await expect(page.locator(".thread-content .task-activity-link, .thread-content .markdown")).toHaveText([
+    /最早的任务.*已完成/, "稍后的回复", /较晚的任务.*已完成/,
+  ])
+  session.turns = []
+  await page.reload()
+  await expect(page.locator(".thread-content .task-activity-link")).toHaveText([/最早的任务/, /较晚的任务/])
+  await page.getByRole("button", { name: /较晚的任务.*已完成/ }).click()
+  await expect(page.getByRole("complementary", { name: "任务详情" }).getByText("echo 较晚的任务")).toBeVisible()
 })
 
 test("confirms each list action and retains hidden tasks in the conversation after reload", async ({ page, history }) => {
@@ -229,7 +256,7 @@ test("confirms each list action and retains hidden tasks in the conversation aft
   await trigger.click()
   await expect(panel.getByText("当前聊天暂无后台任务")).toBeVisible()
   await panel.getByRole("button", { name: "关闭任务浮窗" }).click()
-  await page.getByRole("button", { name: "任务「压缩图片」已由你结束" }).click()
+  await page.getByRole("button", { name: /压缩图片.*已由你结束/ }).click()
   await expect(page.getByRole("complementary", { name: "任务详情" })).toContainText("已写入三帧")
 })
 
@@ -308,7 +335,7 @@ test("keeps lifecycle events on separate rows and preserves original mixed outpu
     entries: hasLogs ? chunks.map((chunk, i) => ({ ...chunk, seq: i + 1, at: 10 })) : [] } }))
   await page.goto("/")
   await page.getByRole("link", { name: session.title, exact: true }).click()
-  const open = page.getByRole("button", { name: "任务「检查格式」已完成" })
+  const open = page.getByRole("button", { name: /检查格式.*已完成/ })
   await open.click()
   const detail = page.getByRole("complementary", { name: "任务详情" })
   const output = detail.getByLabel("任务日志")
