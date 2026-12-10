@@ -5,13 +5,14 @@ import { sessionPath, type Turn } from "./session"
 import { ModelDetails, Payload, type ModelNavigation } from "./trace-request"
 import "./trajectory.css"
 
+interface FailureReason { type?: string; status_code?: number; code?: string | number; provider_type?: string; message?: string }
 interface Entry {
   id: string; kind: string; label: string; purpose: string; turn: string | null
   step: number | null; attempt: number | null; request_attempt?: number
   status: string; started: string | null; ended: string | null; revision: number
   source?: string; checkpoint?: string; job?: string; job_state?: string; call_id?: string
   contexts?: { id: string; label: string }[]
-  retry_reason?: { type?: string; status_code?: number; code?: string }
+  retry_reason?: FailureReason; reason?: FailureReason; http_status?: number
   usage?: { input_tokens?: number; output_tokens?: number }
   wire_version?: number; image_count?: number; media_revision?: number
   requested_by?: string; consumed_by?: string
@@ -39,6 +40,16 @@ function duration(row: Entry) {
   if (!row.started || !row.ended) return ""
   const ms = Math.max(0, Date.parse(row.ended) - Date.parse(row.started))
   return ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(1) + " s"
+}
+
+function failureSummary(row: Entry) {
+  if (row.kind !== "model" || row.status !== "failed") return ""
+  const reason = row.reason
+  const status = reason?.status_code ?? row.http_status
+  return [status != null && (row.http_status != null && row.http_status !== status
+    ? `HTTP ${row.http_status} · 错误 ${status}` : `HTTP ${status}`),
+    reason?.code ?? reason?.provider_type ?? (!status || status < 400 ? reason?.type : undefined), reason?.message]
+    .filter(Boolean).join(" · ")
 }
 
 function streamText(chunks: unknown) {
@@ -116,12 +127,13 @@ function Inspector({ path, entry, onTask, onNavigate, navigation }: {
     {error && <p role="alert">无法读取记录。<button type="button" onClick={() => setRetry(v => v + 1)}>重试</button></p>}
     {!body && !error && <p role="status">正在读取详情…</p>}
     {body && <>
+      <Payload label="错误" value={body.error} open />
       {entry.kind === "model" ? <ModelDetails endpoint={path + "/" + encodeURIComponent(entry.id)} body={body}
-        source={entry.source} version={entry.wire_version} partial={partial} navigation={navigation} /> : <>
+        source={entry.source} version={entry.wire_version} partial={partial} navigation={navigation}
+        status={entry.status} /> : <>
         <Payload label="输入" value={body.input} open />
         <Payload label="结果" value={body.output} open />
       </>}
-      <Payload label="错误" value={body.error} open />
     </>}
   </div>
 }
@@ -293,6 +305,7 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
         const Icon = icons[row.kind as keyof typeof icons] ?? ListTree
         const name = row.turn && titles.get(row.turn) || row.purpose
         const titleGroup = row.purpose === "自动命名"
+        const failure = failureSummary(row)
         const groupKey = JSON.stringify([row.turn, row.attempt])
         const titleOpen = openTitles.has(groupKey)
         return <Fragment key={row.id}>
@@ -315,7 +328,8 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
                   {row.image_count != null && ` · ${row.image_count} 张图片`}
                   {at && <time dateTime={at} title={new Date(at).toLocaleString("zh-CN")}>
                     {" · " + new Date(at).toLocaleTimeString("zh-CN", { hour12: false })}</time>}
-                  {duration(row) && " · " + duration(row)}</small></span>
+                  {duration(row) && " · " + duration(row)}</small>
+                {failure && <small className="trace-failure" title={failure}>{failure}</small>}</span>
               <span className="trace-state" data-state={row.job_state ?? row.status}>{states[row.job_state ?? row.status]}</span>
               {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>

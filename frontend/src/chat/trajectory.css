@@ -12,6 +12,7 @@
 .trace-row:hover, .trace-row[aria-expanded=true] { background: #f6f2f6; }
 .trace-main { flex: 1; min-width: 0; display: grid; gap: .15rem; }
 .trace-main strong { font-size: .85rem; font-weight: 580; overflow-wrap: anywhere; }
+.trace-main .trace-failure { color: #984141; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .trace-state[data-state=running] { color: #685086; }
 .trace-state[data-state=failed] { color: #984141; }
 .trace-inspector { padding: .35rem .5rem .7rem; background: #faf7fa; font-size: .8rem; }

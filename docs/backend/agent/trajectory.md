@@ -20,6 +20,14 @@
 | `GET /sessions/{id}/trajectory/{event_id}/request.json` | 下载该次上游请求的 JSON，包括完整图片编码。没有完整可导出的记录时返回 409，详情中的摘要仍可用。 |
 | `GET /sessions/{id}/trajectory/events` | SSE 增量订阅，重连时通过 `Last-Event-ID` 续传。 |
 
+## 模型请求失败时记录什么
+
+失败的模型事件在列表和 SSE 中带有 `reason`（错误类型、上游错误码、HTTP 状态和可用的简短错误消息），`http_status` 表示实际 HTTP 响应状态。详情中的 `body.error` 保留错误信息，`body.wire_response` 保留上游 HTTP 错误 JSON 或短非 JSON 正文；已接收的 SSE 事件仍保存在 `body.chunks` 中。超过 4096 字符的非 JSON 错误正文只标记为未记录。只有 SDK 捕获到错误时，从其结构化错误正文提取原因，不直接保存可能含敏感信息的异常字符串。流中先收到部分正文、后抛出错误时，[流式入口](../../../moegal_factory/harness/run.py)补全失败原因，不丢失已收到的片段。错误记录和摘要沿用轨迹凭证脱敏规则。
+
+例如，上游返回 HTTP 429 和 `{"error":{"code":"insufficient_quota","message":"余额不足"}}`，该次调用标为 `failed`，`reason` 包含 `status_code: 429`、`code: "insufficient_quota"` 和 `message: "余额不足"`。若上游在 HTTP 200 的流里发送同样的错误，`http_status` 仍为 200，`reason.status_code` 则是 SDK 根据错误码识别的 429。两种情况均保留上述返回证据，明确的欠费或额度耗尽不会自动重试。
+
+[错误与响应采集](../../../moegal_factory/harness/trajectory.py) · [轨迹存储与脱敏](../../../moegal_factory/chat/trajectory.py) · [执行策略](../../../moegal_factory/harness/policy.py)
+
 核对上游重试、工具调用关联或中断前已接收的片段，可运行 `uv run --locked python -m unittest tests.test_trajectory`。[轨迹测试](../../../tests/test_trajectory.py) · [测试环境](../../operations/deployment.md#开发验证)
 
 例如，一轮回复先调用 `read_image`，随后模型回答问题。第一个模型事件的 `image_count` 可以是 0，`executions` 指向工具事件。工具的 `requested_by` 对应发起调用的模型事件，`consumed_by` 对应首次携带结果的模型请求。后者的 `body.wire_images[0]` 记录图片所在的消息和内容块下标，`source_id` 和 `call_id` 分别标识附件或快照以及读取它的工具调用。来自用户消息的图片没有工具调用 ID。旧记录可在详情的 `body.links` 中按已保存的调用证据关联，图片字节无法追溯补录。

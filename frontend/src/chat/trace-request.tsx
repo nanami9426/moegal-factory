@@ -93,12 +93,15 @@ function ImageBlock({ image, url, endpoint, slot }: { image?: WireImage; url: un
   </div>
 }
 
-function ModelOutput({ body, partial }: { body: Record<string, unknown>; partial: string }) {
+function ModelOutput({ body, partial, failed }: { body: Record<string, unknown>; partial: string; failed: boolean }) {
   const output = body.output as { parts?: { part_kind: string; content?: string; tool_name?: string; args?: unknown; tool_call_id?: string }[]
     finish_reason?: string } | undefined
   const parts = output?.parts ?? []
   const hasText = parts.some(part => part.part_kind === "text")
+  // 旧轨迹可能只保留了流式错误事件，没有提取出单独的错误原因。
+  const upstreamErrors = Array.isArray(body.chunks) ? body.chunks.filter(chunk => chunk?.error) : []
   return <>
+    {!!upstreamErrors.length && <Payload label="上游错误事件" value={upstreamErrors} open />}
     {parts.map((part, index) => {
       if (part.part_kind === "text") return <Payload key={index} label="回复正文" value={part.content} open />
       if (part.part_kind === "tool-call") return <div key={index} className="trace-message">
@@ -108,18 +111,20 @@ function ModelOutput({ body, partial }: { body: Record<string, unknown>; partial
     })}
     {!hasText && partial && <Payload label="流式正文" value={partial} open />}
     {output?.finish_reason && <p>结束原因 <code>{output.finish_reason}</code></p>}
-    <Payload label="上游响应 JSON" value={body.wire_response} open={!partial && !parts.length} />
+    <Payload label="上游响应 JSON" value={body.wire_response} open={failed || (!partial && !parts.length)} />
     <Payload label="SDK 输出" value={output} />
-    <Payload label="上游流式事件" value={body.chunks} />
+    <Payload label="上游流式事件" value={body.chunks} open={failed} />
     {!partial && !body.wire_response && !output && !body.chunks && <p>尚未收到响应正文。</p>}
   </>
 }
 
-export function ModelDetails({ endpoint, body, source, version, partial, navigation }: {
+export function ModelDetails({ endpoint, body, source, version, partial, navigation, status }: {
   endpoint: string; body: Record<string, unknown>; source?: string; version?: number; partial: string; navigation?: ModelNavigation
+  status: string
 }) {
   const wire = source === "上游"
-  const [tab, setTab] = useState<"输入" | "输出" | "请求 JSON">(navigation?.tab ?? "输入")
+  const failed = status === "failed"
+  const [tab, setTab] = useState<"输入" | "输出" | "请求 JSON">(navigation?.tab ?? (failed || status === "interrupted" ? "输出" : "输入"))
   useEffect(() => { if (navigation) setTab(navigation.tab) }, [navigation])
   const inputs = useRef<HTMLDivElement>(null)
   const input = body.input as { messages?: Message[]; tools?: unknown[] } | null
@@ -156,7 +161,7 @@ export function ModelDetails({ endpoint, body, source, version, partial, navigat
       })}
       {input.tools && <Payload label={`工具定义（${input.tools.length}）`} value={input.tools} />}
     </div> : source === "SDK" ? <Payload label="SDK 记录" value={input} open /> : <p>尚未采集到上游请求。</p>)}
-    {tab === "输出" && <ModelOutput body={body} partial={partial} />}
+    {tab === "输出" && <ModelOutput body={body} partial={partial} failed={failed} />}
     {tab === "请求 JSON" && <>
       {!wire ? <p>{source === "SDK" ? "仅有 SDK 记录。" : "尚未采集到上游请求。"}</p> : !version ? <p>旧轨迹未记录完整请求。</p>
         : images.some(i => i.state !== "available") && <p>部分图片已删除或不可用，此请求仅提供摘要。</p>}

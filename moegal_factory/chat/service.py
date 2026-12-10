@@ -25,7 +25,7 @@ from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextWindowFull
 from ..harness.images import ImageContext
 from ..harness.run import ChatRun
-from ..harness.policy import CacheMonitors, ExecutionPaused, ExecutionReminder, transient_model_error
+from ..harness.policy import CacheMonitors, ExecutionPaused, ExecutionReminder, model_quota_error, transient_model_error
 from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
 from ..models.catalog import ModelOption
@@ -870,6 +870,7 @@ class Sessions:
         except Exception as exc:
             turn.error = turn.error or (
                 "model_unavailable" if isinstance(exc, ModelNotFoundError) else
+                "upstream_quota_exceeded" if model_quota_error(exc) else
                 "upstream_retry_exhausted" if transient_model_error(exc) and (
                     run.policy.failed_model_step or run.policy.model_in_flight) else "generation_failed"
             )

@@ -16,7 +16,7 @@ import httpx2
 from PIL import Image
 from pydantic import BaseModel
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import ModelAPIError, ModelRetry
 from pydantic_ai.messages import (
     BinaryContent, CompactionPart, DataCapabilityPart, ModelMessage, ModelRequest,
     ToolCallPart, ToolReturnPart, UserPromptPart,
@@ -155,18 +155,69 @@ class TraceRecord:
         self.run.emit(self.run.session, self.header.copy(), body)
 
     def finish(self, status="completed", **body):
-        if self.header["status"] == "running":
+        # 流式 SDK 可能先用中断的部分响应收尾，再抛出真正的上游异常。
+        # 允许明确的失败补全该事件，已保存的部分正文由存储层保留。
+        if self.header["status"] == "running" or (
+            self.header["kind"] == "model" and self.header["status"] == "interrupted"
+            and status == "failed" and body.get("error")
+        ):
             self.header.update(status=status, ended=now())
             if self.header["kind"] == "model" and body.get("error"):
-                self.header["reason"] = {k: v for k, v in body["error"].items() if k in ("type", "code", "status_code")}
+                self.header["reason"] = {
+                    k: v for k, v in body["error"].items()
+                    if k in ("type", "code", "status_code", "provider_type", "message") and v is not None
+                }
             self.write(**body)
 
 
-def error_info(exc):
-    # Upstream exception strings can embed complete URLs, headers or internal server details.
+def provider_error_info(body: object) -> dict[str, str | int]:
+    """从上游返回的错误正文提取可读原因，不使用可能包含凭证的 SDK 异常字符串。
+
+    Args:
+        body: 上游响应 JSON、错误事件或非 JSON 错误正文。
+    """
+    error = body.get("error", body) if isinstance(body, dict) else body
+    if isinstance(error, str):
+        if isinstance(body, dict):
+            error = {**body, "message": error}
+        else:
+            return {"message": error}
+    if not isinstance(error, dict):
+        return {}
+    result = {}
+    for source, target in (("code", "code"), ("type", "provider_type"), ("message", "message")):
+        value = error.get(source)
+        if isinstance(value, str):
+            result[target] = value
+        elif source == "code" and isinstance(value, int):
+            result[target] = value
+    return result
+
+
+def error_info(exc: BaseException) -> dict[str, object]:
+    """提取可存入轨迹的结构化异常信息，不保存 SDK 拼接的异常字符串。
+
+    Args:
+        exc: 模型调用或工具执行中抛出的异常。
+    """
     if isinstance(exc, ModelRetry):
         return {"type": "ModelRetry", "message": exc.message}
-    return {"type": type(exc).__name__, "status_code": getattr(exc, "status_code", None)}
+    info = {"type": type(exc).__name__, "status_code": getattr(exc, "status_code", None)}
+    if isinstance(exc, ModelAPIError):
+        # SDK 也会把 HTTP 200 流中的 error 事件转换为 ModelAPIError。
+        body = clean(exc.body)
+        if isinstance(body, str) and len(body) > 4096:
+            body = {"body_omitted": "非 JSON 错误正文超过 4096 字符"}
+        info.update(provider_error_info(body))
+        if exc.provider_error_code is not None:
+            info["code"] = exc.provider_error_code
+        if exc.provider_error_type is not None:
+            info["provider_type"] = exc.provider_error_type
+        if body is not None:
+            info["body"] = body
+        if exc.in_stream:
+            info["in_stream"] = True
+    return info
 
 
 def failure_status(exc):
@@ -365,22 +416,31 @@ async def upstream_request(request: httpx.Request | httpx2.Request) -> None:
     request.extensions["moegal_trace"] = record
 
 
-async def upstream_response(response):
+async def upstream_response(response: httpx.Response | httpx2.Response) -> None:
+    """保存实际收到的上游响应，包括 HTTP 错误和已接收的 SSE 事件。
+
+    Args:
+        response: HTTP 客户端收到的响应；流式正文随 SDK 消费而记录。
+    """
     record = response.request.extensions.get("moegal_trace")
     if not record:
         return
     record.header["http_status"] = response.status_code
-    if "text/event-stream" not in response.headers.get("content-type", ""):
+    if response.is_error or "text/event-stream" not in response.headers.get("content-type", ""):
         await response.aread()
         try:
             data = clean(response.json())
         except ValueError:
             data = {"status_code": response.status_code}
+            if response.is_error and response.text:
+                if len(response.text) <= 4096:
+                    data["message"] = response.text
+                else:
+                    data["body_omitted"] = "非 JSON 错误正文超过 4096 字符"
         record.write(wire_response=data)
         if response.is_error:
-            error = data.get("error") if isinstance(data, dict) else None
-            record.finish("failed", error={"status_code": response.status_code,
-                                          "code": error.get("code") if isinstance(error, dict) else None})
+            record.finish("failed", error={"type": "UpstreamHTTPError", "status_code": response.status_code,
+                                          **provider_error_info(data)})
         return
 
     # Tap decoded bytes as the SDK consumes them. Preserve chunking, compression,

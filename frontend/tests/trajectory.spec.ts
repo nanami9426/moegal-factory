@@ -1,6 +1,56 @@
 import { expect } from "@playwright/test"
 import { test, sessionId } from "./chat-fixture"
 
+test("shows the upstream billing error on a failed reply and opens the response by default", async ({ page, history }) => {
+  const chat = history.save("你好", "")
+  const turn = chat.turns[0]
+  Object.assign(turn, { status: "failed", resumable: true, error: "upstream_quota_exceeded" })
+  const base = "/sessions/" + sessionId + "/trajectory"
+  const reason = { status_code: 429, code: "insufficient_quota", message: "余额不足，请充值" }
+  const common = { turn: turn.id, attempt: 1, step: 1, purpose: "回复", status: "failed", revision: 1,
+    kind: "model", source: "上游", wire_version: 1, image_count: 0 }
+  const first = { ...common, id: "a", label: "旧模型调用", reason: { status_code: 402 }, http_status: 402 }
+  const failed = { ...common, id: "b", label: "模型调用", reason, http_status: 429 }
+  const streamed = { ...common, id: "c", label: "流式模型调用", reason, http_status: 200 }
+  const legacy = { ...streamed, id: "d", status: "interrupted", label: "旧流式调用", reason: { type: "GeneratorExit" } }
+  const rows = [first, failed, streamed, legacy]
+  await page.route(url => url.pathname === base, route => route.fulfill({ json: { items: rows, before: null, cursor: 1 } }))
+  await page.route(url => url.pathname === base + "/events", route => route.fulfill({ contentType: "text/event-stream", body: "" }))
+  for (const row of rows) {
+    await page.route(url => url.pathname === base + "/" + row.id, route => route.fulfill({ json: { ...row, body: {
+      input: { messages: [{ role: "user", content: "你好" }] }, wire_images: [], error: row.reason,
+      ...(row.http_status === 200 ? { chunks: [{ error: reason }] } : { wire_response: { error: reason } }),
+    } } }))
+  }
+  await page.goto("/c/" + sessionId)
+  await expect(page.getByRole("alert")).toContainText("上游模型余额不足或额度已耗尽")
+  await expect(page.getByRole("button", { name: "继续回答" })).toBeVisible()
+  await page.getByRole("button", { name: "对话轨迹", exact: true }).click()
+  const panel = page.getByRole("complementary", { name: "对话轨迹" })
+  const model = panel.locator('[data-entry="b"]')
+  await expect(model.getByRole("button")).toContainText("HTTP 429 · insufficient_quota · 余额不足，请充值")
+  await model.getByRole("button").click()
+  await expect(model.getByRole("button", { name: "输出", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await expect(model.locator("details", { has: page.getByText("上游响应 JSON", { exact: true }) }).locator("pre"))
+    .toBeVisible()
+  await model.getByRole("button", { name: "输入", exact: true }).click()
+  await expect(model.getByText("你好", { exact: true })).toBeVisible()
+  await expect(model.getByText("错误", { exact: true })).toBeVisible()
+  const old = panel.locator('[data-entry="a"]')
+  await old.getByRole("button").click()
+  await expect(old.locator("pre", { hasText: "余额不足，请充值" })).toBeVisible()
+  const stream = panel.locator('[data-entry="c"]')
+  await expect(stream.getByRole("button")).toContainText("HTTP 200 · 错误 429")
+  await stream.getByRole("button").click()
+  await expect(stream.locator("details", { has: page.getByText("上游流式事件", { exact: true }) }).locator("pre"))
+    .toContainText("余额不足，请充值")
+  const oldStream = panel.locator('[data-entry="d"]')
+  await oldStream.getByRole("button").click()
+  await expect(oldStream.getByRole("button", { name: "输出", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await expect(oldStream.locator("details", { has: page.getByText("上游错误事件", { exact: true }) }).locator("pre"))
+    .toBeVisible()
+})
+
 test("follows a read_image result to its wire image and loads its bytes on demand", async ({ page, history }) => {
   const chat = history.save("这张图是什么", "像素图")
   const base = "/sessions/" + sessionId + "/trajectory"

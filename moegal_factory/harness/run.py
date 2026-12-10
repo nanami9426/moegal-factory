@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pydantic_ai import Agent, AgentRunResult, Conversation, UsageLimits
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import (
     ModelMessage, ModelRequest, ModelResponse, OperatorSource, OperatorText,
     TextPart, ToolCallPart, ToolReturnPart, UserPromptPart,
@@ -26,7 +27,7 @@ from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadRef
 from .compaction import ContextCompaction
 from .images import ImageContext, image_prompt
-from .trajectory import trace_scope
+from .trajectory import error_info, trace_scope
 from .shell import Execution
 from .policy import ExecutionPaused, ExecutionPolicy, ExecutionReminder, LocalDatePart
 
@@ -178,13 +179,20 @@ class ChatRun:
                     yield prepared
 
         with trace_scope(self.trace):
-            async with selected_tools() as prepared:
-                async with self.agent.run_stream_events(
-                    user_prompt, conversation=conversation, model=self.model, run_id=physical_id,
-                    toolsets=prepared, capabilities=self.capabilities, instructions=self.instructions,
-                    usage_limits=UsageLimits(request_limit=None), model_settings={"framing_announcement": "always"},
-                ) as events:
-                    yield events
+            try:
+                async with selected_tools() as prepared:
+                    async with self.agent.run_stream_events(
+                        user_prompt, conversation=conversation, model=self.model, run_id=physical_id,
+                        toolsets=prepared, capabilities=self.capabilities, instructions=self.instructions,
+                        usage_limits=UsageLimits(request_limit=None), model_settings={"framing_announcement": "always"},
+                    ) as events:
+                        yield events
+            except ModelAPIError as exc:
+                # 流开始后，真正的模型错误可能只传给消费事件的任务；
+                # SDK 的模型钩子只观察到生成器关闭，轨迹需要在这里补全原因。
+                if self.trace and self.trace.model_call:
+                    self.trace.model_call.finish("failed", error=error_info(exc))
+                raise
 
     async def answer_from_commands(
         self,

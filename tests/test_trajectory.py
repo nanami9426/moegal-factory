@@ -45,6 +45,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.files_root = Path(self.enterContext(TemporaryDirectory()))
         await self.enterAsyncContext(test_services(self.files_root))
         self.image_args = None
+        self.failure_response = None
         self.bodies = []
         self.pending = asyncio.Event()
         self.release = asyncio.Event()
@@ -66,6 +67,8 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
     async def upstream(self, request):
         data = json.loads(request.content)
         self.bodies.append(data)
+        if self.failure_response:
+            return self.failure_response()
         base = {"model": data["model"], "created": 1, "id": "answer"}
         if (len(self.bodies) == 1 and any(m.get("role") == "user" and m.get("content") == "重试 test-service"
                                           for m in data["messages"])):
@@ -239,6 +242,61 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await self.client.get(detail_path)).json()["body"]["redacted"])
             exported = (await self.client.get(detail_path + "/request.json")).raise_for_status().json()
             self.assertIn({"role": "user", "content": "重试 [已隐藏]"}, exported["messages"])
+
+    async def assert_quota_failure(
+        self, code: str | None, status: int, message: str, *, wire_status: int | None = None,
+    ) -> dict:
+        """核对模拟欠费后的轮次、轨迹和脱敏结果。"""
+        sid = str(uuid4())
+        base = "/sessions/" + sid
+        tid = str(uuid4())
+        (await self.client.put(base + "/turns/" + tid, json={"create_session": True, "message": "你好"})).raise_for_status()
+        async with asyncio.timeout(20):
+            while True:
+                turn, = (await self.client.get(base)).raise_for_status().json()["turns"]
+                if turn["status"] == "failed":
+                    break
+                await asyncio.sleep(.05)
+        self.assertEqual(turn["error"], "upstream_quota_exceeded")
+        self.assertTrue(turn["resumable"])
+        path = base + "/trajectory"
+        models = [r for r in (await self.client.get(path)).raise_for_status().json()["items"] if r["kind"] == "model"]
+        model, = models
+        self.assertEqual(len(self.bodies), 1)
+        self.assertEqual(model["status"], "failed")
+        self.assertEqual(model["http_status"], status if wire_status is None else wire_status)
+        self.assertEqual(model["reason"].get("code"), code)
+        self.assertEqual(model["reason"]["message"], message)
+        self.assertEqual(model["reason"]["status_code"], status)
+        detail = (await self.client.get(path + "/" + model["id"])).raise_for_status().json()
+        self.assertEqual(detail["body"]["error"]["message"], message)
+        self.assertNotIn("test-secret", str(detail))
+        self.assertNotIn("test-service", str(detail))
+        self.assertNotIn("opaque-signature", str(detail))
+        return detail["body"]
+
+    async def test_quota_http_error_is_visible_without_retry(self):
+        self.failure_response = lambda: httpx2.Response(429, json={"error": {
+            "code": "insufficient_quota", "type": "insufficient_quota",
+            "message": "余额不足 test-service test-secret", "signature": "opaque-signature"}})
+        body = await self.assert_quota_failure("insufficient_quota", 429, "余额不足 [已隐藏] [已隐藏]")
+        self.assertEqual(body["wire_response"]["error"]["message"], "余额不足 [已隐藏] [已隐藏]")
+
+    async def test_quota_plain_text_http_error_retains_body(self):
+        self.failure_response = lambda: httpx2.Response(402, text="Insufficient balance test-secret")
+        body = await self.assert_quota_failure(None, 402, "Insufficient balance [已隐藏]")
+        self.assertEqual(body["wire_response"]["message"], "Insufficient balance [已隐藏]")
+
+    async def test_quota_error_inside_stream_retains_event_and_reason(self):
+        event = {"error": {"code": "insufficient_quota", "type": "insufficient_quota",
+                           "message": "余额不足 test-secret", "signature": "opaque-signature"}}
+        partial = {"model": "deepseek-flash", "created": 1, "id": "answer", "object": "chat.completion.chunk",
+                   "choices": [{"index": 0, "delta": {"content": "已收到"}, "finish_reason": None}]}
+        self.failure_response = lambda: httpx2.Response(200, headers={"Content-Type": "text/event-stream"},
+            content="".join("data: " + json.dumps(data) + "\n\n" for data in (partial, event)).encode())
+        body = await self.assert_quota_failure("insufficient_quota", 429, "余额不足 [已隐藏]", wire_status=200)
+        self.assertEqual(body["chunks"][0]["choices"][0]["delta"]["content"], "已收到")
+        self.assertEqual(body["chunks"][1]["error"]["message"], "余额不足 [已隐藏]")
 
     async def test_interrupted_stream_keeps_received_events(self):
         sid = str(uuid4())

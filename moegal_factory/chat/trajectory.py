@@ -166,6 +166,10 @@ async def write_batch(db, changes, redact):
                              key, digest, source, pixels)
         safe_header = {k: redact(v) if k in ("label", "reason", "retry_reason", "call_id", "output_calls", "executions") else v
                        for k, v in header.items()}
+        # 列表和 SSE 只发送短错误摘要；先脱敏再截取，避免截断密钥导致无法匹配。
+        for field in ("reason", "retry_reason"):
+            if isinstance(reason := safe_header.get(field), dict):
+                safe_header[field] = {k: v[:500] if isinstance(v, str) else v for k, v in reason.items()}
         rows.append((key, header["id"], encode(safe_header), encode(body)))
         if data.get("chunks"):
             chunks.append((key, header["id"], delivery, encode(redact(data["chunks"]))))

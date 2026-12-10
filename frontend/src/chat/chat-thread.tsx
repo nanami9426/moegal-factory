@@ -203,6 +203,7 @@ export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unatt
                         <span>{turn.error === "context_window_full" ? "当前请求超过上下文窗口，请缩短提问或选择窗口更大的模型。"
                           : turn.error === "model_unavailable" ? "模型已不可用，请重新选择。"
                           : turn.error === "loop_detected" ? "检测到重复且没有进展的操作，已保存进度。"
+                          : turn.error === "upstream_quota_exceeded" ? "上游模型余额不足或额度已耗尽，执行进度已保存。请检查供应商账单或额度后继续回答。"
                           : turn.error === "upstream_retry_exhausted" ? "模型请求重试后仍未成功，已保存进度。"
                           : turn.error === "execution_paused" ? "执行已暂停，请核对已有结果后继续。"
                           : turn.error === "user_stopped" ? "用户已中止，已保存进度。"

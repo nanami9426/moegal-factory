@@ -80,7 +80,7 @@ class Turn(BaseModel):
     thinking_started_at: datetime | None = None
     error: Literal[
         "generation_failed", "model_unavailable", "context_window_full", "interrupted", "user_stopped",
-        "loop_detected", "upstream_retry_exhausted", "execution_paused",
+        "loop_detected", "upstream_retry_exhausted", "upstream_quota_exceeded", "execution_paused",
     ] | None = None
 
 

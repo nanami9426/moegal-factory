@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import (
-    ModelConnectionError, ModelHTTPError, ModelRequestTimeout, ModelRetry,
+    ModelConnectionError, ModelHTTPError, ModelQuotaExceededError, ModelRequestTimeout, ModelRetry,
     RetryModelRequest, UnexpectedModelBehavior,
 )
 from pydantic_ai.messages import DataCapabilityPart, InstructionCapabilityPart, ModelMessage, ModelRequest, OperatorSource, OperatorText
@@ -61,7 +61,15 @@ def turn_suffix(
         for message in messages[start:]
     ]
 
+def model_quota_error(error: BaseException) -> bool:
+    """仅在上游明确报告欠费或额度耗尽时归类为计费问题。"""
+    return isinstance(error, ModelQuotaExceededError) or (
+        isinstance(error, ModelHTTPError) and error.status_code == 402)
+
+
 def transient_model_error(error: BaseException) -> bool:
+    if model_quota_error(error):
+        return False
     return isinstance(error, (ModelConnectionError, ModelRequestTimeout, UnexpectedModelBehavior)) or (
         isinstance(error, ModelHTTPError) and (error.status_code in (408, 429) or error.status_code >= 500))
 

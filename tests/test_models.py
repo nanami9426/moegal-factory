@@ -257,12 +257,23 @@ class MultipleProvidersTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ModelContextTests(unittest.TestCase):
+    def test_identity_uses_only_the_upstream_model_name(self):
+        for option, expected in (
+            (ModelOption(id="deepseek::deepseek-flash", name="DeepSeek · DeepSeek-V4.1-Flash",
+                         provider_name="DeepSeek"), "你是DeepSeek-V4.1-Flash。"),
+            (ModelOption(id="test::model", name="Test · Model · Preview", provider_name="Test"),
+             "你是Model · Preview。"),
+            (ModelOption(id="test::model", name="", provider_name="Test"), "你是model。"),
+        ):
+            with self.subTest(option=option):
+                self.assertTrue(model_instructions(option).startswith(expected))
+
     def test_identity_and_switch_wording_with_an_intervening_task_update(self):
         a = ModelOption(id="a", name="模型 A")
         b = ModelOption(id="b", name="模型 B")
         c = ModelOption(id="c", name="模型 C")
         history = [ModelResponse(parts=[TextPart("我是 Claude。")], metadata={"moegal_model": a.model_dump()})]
-        self.assertTrue(model_instructions(b).startswith("你是 模型 B。"))
+        self.assertTrue(model_instructions(b).startswith("你是模型 B。"))
         history.append(ModelResponse(parts=[TextPart("后台任务完成。")],
                                      metadata={"moegal_model": b.model_dump(), "moegal_task_update": True}))
         self.assertEqual(last_user_model(history), a)
@@ -483,7 +494,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.status_code, 200)
         self.assertEqual(set(reply.json()), {"session_id", "reply"})
         self.assertEqual(self.chat_calls, [(TEST_MODEL_ID, ["你好"])])
-        self.assertIn("你是 Test · test-vision。", self.system_prompts[0])
+        self.assertIn("你是test-vision。", self.system_prompts[0])
         self.removed_model = TEST_MODEL_ID
         default_failure = await self.client.post("/chat", json={"message": "再试一次"})
         self.assertEqual(default_failure.status_code, 502)
@@ -534,9 +545,9 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
             (TEST_MODEL_ID, ["小夏"]), ("test::test-text", ["小夏", "慢一轮", notice]), (TEST_MODEL_ID, ["小冬"]),
         ])
         for instructions in (self.system_prompts[0], self.system_prompts[2]):
-            self.assertIn("你是 Test · Vision Model。", instructions)
+            self.assertIn("你是Vision Model。", instructions)
             self.assertNotIn("切换到", instructions)
-        self.assertIn("你是 Test · Text Model。", self.system_prompts[1])
+        self.assertIn("你是Text Model。", self.system_prompts[1])
         self.assertNotIn("切换到", self.system_prompts[1])
         switched = self.wire_messages[1]
         self.assertEqual(switched[-2:], [{"role": "user", "content": "慢一轮"},
@@ -549,7 +560,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.options["test::test-text"] = "Test · renamed provider model"
         await self.client.get("/models")
         (await self.client.post("/chat", json={"session_id": sid, "model": "test::test-text", "message": "继续"})).raise_for_status()
-        self.assertIn("你是 Test · renamed provider model。", self.system_prompts[-1])
+        self.assertIn("你是renamed provider model。", self.system_prompts[-1])
         self.assertNotIn("切换到", self.system_prompts[-1])
         self.assertIsNone((await self.client.get(f"/sessions/{sid}")).json()["turns"][-1]["switched_from"])
 
@@ -575,7 +586,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["status"] for t in turns], ["completed"] * 3)
         self.assertEqual([t["switched_from"] for t in turns], [None, turns[0]["model"], turns[1]["model"]])
         self.assertEqual(len(self.system_prompts), 3)
-        self.assertIn("你是 Test · 模型 C。", self.system_prompts[-1])
+        self.assertIn("你是模型 C。", self.system_prompts[-1])
         self.assertEqual(self.wire_messages[-1][-1], {"role": "user", "content": "模型已从 Test · Text Model 切换到 Test · 模型 C。"})
         self.assertNotIn("Test · Vision Model", self.system_prompts[-1])
 
