@@ -25,8 +25,7 @@ test("groups models by supplier in OpenAI, DeepSeek, other order", async ({ page
   const labels = page.locator(".model-menu .model-provider-label")
   const separators = page.locator(".model-menu [data-slot=dropdown-menu-separator]")
   await expect(labels).toHaveText(["OpenAI", "DeepSeek", "Other"])
-  await expect(separators).toHaveCount(2)
-  await expect(groups.locator("[data-slot=dropdown-menu-separator]")).toHaveCount(0)
+  await expect(separators).toHaveCount(0)
   for (const label of await labels.all()) {
     await expect(label).toHaveCSS("border-bottom-width", "0px")
     await expect(label).toHaveCSS("font-weight", "600")
@@ -46,7 +45,7 @@ test("groups models by supplier in OpenAI, DeepSeek, other order", async ({ page
   await page.getByRole("button", { name: `选择模型，当前为 ${openai.name}` }).click()
   await expect(page.getByRole("alert")).toContainText("部分供应商暂时不可用：OpenAI")
   await expect(page.locator(".model-menu .model-provider-label")).toHaveText(["DeepSeek", "Other"])
-  await expect(separators).toHaveCount(1)
+  await expect(separators).toHaveCount(0)
   await page.getByRole("menuitemradio", { name: "Shared", exact: true }).click()
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${deepseek.name}` })).toBeVisible()
 })

@@ -1,9 +1,8 @@
 import { ChevronDown } from "lucide-react"
-import { Fragment } from "react"
 import type { ModelOption } from "@/models/use-model-catalog"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel,
-  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
 
@@ -39,22 +38,19 @@ export function ModelSelector({ options, selected, loading, disabled, onRefresh,
       </DropdownMenuTrigger>
       <DropdownMenuContent className="model-menu" side="top" sideOffset={6} align="start">
         <DropdownMenuRadioGroup value={selected?.id ?? ""} onValueChange={onSelect}>
-          {sortedGroups.map(([key, group], index) => (
-            <Fragment key={key}>
-              {index > 0 && <DropdownMenuSeparator />}
-              <DropdownMenuGroup>
-                <DropdownMenuLabel className="model-provider-label">{group.name}</DropdownMenuLabel>
-                {group.models.map(model => {
-                  const prefix = `${group.name} · `
-                  const name = model.provider_id && model.name.startsWith(prefix) ? model.name.slice(prefix.length) : model.name
-                  return (
-                    <DropdownMenuRadioItem key={model.id} value={model.id} closeOnClick>
-                      {name}
-                    </DropdownMenuRadioItem>
-                  )
-                })}
-              </DropdownMenuGroup>
-            </Fragment>
+          {sortedGroups.map(([key, group]) => (
+            <DropdownMenuGroup key={key}>
+              <DropdownMenuLabel className="model-provider-label">{group.name}</DropdownMenuLabel>
+              {group.models.map(model => {
+                const prefix = `${group.name} · `
+                const name = model.provider_id && model.name.startsWith(prefix) ? model.name.slice(prefix.length) : model.name
+                return (
+                  <DropdownMenuRadioItem key={model.id} value={model.id} closeOnClick>
+                    {name}
+                  </DropdownMenuRadioItem>
+                )
+              })}
+            </DropdownMenuGroup>
           ))}
         </DropdownMenuRadioGroup>
         {!options.length && <p className="menu-status" role="status">{loading ? "正在获取模型…" : "暂无可选模型"}</p>}
