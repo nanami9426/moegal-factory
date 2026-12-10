@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from "react"
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import "./uploads.css"
 import { Download, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
@@ -119,7 +119,9 @@ function useImagePreview(
   return preview
 }
 
-export function ImageThumbnail({ file, endpoint, fallback }: { file: UploadRef; endpoint: string; fallback?: string }) {
+export function ImageThumbnail({ file, endpoint, fallback, caption }: {
+  file: UploadRef; endpoint: string; fallback?: string; caption?: ReactNode
+}) {
   const { request } = useAccount()
   const [open, setOpen] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -134,10 +136,13 @@ export function ImageThumbnail({ file, endpoint, fallback }: { file: UploadRef; 
   const label = file.image_index ? "图" + file.image_index : "图片"
   const ratio = file.width && file.height ? Math.min(2.3, Math.max(.8, file.width / file.height)) : 4 / 3
   return <>
-    <button type="button" className="image-thumbnail" style={{ "--preview-ratio": ratio } as CSSProperties}
+    <button type="button" className="image-preview-trigger" style={{ "--preview-ratio": ratio } as CSSProperties}
       aria-label={(failed ? "重新加载" : "查看") + label + " " + file.name}
       disabled={!url && !failed} onClick={() => failed ? setRetry(n => n + 1) : setOpen(true)}>
-      {url ? <img src={url} alt={label + " " + file.name} /> : <small>{failed ? "重试预览" : "加载图片…"}</small>}
+      <span className="image-thumbnail">
+        {url ? <img src={url} alt={label + " " + file.name} /> : <small>{failed ? "重试预览" : "加载图片…"}</small>}
+      </span>
+      {caption}
     </button>
     {open && createPortal(<div className="image-preview-overlay" role="dialog" aria-modal="true" aria-label={label + " " + file.name}
       onClick={() => setOpen(false)}>

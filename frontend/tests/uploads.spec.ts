@@ -27,7 +27,7 @@ test("uploads a binary draft, restores it on reload and sends it without text", 
   await expect(page.getByRole("button", { name: "复制提问" })).toHaveCount(0)
   await page.route("**/sessions/*/uploads", route => route.fulfill({ json: [ref] }))
   await page.getByRole("button", { name: "查看本对话文件" }).click()
-  await expect(page.getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
+  await expect(page.locator(".upload-manager").getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
 })
 
 test("numbers photos in selection order, previews them and blocks text-only models", async ({ page, history }) => {
@@ -121,7 +121,7 @@ for (const draftAvailable of [true, false]) {
     await expect(page.getByText("收到图片")).toBeVisible()
     await expect(card.getByRole("button", { name: "查看图1 reference.png" })).toBeEnabled()
     await expect(card.getByRole("link", { name: "下载 reference.png" })).toBeVisible()
-    await card.getByRole("button", { name: "查看图1 reference.png" }).click()
+    await card.getByText("图1：reference.png", { exact: true }).click()
     await expect(page.getByRole("dialog", { name: "图1 reference.png" })).toBeVisible()
     await page.keyboard.press("Escape")
     await page.reload()

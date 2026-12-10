@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
+import { readFile } from "node:fs/promises"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { expect, test as base, type Page } from "@playwright/test"
@@ -84,6 +85,29 @@ const test = base.extend<{ live: { ui: string; api: string } }>({
       lines.close()
     }
   },
+})
+
+test("previews a sent attachment after reload and downloads its original bytes only on request", async ({ page, live: { ui } }) => {
+  const filename = "场景设定.txt"
+  const original = Buffer.from("地点：海边车站\r\n时间：黄昏\r\n")
+  await page.request.post(ui + "/auth/register", { data: { username: "preview-user", password: "test-password" } })
+  await page.goto(ui)
+  await page.getByLabel("选择上传文件").setInputFiles({ name: filename, mimeType: "text/plain", buffer: original })
+  await page.getByRole("button", { name: "发送消息" }).click()
+  const downloadButton = page.getByRole("link", { name: "下载 " + filename })
+  await expect(downloadButton).toBeVisible()
+  await page.reload({ waitUntil: "domcontentloaded" })
+  let downloads = 0
+  page.on("download", () => downloads++)
+  await page.getByRole("button", { name: "预览 " + filename }).click()
+  await expect(page.getByRole("dialog").locator("pre")).toContainText("地点：海边车站")
+  await page.getByRole("button", { name: "关闭文件预览" }).click()
+  expect(downloads).toBe(0)
+  const downloading = page.waitForEvent("download")
+  await downloadButton.click()
+  const downloaded = await downloading
+  expect(downloaded.suggestedFilename()).toBe(filename)
+  expect(await readFile((await downloaded.path())!)).toEqual(original)
 })
 
 test("edits and cancels individual queued messages and completes the remaining replies after the page closes", async ({ page, request, live: { ui, api } }) => {

@@ -3,6 +3,7 @@ import { ChevronRight, Download, FileText } from "lucide-react"
 
 import { sessionPath, type BackgroundTask, type Turn, type UploadRef } from "./session"
 import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
+import { FilePreview } from "@/workspaces/file-preview"
 import type { ModelOption } from "@/models/use-model-catalog"
 import { CommandActivity } from "./command-activity"
 import { TaskActivity } from "./task-activity"
@@ -128,27 +129,26 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
     </span>
   </>
   if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
+  const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
+  const download = !provisional && <a className="attachment-download" href={endpoint} download={file.name}
+    title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={16} /></a>
   if (file.media_type) {
-    const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
     const draft = "/uploads/drafts/" + encodeURIComponent(file.id) + "/preview"
     const label = file.image_index ? "图" + file.image_index + "：" : ""
     return <div className="message-attachment image-attachment">
       <ImageThumbnail file={file} endpoint={provisional ? draft : endpoint + "/preview"}
-        fallback={provisional ? endpoint + "/preview" : undefined} />
-      <div className="image-attachment-footer">
-        <span className="attachment-details">
+        fallback={provisional ? endpoint + "/preview" : undefined}
+        caption={<span className="attachment-details image-attachment-footer">
           <span className="attachment-name" title={label + file.name}>{label}{file.name}</span>
           <span className="attachment-meta">{file.width}×{file.height} · {fileSize(file.size)}</span>
-        </span>
-        {!provisional && <a className="image-attachment-download" href={endpoint} download={file.name}
-          title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={15} /></a>}
-      </div>
+        </span>} />
+      {download}
     </div>
   }
-  return <a className="message-attachment" href={sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)}
-    download={file.name} title={"下载 " + file.name}>
-    {details}<Download className="attachment-download" size={15} aria-hidden="true" />
-  </a>
+  return <div className="message-attachment file-attachment">
+    <FilePreview file={file} endpoint={provisional ? undefined : endpoint}>{details}</FilePreview>
+    {download}
+  </div>
 }
 
 export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {

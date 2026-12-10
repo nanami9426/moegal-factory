@@ -12,7 +12,18 @@
 
 后续追问可以指定上一条消息的图1，或者较早消息中的图片。原件删除后仍显示原图号和删除状态。[模型如何收到图片](../backend/agent/context.md#图片输入与历史图片) · [多图网页测试](../../frontend/tests/uploads.spec.ts)
 
-例如，附上 `设定.docx` 并发送「请看看这份设定」，聊天记录会在这句话上方显示一张附件卡片，列出文件名、类型和大小。点击卡片即可下载原件。多个文件按发送顺序从上到下排列。只发文件时，消息里只显示附件卡片。[消息展示](../../frontend/src/chat/chat-thread.tsx)
+## 在聊天里预览文件
+
+发送后，点附件卡片或文件名可打开预览，点右侧的下载图标才会保存原件。预览窗口里按 Esc 或点关闭即可回到聊天。多个附件按发送顺序展示，只发文件时也能从聊天记录打开。[消息展示](../../frontend/src/chat/chat-thread.tsx)
+
+| 文件 | 预览方式 |
+| --- | --- |
+| Word、Excel、PowerPoint（DOCX、XLSX、PPTX），OpenDocument（ODT、ODS、ODP），RTF、CSV | 在浏览器本地用 officeParser 读取正文、表格和幻灯片。复杂版式以原件为准。 |
+| PDF、图片、音视频 | PDF 使用浏览器内置阅读器；图片可直接查看，音视频可用浏览器支持的编码播放。 |
+| 文本、代码、Markdown、JSON、HTML 等 | 显示原文，最多预览前 1 MiB。HTML 和脚本以文字显示。 |
+| 其他格式，如 ZIP、BLEND、旧版 DOC/XLS/PPT | 打开后显示「暂不支持此文件格式的预览」，仍可从卡片下载。 |
+
+例如，同时发送 `设定.docx` 和 `素材.zip`。点前者的文件名可以阅读设定正文，点后者会看到格式提示，两次操作都不会保存文件。关闭窗口，再点箭头即可下载对应原件。[文件预览](../../frontend/src/workspaces/file-preview.tsx) · [格式识别](../../frontend/src/workspaces/preview-formats.ts) · [浏览器验证用例](../../frontend/tests/file-preview.spec.ts)
 
 单文件最多 32 MiB，任何格式都可保存和下载。普通聊天的上传区仅供本聊天使用，删除聊天时一起清理。项目上传区供项目内各聊天共享，单独删除聊天会保留项目资料。同名原件会自动编号。删除原件后，旧消息的卡片显示「文件已删除」，已引用的文字随聊天记录保留。[上传组件](../../frontend/src/workspaces/uploads.tsx) · [容量与草稿保留时间](../backend/filesystem/uploads.md)
 
