@@ -23,6 +23,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 
 from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextWindowFull
+from ..harness.images import ImageContext
 from ..harness.run import ChatRun
 from ..harness.policy import CacheMonitors, ExecutionPaused, ExecutionReminder, transient_model_error
 from ..harness.trajectory import RunTrace
@@ -282,8 +283,9 @@ class Sessions:
                 # 同步 /chat 也要经过会话锁，避免确认中止后才发出新的前台命令。
                 async with self._edits.setdefault(key, asyncio.Lock()):
                     pass
+            images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, choice.supports_images)
             tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs, on_change=command_changed,
-                                  active_shells=self._active_shells, session_id=key, uploads=self.uploads)
+                                  active_shells=self._active_shells, session_id=key, uploads=self.uploads, images=images)
             previous = switched_from(last_user_model(conversation.messages), choice)
             run = ChatRun(
                 agent=agent,
@@ -298,6 +300,7 @@ class Sessions:
                 switched_from=previous,
                 compaction=await self.store.compaction(key, choice),
                 local_time=sent_at.astimezone(body.timezone),
+                images=images,
                 cache_monitor=self.cache_monitors.for_run(
                     key, choice.id, choice.name, files is not None, self.sandbox is not None),
             )
@@ -563,7 +566,7 @@ class Sessions:
                             raise ConversationConflict(key)
                         item = QueuedMessage(id=tid, user=body.message, model=choice, timezone=body.timezone.key, sent_at=sent_at)
                         scope = self._upload_scope(owner, key, files)
-                        async with self.uploads.admission(scope, upload_ids, self.store) as (refs, store):
+                        async with self.uploads.admission(scope, upload_ids, self.store, supports_images=choice.supports_images) as (refs, store):
                             item.attachments = refs
                             await store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump(mode="json")]})
                         detail.queued_messages.append(item)
@@ -578,6 +581,8 @@ class Sessions:
                                 executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
                     run = self._make_run(agent, owner, key, model, files, turn, record)
                     if existing:
+                        if not choice.supports_images and any(f.media_type and not f.deleted for f in existing.attachments):
+                            raise WorkspaceError(422, "当前模型不支持图片输入，请切换到视觉模型。")
                         turn.attachments = existing.attachments
                     return await self._start_turn(run, record, detail, turn, [] if existing else upload_ids)
                 # 模型查询可能等待上游；在锁外查询期间，用户仍可中止尚未入队的提问。
@@ -634,10 +639,11 @@ class Sessions:
 
         jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered,
                        timezone=turn.timezone) if self.sandbox else None
+        images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, turn.model.supports_images, tid)
         tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
                               executions=turn.executions, on_change=changed, jobs=jobs,
                               active_shells=self._active_shells, session_id=key, uploads=self.uploads,
-                              resuming=turn.attempt > 1)
+                              resuming=turn.attempt > 1, images=images)
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
         turn.resumable = True
@@ -645,6 +651,7 @@ class Sessions:
             agent, owner, key, model, turn.model, files, tools, jobs, context,
             local_time=(turn.sent_at or turn.created_at).astimezone(ZoneInfo(turn.timezone)),
             recovery=RecoveryStore(self.workspaces.pool, key, tid, turn.attempt),
+            images=images,
         )
 
     async def _start_turn(self, run: ChatRun, record: ConversationRecord | None, detail: SessionDetail | None,
@@ -662,7 +669,8 @@ class Sessions:
             else:
                 del metadata["moegal_queue"]
         scope = self._upload_scope(run.owner, key, run.files)
-        async with self.uploads.admission(scope, upload_ids, self.store, new_session=record is None) as (refs, store):
+        async with self.uploads.admission(scope, upload_ids, self.store, new_session=record is None,
+                                          supports_images=run.choice.supports_images) as (refs, store):
             turn.attachments = refs or turn.attachments
             run = replace(run, attachments=tuple(turn.attachments))
             metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")

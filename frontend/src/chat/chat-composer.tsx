@@ -2,7 +2,7 @@ import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefOb
 import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2 } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
-import { fileSize, useTransfers } from "@/workspaces/uploads"
+import { fileSize, ImageThumbnail, numberedAttachments, useTransfers } from "@/workspaces/uploads"
 import { useAccount } from "@/auth/session"
 import type { QueuedMessage, UploadRef } from "./session"
 
@@ -33,7 +33,7 @@ export function MessageQueue({ messages, onCancel, inputRef }: {
       <div className="message-queue-heading">待发送</div>
       <ol aria-label="待发送消息">
         {messages.map(item => <li key={item.id}>
-          <span className="queued-text">{item.user} {item.attachments?.map(f => f.name + (f.deleted ? "（已删除）" : "")).join("、")}</span>
+          <span className="queued-text">{item.user} {item.attachments?.map(f => (f.image_index ? "图" + f.image_index + "：" : "") + f.name + (f.deleted ? "（已删除）" : "")).join("、")}</span>
           <button type="button" aria-label="撤销" title="撤销并放回输入框" disabled={pending.has(item.id)}
             onClick={() => void cancel(item.id, true)}><Undo2 /></button>
           <button type="button" aria-label="删除" title="删除待发送消息" disabled={pending.has(item.id)}
@@ -57,6 +57,8 @@ interface ComposerProps {
   stopping: boolean
   onStop: () => void
   hasModel: boolean
+  supportsImages: boolean
+  sessionId: string | null
   children: ReactNode
   contextUsage: ReactNode
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -64,10 +66,16 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, children, contextUsage, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+export function ChatComposer({ draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, supportsImages, sessionId, children, contextUsage, inputRef, onDraft, onSend, onStop }: ComposerProps) {
   const { request } = useAccount()
-  const uploads = useTransfers("/uploads/drafts", f => setAttachments(items => [...items, f]))
+  const uploads = useTransfers("/uploads/drafts", (f, later) => setAttachments(items => {
+    const at = items.findIndex(item => later.includes(item.id))
+    return at < 0 ? [...items, f] : [...items.slice(0, at), f, ...items.slice(at)]
+  }))
   const hasContent = Boolean(draft.trim() || attachments.length)
+  const imageCount = attachments.filter(f => !!f.media_type).length
+  const imageError = attachments.find(f => f.image_error)?.image_error
+    || (imageCount > 12 ? "每条消息最多发送 12 张图片。" : imageCount && !supportsImages ? "当前模型不支持图片输入，请切换到视觉模型。" : "")
   const composing = useRef(false)
   const toolbarId = useId()
   const [dismissed, setDismissed] = useState(false)
@@ -110,17 +118,22 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
     <form onDragOver={uploads.drag} onDrop={uploads.drop} className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
       if (menu) void selectCommand()
-      else if (!submitting && hasModel && hasContent && !uploads.busy) onSend()
+      else if (!submitting && hasModel && hasContent && !uploads.busy && !imageError) onSend()
     }}>
       {error && <p className="chat-notice" role="alert">{error}</p>}
+      {imageError && <p className="chat-notice" role="alert">{imageError}</p>}
       {menu && <div id={toolbarId} className="slash-menu" role="toolbar" aria-label="聊天命令">
         <button type="button" disabled={commandDisabled} onClick={() => void selectCommand()}>
           <Minimize2 size={16} aria-hidden="true" /><span>压缩上下文</span><code>/compact</code>
         </button>
       </div>}
       {uploads.status}
-      {attachments.length > 0 && <div className="upload-chips">{attachments.map(f => <span className="upload-chip" key={f.id}>
-        <span>{f.name} · {fileSize(f.size)}</span><button type="button" aria-label={"移除 " + f.name} onClick={() => {
+      {attachments.length > 0 && <div className="upload-chips">{(uploads.busy
+        ? attachments.map(f => ({ ...f, image_index: undefined }))
+        : numberedAttachments(attachments)).map(f => <span className="upload-chip" key={f.id}>
+        {f.media_type && <ImageThumbnail file={f} endpoint={"/uploads/drafts/" + f.id + "/preview"}
+          fallback={sessionId ? "/sessions/" + sessionId + "/uploads/" + f.id + "/preview" : undefined} />}
+        <span>{f.image_index ? "图" + f.image_index + "：" : ""}{f.name} · {fileSize(f.size)}</span><button type="button" aria-label={"移除 " + f.name} onClick={() => {
           setAttachments(items => items.filter(item => item.id !== f.id))
           void request("/uploads/drafts/" + f.id, { method: "DELETE" }).catch(() => {})
         }}>×</button></span>)}</div>}
@@ -139,6 +152,20 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
             compositionEndedAt.current = performance.now()
           }}
           onKeyDown={onKeyDown}
+          onPaste={event => {
+            const clipboard = event.clipboardData
+            if (!clipboard) return
+            const files = Array.from(clipboard.files).filter(f => f.type.startsWith("image/"))
+            if (!files.length) {
+              for (const item of Array.from(clipboard.items)) {
+                if (item.kind === "file" && item.type.startsWith("image/")) {
+                  const file = item.getAsFile()
+                  if (file) files.push(file)
+                }
+              }
+            }
+            if (files.length) { uploads.paste(files); if (!clipboard.getData("text/plain")) event.preventDefault() }
+          }}
         />
         <InputGroupAddon align="block-end" className="composer-tools">
           {children}
@@ -150,7 +177,7 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
             {stopping ? <LoaderCircle className="spinner" /> : <Square size={15} fill="currentColor" />}
           </InputGroupButton> : <InputGroupButton
             type="submit" size="icon-sm" className="send-button" aria-label={menu ? "执行当前命令" : "发送消息"}
-            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || uploads.busy || !hasContent || !hasModel}
+            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || uploads.busy || !hasContent || !hasModel || !!imageError}
           >
             {submitting ? <LoaderCircle className="spinner" /> : busy || canStop ? <ListEnd /> : <ArrowUp />}
           </InputGroupButton>}

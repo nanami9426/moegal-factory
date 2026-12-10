@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import BinaryContent, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from tests.services import test_services
@@ -27,6 +27,8 @@ def reply(messages, info):
     if isinstance(part, UserPromptPart):
         if part.content == "工具":
             return ModelResponse(parts=[TextPart(",".join(t.name for t in info.function_tools) or "普通聊天")])
+        if part.content == "观察图片":
+            return ModelResponse(parts=[ToolCallPart("read_image", {"path": "render.png"})])
         if part.content in {"新建", "写入后断开"}:
             return ModelResponse(parts=[ToolCallPart("write_file", {"path": BRIEF, "content": "小夏", "expected_version": None})])
         return ModelResponse(parts=[ToolCallPart("read_file", {"path": BRIEF})])
@@ -37,6 +39,11 @@ def reply(messages, info):
             raise RuntimeError("simulated disconnect after file commit")
         return ModelResponse(parts=[TextPart("已有文件：" + part.model_response_object()["content"])])
     assert isinstance(part, ToolReturnPart), type(part)
+    if part.tool_name == "read_image":
+        from io import BytesIO
+        from PIL import Image
+        visual = next(item for item in part.content if isinstance(item, BinaryContent))
+        return ModelResponse(parts=[TextPart(str(Image.open(BytesIO(visual.data)).getpixel((0, 0))))])
     payload = part.model_response_object()
     if part.tool_name == "read_file":
         return ModelResponse(parts=[ToolCallPart("write_file", {
@@ -73,6 +80,32 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.base = "/workspaces/" + self.id
         self.files = await app.state.workspaces.open(self.owner, UUID(self.id))
         self.directory = self.root / self.owner / self.id
+
+    async def test_project_image_tool_snapshot_survives_file_changes(self):
+        from tests.test_images import png
+        from moegal_factory.harness.images import ImageContext
+        from moegal_factory.workspaces.uploads import UploadScope
+
+        red, blue = png("red"), png("blue")
+        target = self.directory / "render.png"
+        target.write_bytes(red)
+        result = (await self.a.post("/chat", json={"message": "观察图片", "workspace_id": self.id})).raise_for_status().json()
+        self.assertEqual(result["reply"], "(255, 0, 0)")
+        sid = result["session_id"]
+        images = ImageContext(app.state.sessions.uploads, UploadScope(self.owner, "project", self.id), sid, True)
+        target.write_bytes(blue)
+        listed = await images.list_images(0)
+        snapshot, = listed["images"]
+        self.assertEqual(snapshot["path"], "render.png")
+        ref = (await images.attachment(UUID(snapshot["id"])))[1]
+        self.assertEqual((await images.resolve(ref))[0], red)
+        _, second_ref = await images.snapshot("same.png", red)
+        self.assertEqual(ref.identifier, second_ref.identifier)
+        # 删除会话清理快照，但项目原文件保留。
+        (await self.a.delete("/sessions/" + sid)).raise_for_status()
+        self.assertEqual(target.read_bytes(), blue)
+        with self.assertRaises(WorkspaceError):
+            await images.resolve(ref)
 
     async def test_model_tools_across_restart_sessions_and_transports(self):
         self.assertEqual((await self.a.get("/workspaces")).json(), [self.project])
@@ -122,7 +155,8 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
                 (await self.a.get(session + "/events")).raise_for_status()
                 detail = (await self.a.get(session)).json()
                 for answer in (reply.json()["reply"], detail["turns"][0]["assistant"]):
-                    self.assertCountEqual(answer.split(",") if answer != "普通聊天" else [], expected | {"list_uploads", "read_upload"})
+                    self.assertCountEqual(answer.split(",") if answer != "普通聊天" else [],
+                                          expected | {"list_uploads", "read_upload", "list_images", "read_image"})
 
         sandbox.put.assert_not_called()
         sandbox.delete.assert_not_called()
@@ -137,10 +171,11 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.b.put(turn, json={**body, "create_session": True})).status_code, 404)
         self.assertEqual((await self.a.get(self.base + "/files")).json(), [])
         plain = (await self.a.post("/chat", json={"message": "工具"})).json()
-        self.assertEqual(set(plain["reply"].split(",")), {"list_uploads", "read_upload"})
+        self.assertEqual(set(plain["reply"].split(",")), {"list_uploads", "read_upload", "list_images", "read_image"})
         self.assertEqual((await self.a.post("/chat", json={**body, "session_id": plain["session_id"]})).status_code, 409)
         bound = (await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).json()
-        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory", "list_uploads", "read_upload"})
+        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory",
+                                                         "list_uploads", "read_upload", "list_images", "read_image"})
         continued = await self.a.post("/chat", json={"message": "工具", "session_id": bound["session_id"]})
         self.assertEqual(continued.json()["reply"], bound["reply"])
         conflict = await self.a.put("/sessions/" + bound["session_id"] + "/turns/" + str(uuid4()),
@@ -278,6 +313,10 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         (self.directory / "model.glb").write_bytes(b"\x00binary")
         self.assertIn("model.glb", [entry.name for entry in await self.files.list_directory()])
         self.assertEqual((await self.a.get(self.base + "/file?path=model.glb")).status_code, 415)
+        with self.assertRaises(WorkspaceError):
+            await self.files.read_image("link/secret")
+        with self.assertRaises(WorkspaceError):
+            await self.files.read_image("../outside.png")
         limit = await self.files.write_file("large", "x" * MAX_TEXT_BYTES, None)
         with self.assertRaises(WorkspaceError):
             await self.files.write_file("large", "x" * (MAX_TEXT_BYTES + 1), limit.version)

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel
+from filesystem_service.contracts import WorkspaceError
 
 
 class Execution(BaseModel):
@@ -123,3 +124,14 @@ class ShellTurn:
                 r.raise_for_status()
             except httpx.HTTPError:
                 logging.getLogger(__name__).warning("Sandbox cleanup deferred to the server lease")
+
+    async def read_image(self, path: str) -> bytes:
+        if not self.started:
+            raise WorkspaceError(404, "当前轮次尚未启动沙箱。")
+        try:
+            response = await self.client.get(self.path + "/image", params={"path": path}, timeout=30)
+        except httpx.RequestError:
+            raise WorkspaceError(503, "暂时无法读取沙箱图片。") from None
+        if not response.is_success:
+            raise WorkspaceError(response.status_code, "沙箱图片不存在、不可读取或超过大小上限。")
+        return response.content

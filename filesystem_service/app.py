@@ -144,6 +144,10 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     def read(owner: UUID, project: UUID, path: str):
         return workspace(owner, project).read_file(path)
 
+    @api.get(base + "/image")
+    def image(owner: UUID, project: UUID, path: str):
+        return Response(workspace(owner, project).read_image(path), media_type="application/octet-stream")
+
     @api.put(base + "/file")
     def write(owner: UUID, project: UUID, body: WriteText):
         return workspace(owner, project).write_file(body.path, body.content, body.expected_version)

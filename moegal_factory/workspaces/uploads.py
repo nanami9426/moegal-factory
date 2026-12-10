@@ -1,16 +1,18 @@
 """上传原件的账号、配额和生命周期。磁盘发布与删除均可在中断后重放。"""
 import asyncio
 import hashlib
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import PurePath
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from filesystem_service.contracts import WorkspaceError
 from filesystem_service.uploads import MAX_UPLOAD, SCOPE_LIMIT, upload_name
+from filesystem_service.images import MAX_TURN_IMAGES, inspect_image
 
 
 class UploadRef(BaseModel):
@@ -18,6 +20,49 @@ class UploadRef(BaseModel):
     name: str
     size: int
     deleted: bool = False
+    media_type: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    width: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    height: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    image_error: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    image_index: int | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+def upload_ref(row, **updates) -> UploadRef:
+    image = row["image_info"] or {}
+    return UploadRef(**{**dict(row), **(json.loads(image) if isinstance(image, str) else image), **updates})
+
+
+def numbered_images(refs: list[UploadRef], supports_images: bool) -> list[UploadRef]:
+    """按消息内的附件顺序编号，并在绑定原件前检查模型能力。"""
+    number = 0
+    result = []
+    for ref in refs:
+        if ref.image_error:
+            raise WorkspaceError(422, f"{ref.name}：{ref.image_error}")
+        if ref.media_type and not ref.deleted:
+            if not supports_images:
+                raise WorkspaceError(422, "当前模型不支持图片输入，请切换到视觉模型。")
+            number += 1
+            if number > MAX_TURN_IMAGES:
+                raise WorkspaceError(422, f"每条消息最多发送 {MAX_TURN_IMAGES} 张图片。")
+            ref = ref.model_copy(update={"image_index": number})
+        result.append(ref)
+    return result
+
+
+async def read_image_bytes(response: httpx.Response) -> bytes:
+    """从网关读取有界的图片原件，并始终释放响应流。"""
+    data = bytearray()
+    try:
+        async for chunk in response.aiter_bytes():
+            if len(data) + len(chunk) > MAX_UPLOAD:
+                raise WorkspaceError(413, "图片原件超过 32 MiB。")
+            data.extend(chunk)
+        return bytes(data)
+    except httpx.RequestError:
+        raise WorkspaceError(503, "暂时无法读取图片原件。") from None
+    finally:
+        await response.aclose()
 
 
 @dataclass(frozen=True)
@@ -104,11 +149,14 @@ class Uploads:
                     digest.update(chunk)
             if digest.hexdigest() != previous["digest"] or received != size:
                 raise WorkspaceError(409, "重试上传的文件内容已改变。")
-            return UploadRef(**previous)
+            return upload_ref(previous)
         try:
             async with asyncio.timeout(600):
                 response = await self.request("PUT", f"/staging/{owner}/{item}", params={"size": size}, content=chunks)
-            await self.pool.execute("UPDATE moegal_uploads SET state='draft',digest=$2 WHERE id=$1", item, response.json()["digest"])
+            data = response.json()
+            image = data.get("image", {})
+            await self.pool.execute("UPDATE moegal_uploads SET state='draft',digest=$2,image_info=$3 WHERE id=$1",
+                                    item, data["digest"], json.dumps(image))
         except BaseException:
             await self.pool.execute("UPDATE moegal_uploads SET state='deleting' WHERE id=$1", item)
             try:
@@ -116,10 +164,10 @@ class Uploads:
             except WorkspaceError:
                 pass
             raise
-        return UploadRef(id=item, name=name, size=size)
+        return UploadRef(id=item, name=name, size=size, **image)
 
     @asynccontextmanager
-    async def admission(self, scope, ids, store=None, *, new_session=False):
+    async def admission(self, scope, ids, store=None, *, new_session=False, supports_images: bool | None = None):
         """在同一数据库事务内绑定草稿和保存接收它的消息；磁盘发布可重试。
 
         Args:
@@ -127,6 +175,7 @@ class Uploads:
             ids: 按用户选择顺序排列的附件 ID。
             store: 当前聊天存储；面板直接发布时为空。
             new_session: 允许在本事务内创建尚不存在的普通会话。
+            supports_images: 聊天模型的视觉能力；文件面板不限制图片。
         """
         from ..chat.store import ChatStore, TransactionPool
 
@@ -162,7 +211,22 @@ class Uploads:
                 if row["kind"] is not None:
                     if (row["kind"], row["scope"]) != (scope.kind, scope.key):
                         raise WorkspaceError(404, "附件不在本聊天的文件目录中。")
-                    refs.append(UploadRef(**row))
+                if row["image_info"] is None:
+                    # 老附件尚未记录格式；持行锁读取，避免同名重传改变原件。
+                    response = None
+                    if row["state"] in ("draft", "publishing"):
+                        try:
+                            response = await self.request("GET", f"/staging/{scope.owner}/{item}", stream=True)
+                        except WorkspaceError as exc:
+                            if row["state"] != "publishing" or exc.status != 404:
+                                raise
+                    if response is None:
+                        response = await self.request("GET", scope.url + "/file", params={"name": row["name"]}, stream=True)
+                    image = await asyncio.to_thread(inspect_image, await read_image_bytes(response))
+                    await db.execute("UPDATE moegal_uploads SET image_info=$2 WHERE id=$1", row["id"], json.dumps(image))
+                    row = {**dict(row), "image_info": json.dumps(image)}
+                if row["kind"] is not None:
+                    refs.append(upload_ref(row))
                     continue
                 used += row["size"]
                 if used > SCOPE_LIMIT:
@@ -183,7 +247,9 @@ class Uploads:
                 newly_bound.append(row["id"])
                 await db.execute("UPDATE moegal_uploads SET kind=$2,scope=$3,name=$4,state='publishing' WHERE id=$1",
                                  row["id"], scope.kind, scope.key, name)
-                refs.append(UploadRef(id=row["id"], name=name, size=row["size"]))
+                refs.append(upload_ref(row, name=name))
+            if supports_images is not None:
+                refs = numbered_images(refs, supports_images)
             try:
                 for item in newly_bound:
                     await self.request("PUT", f"{scope.url}/{item}/reservation")
@@ -230,7 +296,25 @@ class Uploads:
     async def list(self, scope):
         rows = await self.pool.fetch("""SELECT * FROM moegal_uploads WHERE owner=$1 AND kind=$2 AND scope=$3
             AND state IN ('ready','publishing') ORDER BY created,id""", scope.owner, scope.kind, scope.key)
-        return [UploadRef(**row) for row in rows]
+        return [upload_ref(row) for row in rows]
+
+    async def draft_bytes(self, owner: str, item: UUID) -> bytes:
+        async with self.pool.acquire() as db, db.transaction():
+            exists = await db.fetchval("""SELECT 1 FROM moegal_uploads WHERE owner=$1 AND id=$2
+                AND state='draft' AND created > now()-interval '24 hours' FOR SHARE""", owner, str(item))
+            if not exists:
+                raise WorkspaceError(404, "草稿已删除或过期。")
+            response = await self.request("GET", f"/staging/{owner}/{item}", stream=True)
+            return await read_image_bytes(response)
+
+    async def image_bytes(self, scope: UploadScope, item: UUID) -> tuple[str, bytes]:
+        digest = await self.pool.fetchval("""SELECT digest FROM moegal_uploads WHERE owner=$1 AND kind=$2
+            AND scope=$3 AND id=$4 AND state IN ('ready','publishing')""", scope.owner, scope.kind, scope.key, str(item))
+        name, response = await self.resource(scope, item, "file")
+        data = await read_image_bytes(response)
+        if digest and hashlib.sha256(data).hexdigest() != digest:
+            raise WorkspaceError(415, "图片原件内容已改变，无法校验。")
+        return name, data
 
     async def resource(self, scope, item, operation, *, offset=0):
         """校验归属并打开原件，保持文件引用与本次读取一致。
@@ -271,6 +355,9 @@ class Uploads:
             await self.pool.execute("DELETE FROM moegal_upload_cleanup WHERE owner=$1 AND session_id=$2", owner, key)
 
     async def recover(self):
+        # 同步首轮若在保存会话前崩溃，清理没有会话记录的临时快照。
+        await self.pool.execute("""DELETE FROM moegal_image_snapshots s WHERE s.created < now()-interval '24 hours'
+            AND NOT EXISTS(SELECT 1 FROM moegal_conv_records r WHERE r.conversation_id=s.session_id AND r.scope=s.owner)""")
         await self.pool.execute("""UPDATE moegal_uploads SET state='deleting' WHERE
             (state='draft' AND created < now()-interval '24 hours') OR
             (state='receiving' AND created < now()-interval '1 hour') OR

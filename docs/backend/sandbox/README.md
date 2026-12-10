@@ -24,7 +24,7 @@ Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspa
 
 普通聊天的前台临时目录仅在本轮复用，后台任务各自使用独立临时目录。项目聊天的前后台沙箱都读写同一项目卷，容器回收后，已写入的文件仍可在[项目文件面板](../../frontend/projects.md)打开。
 
-项目的前台沙箱持有独占租约，直到本轮沙箱释放。这期间文件面板可能提示工作区正在使用，Agent 应通过 `run_command` 完成本轮剩余的项目文件操作。后台任务允许文件面板同时访问，项目删除则要等占用该目录的沙箱回收。[文件网关锁](../../../filesystem_service/locking.py) · [项目删除流程](../filesystem/README.md#会话绑定与项目删除)
+项目的前台沙箱持有独占租约，直到本轮沙箱释放。这期间文件面板可能提示工作区正在使用，Agent 应通过 `run_command` 完成本轮剩余的项目文件操作。模型使用 `read_image` 观察渲染结果时也通过同一沙箱的只读接口取得图片字节，不绕过租约，不经过截断的 stdout。后台任务允许文件面板同时访问，项目删除则要等占用该目录的沙箱回收。[文件网关锁](../../../filesystem_service/locking.py) · [项目删除流程](../filesystem/README.md#会话绑定与项目删除)
 
 上传原件位于独立目录，沙箱将它只读挂载到 `/workspace/user_upload/`。例如，命令可把项目素材读入后将处理结果写到项目工作目录。普通聊天的临时目录回收后，已上传的原件仍随聊天保留。[挂载与校验](../../../sandbox_service/runtime.py) · [原件归属与生命周期](../filesystem/uploads.md)
 

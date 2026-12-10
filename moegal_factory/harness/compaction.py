@@ -22,6 +22,7 @@ from ..chat.jobs import TaskEvent
 from ..models.catalog import ModelOption
 from .task_history import TaskOverview, bounded_task_history
 from .policy import LocalDatePart
+from .images import image_count
 from .trajectory import error_info, failure_status
 
 
@@ -39,6 +40,7 @@ class CompactionStats(BaseModel):
 
 SUMMARY_FOCUS = ("用中文写一份供下一步直接使用的简短摘要。保留用户目标和约束、已作决定、"
                  "文件路径和版本、关键工具结果和错误，以及尚待验证或完成的工作。"
+                 "保留相关图片的轮次、图号、附件 ID 和已经得到的视觉结论；旧图可用 list_images、read_image 找回。"
                  "只写继续当前工作需要的后台任务 ID 和状态。旧任务概况和明细会单独提供。")
 
 
@@ -95,9 +97,15 @@ def _prune(messages: list[ModelMessage], cutoff: int, transcript: list[ModelMess
     return result, keep
 
 
-def _tail_start(messages: list[ModelMessage], window: int, fraction: float) -> int:
+def _tail_start(messages: list[ModelMessage], window: int, fraction: float, *, supports_images: bool = False) -> int:
     # Keep at least the newest request/response, even for very short manual sessions.
     counts = estimate_message_tokens(messages)
+    # 供应商实际用量已包含此前图片；这里只为尚无响应的尾部补保守视觉预算。
+    if supports_images:
+        last = next((i for i in reversed(range(len(messages)))
+                     if isinstance(messages[i], ModelResponse) and messages[i].usage.input_tokens), -1)
+        for i in range(last + 1, len(messages)):
+            counts[i] += image_count(messages[i:i + 1]) * 1024
     tokens = max(1, int(min(window, sum(counts)) * fraction))
     index = len(messages)
     while index and tokens > 0:
@@ -150,7 +158,10 @@ class ContextCompaction(AbstractCapability):
             return messages
         window = self.choice.context_window or resolve_context_window(model) or DEFAULT_CONTEXT_WINDOW
         threshold = min(int(window * .8), window - ((settings or {}).get("max_tokens") or 0))
-        before = estimate_context_tokens(messages, model_request_parameters=params)
+        last = next((i for i in reversed(range(len(messages)))
+                     if isinstance(messages[i], ModelResponse) and messages[i].usage.input_tokens), -1)
+        before = (estimate_context_tokens(messages, model_request_parameters=params)
+                  + (image_count(messages[last + 1:]) * 1024 if self.choice.supports_images else 0))
         if trigger == "auto" and before < threshold:
             return messages
         event = self.trace.start("compaction", {"auto": "自动压缩", "manual": "手动压缩", "overflow": "超窗压缩"}[trigger],
@@ -180,8 +191,12 @@ class ContextCompaction(AbstractCapability):
     async def _reduce(self, messages, model, trigger, params, usage, window, threshold, before, transcript):
         # Manual invocation also works below pressure. Keep roughly the newest fifth
         # of a short conversation, or 16% of the window for a long one.
-        size = estimate_token_count(messages)
-        cutoff = _tail_start(messages, window, .08 if trigger == "overflow" else .16)
+        def estimated(values):
+            return estimate_token_count(values) + (image_count(values) * 1024 if self.choice.supports_images else 0)
+
+        size = estimated(messages)
+        cutoff = _tail_start(messages, window, .08 if trigger == "overflow" else .16,
+                             supports_images=self.choice.supports_images)
         if trigger == "manual":
             last_user = next((i for i in reversed(range(len(messages))) if isinstance(messages[i], ModelRequest)
                               and any(isinstance(p, UserPromptPart) for p in messages[i].parts)), 0)
@@ -190,7 +205,7 @@ class ContextCompaction(AbstractCapability):
             return messages
         reduced, keep = _prune(messages, cutoff, transcript if transcript is not None else messages,
                                min(window // 100, 1024))
-        pruned_size = estimate_token_count(reduced)
+        pruned_size = estimated(reduced)
         needs_summary = trigger != "auto" or before - (size - pruned_size) >= threshold
         if needs_summary and any(isinstance(m, ModelResponse) for m in reduced[:len(reduced) - keep]):
             strategy = SummarizingCompaction(keep_messages=keep, preserve_first_user_message=False,
@@ -208,12 +223,12 @@ class ContextCompaction(AbstractCapability):
             else:
                 if summary != reduced:
                     summary = _carry_events_and_prompt(reduced, summary)
-                    if estimate_token_count(summary) < pruned_size:
+                    if estimated(summary) < pruned_size:
                         reduced = summary
             finally:
                 if usage is not None:
                     usage.incr(summary_usage)
-        reclaimed = size - estimate_token_count(reduced)
+        reclaimed = size - estimated(reduced)
         if reclaimed <= 0 and reduced != messages:
             # The generic estimator omits capability frames, including all the UUIDs
             # in them. Folding short receipts can save space on the wire alone.
@@ -224,7 +239,8 @@ class ContextCompaction(AbstractCapability):
         # Earlier provider usage measured the uncompressed prefix. The first actual
         # response to this view supplies a fresh measurement on the next request.
         reduced = [replace(m, usage=RequestUsage()) if isinstance(m, ModelResponse) else m for m in reduced]
-        after = estimate_context_tokens(reduced, model_request_parameters=params)
+        after = (estimate_context_tokens(reduced, model_request_parameters=params)
+                 + (image_count(reduced) * 1024 if self.choice.supports_images else 0))
         # Calibrate with the provider when it reported additional request overhead
         # or tokenized the old text more densely/sparsely than the estimator.
         after = (after + before - size if before >= size else round(before * after / max(size, 1)))

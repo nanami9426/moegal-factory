@@ -1,4 +1,5 @@
 """只接收 Harness 已鉴权的上传请求。暂存和原件都位于沙箱可写目录之外。"""
+import asyncio
 import codecs
 import errno
 import hashlib
@@ -16,6 +17,7 @@ from starlette.background import BackgroundTask
 
 from .contracts import WorkspaceError
 from .files import path_parts, upload_folder
+from .images import inspect_image
 
 MAX_UPLOAD = 32 * 1024 * 1024
 SCOPE_LIMIT = 256 * 1024 * 1024
@@ -82,7 +84,17 @@ def upload_router() -> APIRouter:
             raise
         finally:
             temporary.unlink(missing_ok=True)
-        return {"size": written, "digest": digest.hexdigest()}
+        image = await asyncio.to_thread(lambda: inspect_image(destination.read_bytes()))
+        return {"size": written, "digest": digest.hexdigest(), "image": image}
+
+    @router.get("/staging/{owner}/{item}")
+    def read_draft(owner: UUID, item: UUID, request: Request):
+        target = request.app.state.root / ".uploads" / "draft" / str(owner) / str(item)
+        if not target.is_file():
+            raise WorkspaceError(404, "草稿已删除或过期。")
+        stream = target.open("rb")
+        return StreamingResponse(iter(lambda: stream.read(64 * 1024), b""),
+                                 media_type="application/octet-stream", background=BackgroundTask(stream.close))
 
     def release(root, owner, item):
         # 日志先于跨目录复制落盘，崩溃后可按草稿 ID 找回未发布的配额占用。

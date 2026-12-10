@@ -15,6 +15,7 @@ import { TaskSidebar } from "@/chat/task-sidebar"
 import { Trajectory } from "./trajectory"
 import { TaskActionDialog, type TaskAction } from "@/chat/task-action-dialog"
 import { ModelSelector } from "@/models/model-selector"
+import { supportsImages } from "@/models/use-model-catalog"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/chat/use-chat"
 import { ProjectPicker } from "@/workspaces/projects"
@@ -163,6 +164,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
             canStop={chat.compactPending || !!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
             stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
+            supportsImages={supportsImages(chat.selectedModel)} sessionId={chat.sessionId}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
             contextUsage={<ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} lastCompaction={chat.lastCompaction}
               newChat={showWelcome} selectedModelId={chat.selectedModel?.id} />}

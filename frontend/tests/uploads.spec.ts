@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test"
-import { flash, sessionFrom, test, turnRoute } from "./chat-fixture"
+import { chooseModel, flash, pro, sessionFrom, test, turnRoute } from "./chat-fixture"
 
 test("uploads a binary draft, restores it on reload and sends it without text", async ({ page, history }) => {
   const ref = { id: crypto.randomUUID(), name: "设定.bin", size: 3 }
@@ -28,6 +28,67 @@ test("uploads a binary draft, restores it on reload and sends it without text", 
   await page.route("**/sessions/*/uploads", route => route.fulfill({ json: [ref] }))
   await page.getByRole("button", { name: "查看本对话文件" }).click()
   await expect(page.getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
+})
+
+test("numbers photos in selection order, previews them and blocks text-only models", async ({ page, history }) => {
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII=", "base64")
+  const refs = ["first.png", "second.png"].map(name => ({ id: crypto.randomUUID(), name, size: bytes.length,
+    media_type: "image/png", width: 1, height: 1 }))
+  let releaseFirst!: () => void
+  const delayed = new Promise<void>(resolve => { releaseFirst = resolve })
+  await page.route("**/uploads/drafts?**", async route => {
+    const name = new URL(route.request().url()).searchParams.get("name")
+    if (name === refs[0].name) await delayed
+    return route.fulfill({ status: 201, json: refs.find(ref => ref.name === name) })
+  })
+  await page.route(/\/uploads\/.*\/preview(?:\?.*)?$/, route => route.fulfill({ contentType: "image/png", body: bytes }))
+  await page.route(turnRoute, route => {
+    const body = route.request().postDataJSON()
+    expect(body.attachment_ids).toEqual(refs.map(ref => ref.id))
+    expect(body.model).toBe(flash.id)
+    const detail = history.save(body.message, "看到了两张图片", flash, sessionFrom(route), new URL(route.request().url()).pathname.split("/").pop()!)
+    detail.turns[0].attachments = refs.map((ref, index) => ({ ...ref, image_index: index + 1 }))
+    return route.fulfill({ status: 202, json: detail })
+  })
+  await page.goto("/")
+  await page.getByLabel("选择上传文件").setInputFiles(refs.map(ref => ({ name: ref.name, mimeType: ref.media_type, buffer: bytes })))
+  await expect(page.getByRole("button", { name: "查看图片 second.png" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "发送消息" })).toBeDisabled()
+  releaseFirst()
+  await expect(page.getByText(/图1：first.png/)).toBeVisible()
+  await expect(page.getByText(/图2：second.png/)).toBeVisible()
+  await page.getByRole("button", { name: "查看图1 first.png" }).click()
+  await expect(page.getByRole("dialog", { name: "图1 first.png" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await chooseModel(page, pro.name)
+  await expect(page.getByText("当前模型不支持图片输入，请切换到视觉模型。")).toBeVisible()
+  await expect(page.getByRole("button", { name: "发送消息" })).toBeDisabled()
+  await chooseModel(page, flash.name)
+  await page.getByRole("button", { name: "发送消息" }).click()
+  await expect(page.getByText("看到了两张图片")).toBeVisible()
+  const cards = page.getByRole("list", { name: "本条消息的附件" }).getByRole("listitem")
+  await expect(cards.nth(0)).toContainText("图1：first.png")
+  await expect(cards.nth(1)).toContainText("图2：second.png")
+})
+
+test("pastes an image and keeps its draft after reload", async ({ page }) => {
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII=", "base64")
+  const ref = { id: crypto.randomUUID(), name: "clipboard.png", size: bytes.length, media_type: "image/png", width: 1, height: 1 }
+  await page.route("**/uploads/drafts?**", route => route.fulfill({ status: 201, json: ref }))
+  await page.route(/\/uploads\/.*\/preview(?:\?.*)?$/, route => route.fulfill({ contentType: "image/png", body: bytes }))
+  await page.goto("/")
+  const input = page.getByRole("textbox", { name: "消息" })
+  const data = await page.evaluateHandle(({ name, bytes }) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([new Uint8Array(bytes)], name, { type: "image/png" }))
+    return transfer
+  }, { name: ref.name, bytes: [...bytes] })
+  await input.evaluate((element, clipboardData) => {
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }))
+  }, data)
+  await expect(page.getByRole("button", { name: "查看图1 clipboard.png" })).toBeEnabled()
+  await page.reload()
+  await expect(page.getByText(/图1：clipboard.png/)).toBeVisible()
 })
 
 for (const width of [1280, 375]) {

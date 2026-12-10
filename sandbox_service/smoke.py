@@ -1,4 +1,5 @@
 """On-host integration checks in two disposable projects. Run with the coordinator venv."""
+import base64
 import time
 from concurrent.futures import ThreadPoolExecutor
 import shutil
@@ -87,6 +88,12 @@ def main():
         check = execute(ephemeral, "pwd; id -u; ls -A; echo local > temporary").json()
         assert check["stdout"].splitlines() == ["/workspace", str(user.pw_uid)], check
         assert execute(ephemeral, "cat temporary").json()["stdout"] == "local\n"
+        image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII="
+        assert execute(ephemeral, f"printf '%s' '{image}' | base64 -d > render.png; ln -s render.png render-link.png").json()["exit_code"] == 0
+        assert client.get(ephemeral + "/image", params={"path": "render.png"}).raise_for_status().content == base64.b64decode(image)
+        assert client.get(ephemeral + "/image", params={"path": "render-link.png"}).status_code == 404
+        assert client.get(ephemeral + "/image", params={"path": "../render.png"}).status_code == 404
+        assert client.get(ephemeral.replace(owner, other, 1) + "/image", params={"path": "render.png"}).status_code == 404
         second = new(owner)
         parallel = execute(second, "test ! -e temporary")
         if config.foreground_slots > 1:

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import unittest
 from unittest.mock import patch
@@ -157,13 +158,82 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_catalog_refresh_and_defaults(self):
         catalog = (await self.client.get("/models")).json()
         self.assertEqual(catalog["default_model"], DEFAULT_MODEL)
-        self.assertEqual(catalog["models"], [{"id": k, "name": v} for k, v in self.options.items()])
+        self.assertEqual(catalog["models"], [{"id": k, "name": v, "supports_images": k == DEFAULT_MODEL}
+                                             for k, v in self.options.items()])
         self.options = {"new-model": None}
         self.assertEqual((await self.client.get("/models")).json(), {
-            "default_model": "new-model", "models": [{"id": "new-model", "name": "new-model"}],
+            "default_model": "new-model", "models": [{"id": "new-model", "name": "new-model", "supports_images": False}],
         })
         self.options = {}
         self.assertEqual((await self.client.get("/models")).json(), {"default_model": None, "models": []})
+
+    async def test_images_admission_preview_history_and_model_switch(self):
+        from tests.test_images import png
+
+        first, second = png("red"), png("blue")
+        refs = []
+        for name, raw in (("first.png", first), ("brief.txt", b"note"), ("second.png", second)):
+            response = await self.client.post("/uploads/drafts", params={"name": name, "size": len(raw)}, content=raw)
+            refs.append(response.raise_for_status().json())
+        self.assertEqual(refs[0]["media_type"], "image/png")
+        self.assertNotIn("media_type", refs[1])
+        preview = await self.client.get(f"/uploads/drafts/{refs[0]['id']}/preview")
+        self.assertEqual(preview.raise_for_status().headers["content-type"], "image/png")
+        ids = [ref["id"] for ref in refs]
+        path = f"/sessions/{uuid4()}"
+        turn = path + "/turns/" + str(uuid4())
+        body = {"create_session": True, "message": "慢一轮", "attachment_ids": ids}
+        rejected = await self.client.put(turn, json={**body, "model": "deepseek-v4-pro"})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual((await self.client.get(f"/uploads/drafts/{ids[0]}/preview")).status_code, 200)
+        admitted = await self.client.put(turn, json={**body, "model": DEFAULT_MODEL})
+        self.assertEqual([f.get("image_index") for f in admitted.raise_for_status().json()["turns"][0]["attachments"]],
+                         [1, None, 2])
+        pool = app.state.sessions.workspaces.pool
+        third = png("green")
+        queued_id = str(uuid4())
+        try:
+            await asyncio.wait_for(self.slow_started.wait(), 10)
+            checkpoints = await pool.fetch("SELECT frontier,settled FROM moegal_run_checkpoints")
+            self.assertTrue(checkpoints)
+            persisted = "".join((row["frontier"] or "") + (row["settled"] or "") for row in checkpoints)
+            self.assertIn("moegal-image://upload/", persisted)
+            self.assertNotIn(base64.b64encode(first).decode(), persisted)
+            queued_ref = (await self.client.post("/uploads/drafts", params={"name": "third.png", "size": len(third)},
+                                                 content=third)).raise_for_status().json()
+            queued = await self.client.put(path + "/turns/" + queued_id, json={
+                "attachment_ids": [queued_ref["id"]], "model": DEFAULT_MODEL,
+            })
+            self.assertEqual(queued.raise_for_status().json()["queued_messages"][0]["attachments"][0]["image_index"], 1)
+        finally:
+            self.resume.set()
+        (await self.client.get(path + "/events")).raise_for_status()
+        detail = (await self.client.get(path)).raise_for_status().json()
+        self.assertEqual(detail["turns"][0]["status"], "completed")
+        self.assertEqual(detail["turns"][0]["user"], body["message"])
+        self.assertEqual([f.get("image_index") for f in detail["turns"][0]["attachments"]], [1, None, 2])
+        self.assertEqual(detail["turns"][1]["user"], "")
+        self.assertEqual(detail["turns"][1]["attachments"][0]["image_index"], 1)
+
+        def pixels(messages):
+            return [base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                    for message in messages if isinstance(message.get("content"), list)
+                    for part in message["content"] if part["type"] == "image_url"]
+        self.assertIn([first, second], [pixels(messages) for messages in self.wire_messages])
+        self.assertIn([first, second, third], [pixels(messages) for messages in self.wire_messages])
+        entries = await pool.fetch("SELECT message FROM moegal_conv_messages")
+        saved = "".join(row["message"] for row in entries)
+        self.assertIn("moegal-image://upload/", saved)
+        self.assertNotIn(base64.b64encode(first).decode(), saved)
+        self.assertEqual((await self.client.get(f"{path}/uploads/{ids[0]}/preview")).status_code, 200)
+        await self.client.delete(f"{path}/uploads/{ids[0]}")
+        self.assertEqual((await self.client.get(f"{path}/uploads/{ids[0]}/preview")).status_code, 404)
+        sid = path.split("/")[-1]
+        (await self.client.post("/chat", json={"session_id": sid, "model": "deepseek-v4-pro", "message": "继续"})).raise_for_status()
+        self.assertEqual(pixels(self.wire_messages[-1]), [])
+        (await self.client.post("/chat", json={"session_id": sid, "model": DEFAULT_MODEL, "message": "再看看"})).raise_for_status()
+        self.assertEqual(pixels(self.wire_messages[-1]), [second, third])
+        self.assertTrue((await self.client.get(path)).json()["turns"][0]["attachments"][0]["deleted"])
 
     async def test_legacy_chat_works_during_catalog_failure(self):
         self.catalog_down = True

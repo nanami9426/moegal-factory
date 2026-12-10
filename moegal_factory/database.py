@@ -30,6 +30,7 @@ async def initialize(pool: asyncpg.Pool):
                 created timestamptz NOT NULL DEFAULT now()
             );
             CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_request ON moegal_uploads(owner,request_key);
+            ALTER TABLE moegal_uploads ADD COLUMN IF NOT EXISTS image_info jsonb;
             CREATE INDEX IF NOT EXISTS moegal_upload_scope ON moegal_uploads(owner,kind,scope);
             CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_name ON moegal_uploads(owner,kind,scope,lower(name));
             CREATE TABLE IF NOT EXISTS moegal_session_upload_dirs (

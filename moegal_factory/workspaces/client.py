@@ -32,6 +32,10 @@ class WorkspaceFiles:
         response = await self.request("GET", "/file", params={"path": path})
         return TextFile.model_validate(response.json())
 
+    async def read_image(self, path: str) -> bytes:
+        response = await self.request("GET", "/image", params={"path": path})
+        return response.content
+
     async def write_file(self, path: str, content: str, expected_version: str | None) -> FileVersion:
         response = await self.request("PUT", "/file", json={"path": path, "content": content,
                                                           "expected_version": expected_version})

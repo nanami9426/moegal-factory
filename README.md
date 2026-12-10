@@ -13,3 +13,4 @@
 
 
 - [项目 Wiki](docs/README.md) 可以按功能查找[前端操作](docs/frontend/README.md)和[后端实现](docs/backend/README.md)。[系统架构](docs/architecture.md) 从一次提问追到文件写入、命令执行和结果回传。
+- [多图参考](docs/frontend/uploads.md#多图参考)：在视觉模型中上传、粘贴图片并按图号比较，也可让 Agent 查看工作区生成的图片。

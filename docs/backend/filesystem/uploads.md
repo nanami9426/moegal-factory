@@ -12,6 +12,10 @@
 
 单文件最多 32 MiB，任何格式都可保存和下载。每个聊天或项目的上传区最多 256 MiB，每个账号也有 256 MiB 草稿空间。已启用 XFS 项目配额时，项目资料和其他工作文件共用 256 MiB 硬配额。同名文件自动编号，旧消息按文件 ID 引用原件。删除原件后旧消息仍保留附件引用和已引用的文字，网页可据此显示删除状态。
 
+图片原件与其他文件共用这套机制。网关按字节识别 JPEG、PNG、GIF、WebP 并校验解码，Harness 记录 `media_type`、`width`、`height`。为避免异常压缩图片消耗过多内存，解码上限为 64 Mi 像素（约 6700 万），单边不超过 32768 px；损坏或超限的图片记录 `image_error`。接受聊天消息时按照 `attachment_ids` 的顺序为有效图片分配 `image_index`；非视觉模型或超过 12 张时拒绝本次提交，不绑定草稿。旧附件在再次绑定或读取时按实际内容识别。
+
+已登录账号可通过 `GET /uploads/drafts/{id}/preview` 和 `GET /sessions/{id}/uploads/{id}/preview`（项目也可用 `/workspaces/{id}/uploads/{id}/preview`）读取静态预览。默认最长边 320 px，`full=true` 时最长边 2048 px；预览不改写原件。所有读取仍核对账号和会话或项目归属。[图片校验和缩放](../../../filesystem_service/images.py) · [预览接口](../../../moegal_factory/workspaces/upload_routes.py)
+
 ## 上传与绑定示例
 
 以下请求使用已登录账号的会话 Cookie，上传请求体为原始字节。重复同一次上传可复用 UUID 格式的 `Idempotency-Key` 请求头，服务端核对文件内容并返回原来的 ID。`name` 需要 URL 编码，`size` 是原始文件的字节数。

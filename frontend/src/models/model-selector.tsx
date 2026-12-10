@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react"
-import type { ModelOption } from "@/models/use-model-catalog"
+import { supportsImages, type ModelOption } from "@/models/use-model-catalog"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
@@ -33,7 +33,7 @@ export function ModelSelector({ options, selected, loading, disabled, onRefresh,
           <DropdownMenuRadioGroup value={selected?.id ?? ""} onValueChange={onSelect}>
             {options.map(model => (
               <DropdownMenuRadioItem key={model.id} value={model.id} closeOnClick>
-                {model.name}
+                {model.name}{supportsImages(model) && <small className="vision-model-badge" aria-hidden="true">视觉</small>}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>

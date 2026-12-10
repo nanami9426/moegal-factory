@@ -5,6 +5,11 @@ export interface ModelOption {
   id: string
   name: string
   context_window?: number | null
+  supports_images?: boolean
+}
+
+export function supportsImages(model?: ModelOption | null) {
+  return model?.supports_images ?? ["deepseek-flash", "deepseek-v4-flash-vision-exp"].includes(model?.id ?? "")
 }
 
 interface Catalog {
@@ -16,6 +21,7 @@ export function isModelOption(value: unknown): value is ModelOption {
   return value !== null && typeof value === "object"
     && "id" in value && typeof value.id === "string" && !!value.id
     && "name" in value && typeof value.name === "string" && !!value.name
+    && (!("supports_images" in value) || typeof value.supports_images === "boolean")
     && (!("context_window" in value) || value.context_window == null
       || (Number.isSafeInteger(value.context_window) && Number(value.context_window) > 0))
 }

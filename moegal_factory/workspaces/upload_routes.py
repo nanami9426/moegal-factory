@@ -1,3 +1,4 @@
+import asyncio
 from urllib.parse import quote
 from uuid import UUID
 
@@ -6,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from filesystem_service.contracts import WorkspaceError
+from filesystem_service.images import normalize_image
 from ..auth.routes import CurrentUser
 from ..chat.workspace import bound_workspace
 from .uploads import UploadScope
@@ -24,6 +26,19 @@ async def discard(item: UUID, request: Request, user: CurrentUser):
     return Response(status_code=204)
 
 
+async def image_preview(data: bytes, full: bool = False) -> Response:
+    content, mime, _, _ = await asyncio.to_thread(normalize_image, data, edge=2048 if full else 320,
+                                                   preview=True)
+    return Response(content, media_type=mime, headers={"Cache-Control": "private, no-store",
+                                                        "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/uploads/drafts/{item}/preview")
+async def draft_preview(item: UUID, request: Request, user: CurrentUser, full: bool = False):
+    data = await request.app.state.sessions.uploads.draft_bytes(user.id, item)
+    return await image_preview(data, full)
+
+
 async def scope_for(resource: str, key: UUID, request, owner):
     sessions = request.app.state.sessions
     if resource == "workspaces":
@@ -40,6 +55,13 @@ async def scope_for(resource: str, key: UUID, request, owner):
 
 
 base = "/{resource}/{key}/uploads"
+
+
+@router.get(base + "/{item}/preview")
+async def preview(resource: str, key: UUID, item: UUID, request: Request, user: CurrentUser, full: bool = False):
+    scope = await scope_for(resource, key, request, user.id)
+    _, data = await request.app.state.sessions.uploads.image_bytes(scope, item)
+    return await image_preview(data, full)
 
 
 @router.get(base)

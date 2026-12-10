@@ -11,6 +11,8 @@
 
 当前台名额已满或项目被占用时，节点返回带 `Retry-After` 的 HTTP 409。Harness 在最多 5 分钟内用原命令编号再次申请。命令登记后的冲突或网络中断不会触发自动重发。前台沙箱从首次获得名额起每轮最多 5 分钟、16 条命令，每条最多 60 秒，每个账号每小时最多 60 条。每条命令从 `/workspace` 启动 Bash，内置 Python 3.11 和 curl。stdout、stderr 各保留前 8 KiB。
 
+Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=render.png` 观察正在使用的前台沙箱中的图片。路径限于 `/workspace` 内的普通文件，不跟随链接，不通过文本命令输出传输图片；原件上限 32 MiB。调用不新建容器，节点核对轮次归属、有效期、容器身份和挂载后才读取。升级视觉工具需同步更新 Sandbox、Harness 和 Filesystem。[视觉 Agent 工具](../docs/backend/agent/README.md#本轮有哪些工具)
+
 耗时命令使用 `submit_command(command, description)`。每个任务有独立容器，网络模式与前台命令一致。项目任务直接读写同一项目目录，普通对话的临时文件仅在该任务内可用。节点默认允许 10 个后台任务并行，超出后按提交顺序排队。可在 `[sandbox]` 设置 `background_slots` 和 `background_seconds`，后者默认 3600 秒，从命令开始执行算起。
 
 有空位时工具返回任务编号和“已提交”。排队时先返回“正在排队”，获得空位时再向原会话发送一次“已提交”。`list_tasks()` 可查看本会话执行中、排队中的任务及最近输出。展开聊天中的任务行可读日志、查看退出码或取消任务。Harness 把结果送进下一次模型请求，会话空闲时会自动续答，浏览器可以关闭。

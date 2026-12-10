@@ -58,6 +58,13 @@ class ChatStore(PostgresConversationStore):
                     effects jsonb NOT NULL DEFAULT '{}',
                     PRIMARY KEY(session_id,turn_id,attempt)
                 );
+                CREATE TABLE IF NOT EXISTS moegal_image_snapshots (
+                    session_id text NOT NULL, owner text NOT NULL, id text NOT NULL,
+                    digest text NOT NULL, path text NOT NULL, media_type text NOT NULL,
+                    width integer NOT NULL, height integer NOT NULL, data bytea NOT NULL,
+                    created timestamptz NOT NULL DEFAULT now(),
+                    PRIMARY KEY(session_id,id), UNIQUE(session_id,digest)
+                );
                 CREATE OR REPLACE FUNCTION moegal_check_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$
                 DECLARE project text := NEW.metadata::jsonb ->> 'workspace_id';
                 BEGIN
@@ -177,6 +184,7 @@ class ChatStore(PostgresConversationStore):
             if await db.fetchval("DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2 RETURNING 1", owner, key):
                 await db.execute("INSERT INTO moegal_upload_cleanup VALUES($1,$2) ON CONFLICT DO NOTHING", owner, key)
             await db.execute("DELETE FROM moegal_chat_stops WHERE session_id=$1 AND owner=$2", key, owner)
+            await db.execute("DELETE FROM moegal_image_snapshots WHERE session_id=$1 AND owner=$2", key, owner)
             await db.execute("""UPDATE moegal_jobs SET discarded=true, cancel_requested=true
                                 WHERE session_id=$1 AND owner=$2""", key, owner)
             if row:

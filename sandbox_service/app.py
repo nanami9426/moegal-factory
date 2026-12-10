@@ -281,6 +281,35 @@ async def close(owner: UUID, turn: UUID):
     await app.state.manager.close(str(owner), str(turn))
     return Response(status_code=204)
 
+
+@app.get("/turns/{owner}/{turn}/image")
+async def read_image(owner: UUID, turn: UUID, path: str):
+    manager = app.state.manager
+    key = str(turn)
+    row = manager.row(key)
+    if not row or row["owner"] != str(owner):
+        raise HTTPException(404, "沙箱不存在。")
+    if "\x00" in path or not path or len(path.encode("utf-8")) > 4096:
+        raise HTTPException(422, "图片路径无效。")
+    if row["closed"] or not row["sid"] or time.time() >= row["started"] + 300:
+        raise HTTPException(410, "本轮沙箱已关闭。")
+    if key in manager.tasks:
+        raise HTTPException(409, "本轮已有操作正在执行。")
+    manager.tasks[key] = asyncio.current_task()
+    try:
+        directory = manager.runtime.project(row["owner"], row["project"]) if row["project"] else None
+        container = manager.runtime.inspect(key, row["sid"], directory, uploads=row["upload_source"])
+        data = await manager.runtime.read_image(container, path)
+        return Response(data, media_type="application/octet-stream")
+    except FileNotFoundError:
+        raise HTTPException(404, "图片不存在或不是普通文件。") from None
+    except OverflowError:
+        raise HTTPException(413, "图片原件超过 32 MiB。") from None
+    except TimeoutError:
+        raise HTTPException(503, "读取图片超时。") from None
+    finally:
+        manager.tasks.pop(key, None)
+
 @app.put("/jobs/{owner}/{job}")
 async def submit_job(owner: UUID, job: UUID, body: BackgroundCommand):
     try:

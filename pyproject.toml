@@ -13,6 +13,7 @@ dependencies = [
     "pydantic-ai-slim[openai]>=2.77,<3",
     "uvicorn>=0.55,<1",
     "tzdata>=2026.6",
+    "pillow>=11,<13",
 ]
 
 [dependency-groups]

@@ -2,6 +2,8 @@
 
 Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件。部署后日常维护两处：Git 克隆中的 `filesystem_service/`（代码、配置和虚拟环境），以及专用账号独占的外部工作区。这个角色可以单独部署，不依赖 PostgreSQL、模型密钥或沙箱。
 
+图片原件照常存放在上传目录，暂存过程中由 Pillow 校验真实格式并报告尺寸。服务另提供受鉴权的草稿读取、项目图片字节读取接口；后者仍受项目租约限制。升级图片功能时同时更新 Harness 和 Filesystem，并重新执行 `deploy.py filesystem install` 安装锁定的 Pillow 依赖。[附件接口与验证](../docs/backend/filesystem/uploads.md)
+
 ## 从新机部署
 
 以下命令在 Linux systemd 服务器上运行，预先安装 Git、Python 3.11+ 与 uv，确保 root 的 PATH 能找到 uv。将仓库放在服务账号可遍历的系统路径，当前 ECS 使用 `/opt/moegal_factory`。

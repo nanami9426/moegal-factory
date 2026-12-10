@@ -9,7 +9,7 @@ import socket
 import signal
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from pathlib import Path
 from secrets import token_urlsafe
@@ -164,6 +164,55 @@ class Runtime:
                 or sorted(mounts) != sorted(expected)):
             raise RuntimeError("Sandbox failed runtime isolation checks")
         return ids[0]
+
+    async def read_image(self, container: str, path: str) -> bytes:
+        """在已经鉴验的容器内以非 root 用户读取有界的普通文件。
+
+        Args:
+            container: 当前轮次通过 inspect 核对过的容器。
+            path: /workspace 内的相对路径。
+        """
+        limit = 32 * 1024 * 1024
+        # 路径作为参数传递；不拼入 shell，也不从宿主机跟随容器内的链接。
+        reader = """
+import os, stat, sys
+path = sys.argv[1]
+parts = path.split('/')
+if not parts or any(p in ('', '.', '..') for p in parts) or parts[0].casefold() == 'user_upload':
+    sys.exit(2)
+fd = os.open('/workspace', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    for part in parts[:-1]:
+        child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), 'rb') as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            sys.exit(2)
+        sys.stdout.buffer.write(f.read(32 * 1024 * 1024 + 1))
+finally:
+    os.close(fd)
+"""
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "exec", "--user", self.identity, "--workdir", "/workspace", container,
+            "python3", "-I", "-c", reader, path, stdin=subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(20):
+                try:
+                    await proc.stdout.readexactly(limit + 1)
+                except asyncio.IncompleteReadError as exc:
+                    if await proc.wait():
+                        raise FileNotFoundError(path) from None
+                    return exc.partial
+                raise OverflowError("Image too large")
+        finally:
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
 
     async def execute(self, container, command, seconds, on_log=None):
         proc = await asyncio.create_subprocess_exec(

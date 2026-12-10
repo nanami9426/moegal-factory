@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from "react"
+import { createPortal } from "react-dom"
 import "./uploads.css"
 import { Download, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
 import { useAccount } from "@/auth/session"
@@ -11,21 +12,33 @@ export function fileSize(bytes: number) {
 
 interface Transfer { key: string; file: File; progress: number; error?: string }
 
-export function useTransfers(endpoint: string, received: (ref: UploadRef) => void) {
+export function useTransfers(endpoint: string, received: (ref: UploadRef, laterIds: string[]) => void) {
   const { user } = useAccount()
   const [transfers, setTransfers] = useState<Transfer[]>([])
   const requests = useRef(new Map<string, XMLHttpRequest>())
   const picker = useRef<HTMLInputElement>(null)
+  const order = useRef<string[]>([])
+  const completed = useRef(new Map<string, string>())
   useEffect(() => {
     const pending = requests.current
-    return () => { for (const req of pending.values()) req.abort(); pending.clear() }
+    return () => { for (const req of pending.values()) req.abort(); pending.clear(); order.current = []; completed.current.clear() }
   }, [])
+  function clearFinishedOrder() {
+    if (order.current.every(key => completed.current.has(key))) {
+      order.current = []
+      completed.current.clear()
+    }
+  }
   function remove(key: string) {
     requests.current.get(key)?.abort()
     requests.current.delete(key)
+    completed.current.delete(key)
+    order.current = order.current.filter(item => item !== key)
     setTransfers(items => items.filter(item => item.key !== key))
+    clearFinishedOrder()
   }
   function start(file: File, key = crypto.randomUUID() as string) {
+    if (!order.current.includes(key)) order.current.push(key)
     const entry = { key, file, progress: 0 }
     setTransfers(items => [...items.filter(item => item.key !== key), entry])
     const update = (change: Partial<Transfer>) => setTransfers(items => items.map(t => t.key === key ? { ...t, ...change } : t))
@@ -41,8 +54,15 @@ export function useTransfers(endpoint: string, received: (ref: UploadRef) => voi
     req.onload = () => {
       requests.current.delete(key)
       if (req.status >= 200 && req.status < 300 && typeof req.response?.id === "string") {
-        received(req.response)
-        remove(key)
+        const index = order.current.indexOf(key)
+        if (index < 0) return
+        // 成功的原件立即持久化到标签页，较早的上传完成时插到较晚的原件之前。
+        // 即使其他上传尚未完成就刷新，已上传的草稿也不会丢失。
+        const later = order.current.slice(index + 1).flatMap(id => completed.current.get(id) ?? [])
+        completed.current.set(key, req.response.id)
+        received(req.response, later)
+        setTransfers(items => items.filter(item => item.key !== key))
+        clearFinishedOrder()
       } else update({ error: typeof req.response?.detail === "string" ? req.response.detail : "上传失败。" })
     }
     req.send(file)
@@ -54,6 +74,7 @@ export function useTransfers(endpoint: string, received: (ref: UploadRef) => voi
   }
   return {
     busy: transfers.length > 0, drop,
+    paste: (files: File[]) => { for (const file of files) start(file) },
     drag: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() },
     button: <><input hidden ref={picker} type="file" multiple aria-label="选择上传文件" onChange={e => {
       for (const file of Array.from(e.target.files ?? [])) start(file)
@@ -65,6 +86,58 @@ export function useTransfers(endpoint: string, received: (ref: UploadRef) => voi
         {t.error && <button type="button" title="重试上传" onClick={() => start(t.file, t.key)}><RotateCcw size={14} /></button>}
         <button type="button" aria-label={"移除 " + t.file.name} onClick={() => remove(t.key)}><X size={14} /></button></span>)}</div>,
   }
+}
+
+export function numberedAttachments(files: UploadRef[]): UploadRef[] {
+  let number = 0
+  return files.map(f => f.media_type ? { ...f, image_index: ++number } : f)
+}
+
+export function ImageThumbnail({ file, endpoint, fallback }: { file: UploadRef; endpoint: string; fallback?: string }) {
+  const { request } = useAccount()
+  const [open, setOpen] = useState(false)
+  const [url, setUrl] = useState("")
+  const [full, setFull] = useState("")
+  const [failed, setFailed] = useState(false)
+  function usePreview(expanded: boolean, active: boolean, setImage: (url: string) => void) {
+    useEffect(() => {
+      if (!active || file.deleted) return
+      const controller = new AbortController()
+      let objectUrl = ""
+      const suffix = expanded ? "?full=true" : ""
+      async function load() {
+        let response = await request(endpoint + suffix, { signal: controller.signal })
+        if (!response.ok && fallback) response = await request(fallback + suffix, { signal: controller.signal })
+        if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw new Error()
+        const blob = await response.blob()
+        if (controller.signal.aborted) return
+        objectUrl = URL.createObjectURL(blob)
+        setImage(objectUrl)
+      }
+      void load().catch(() => { if (!controller.signal.aborted) setFailed(true) })
+      return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setImage("") }
+    }, [active, expanded, endpoint, fallback, file.deleted, request])
+  }
+  usePreview(false, true, setUrl)
+  usePreview(true, open, setFull)
+  useEffect(() => {
+    if (!open) return
+    function key(e: KeyboardEvent) { if (e.key === "Escape") setOpen(false) }
+    window.addEventListener("keydown", key)
+    return () => window.removeEventListener("keydown", key)
+  }, [open])
+  const label = file.image_index ? "图" + file.image_index : "图片"
+  return <>
+    <button type="button" className="image-thumbnail" aria-label={"查看" + label + " " + file.name}
+      disabled={!url} onClick={() => setOpen(true)}>
+      {url ? <img src={url} alt={label + " " + file.name} /> : <small>{failed ? "预览不可用" : "加载图片…"}</small>}
+    </button>
+    {open && createPortal(<div className="image-preview-overlay" role="dialog" aria-modal="true" aria-label={label + " " + file.name}
+      onClick={() => setOpen(false)}>
+      <button type="button" className="image-preview-close" aria-label="关闭图片预览" onClick={() => setOpen(false)}>×</button>
+      <img src={full || url} alt={label + " " + file.name} onClick={e => e.stopPropagation()} />
+    </div>, document.body)}
+  </>
 }
 
 export function UploadManager({ base, revision }: { base: string; revision: string }) {

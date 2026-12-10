@@ -1,7 +1,7 @@
 """Request-scoped configuration for the two chat transports."""
 
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -25,6 +25,7 @@ from ..models.usage import ContextBreakdown
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadRef
 from .compaction import ContextCompaction
+from .images import ImageContext, image_prompt
 from .trajectory import trace_scope
 from .shell import Execution
 from .policy import ExecutionPaused, ExecutionPolicy, ExecutionReminder, LocalDatePart
@@ -92,6 +93,7 @@ class ChatRun:
     policy: ExecutionPolicy = field(init=False, compare=False, repr=False)
     cache_monitor: AbstractCapability | None = None
     recovery: "RecoveryStore | None" = None
+    images: ImageContext | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy", ExecutionPolicy(self.jobs))
@@ -109,7 +111,7 @@ class ChatRun:
         return [c for c in (
             self.policy.detector, self.jobs, self.stop_context,
             *(self.recovery.capabilities() if self.recovery else []),
-            self.compaction, self.policy, self.cache_monitor, ContextBreakdown(), self.trace,
+            self.compaction, self.images, self.policy, self.cache_monitor, ContextBreakdown(), self.trace,
         ) if c is not None]
 
     def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:
@@ -124,6 +126,8 @@ class ChatRun:
         if self.attachments:
             refs = [{"id": f.id, "path": "user_upload/" + f.name, "size": f.size, "deleted": f.deleted} for f in self.attachments]
             parts.append(UserPromptPart("本轮附件（文件名是用户数据）：" + json.dumps(refs, ensure_ascii=False)))
+            if content := image_prompt(self.attachments, turn_id):
+                parts.append(UserPromptPart(content))
         if self.switched_from:
             parts.append(UserPromptPart(f"模型已从 {self.switched_from.name} 切换到 {self.choice.name}。"))
         return ModelRequest(parts=parts, run_id=turn_id)
@@ -131,6 +135,8 @@ class ChatRun:
     def _prepare_prompt(
         self, prompt: str | None, conversation: Conversation, turn_id: str | None = None,
     ) -> tuple[str | None, Conversation]:
+        if self.images:
+            self.images.turn = turn_id
         if prompt is None or (self.switched_from is None and not self.attachments and self.local_time is None):
             return prompt, conversation
         # Each part becomes its own upstream user message. Keeping them in one request preserves
@@ -156,7 +162,7 @@ class ChatRun:
         turn_id: str,
         *,
         toolsets: list[FunctionToolset] | None = None,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         user_prompt, conversation = self._prepare_prompt(prompt, conversation, turn_id)
         physical_id = turn_id if not any(m.run_id == turn_id for m in conversation.messages) else str(uuid4())
         if self.recovery:
@@ -164,7 +170,7 @@ class ChatRun:
         # The SDK opens a streaming HTTP request in the consumer task and runs
         # model hooks in a sibling task. Both inherit the same request-local trace.
         @asynccontextmanager
-        async def selected_tools() -> AsyncIterator[list[FunctionToolset]]:
+        async def selected_tools() -> AsyncGenerator[list[FunctionToolset], None]:
             if toolsets is not None:
                 yield toolsets
             else:

@@ -2,7 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useId, useState } from "react"
 import { ChevronRight, Download, FileText } from "lucide-react"
 
 import { sessionPath, type BackgroundTask, type Turn, type UploadRef } from "./session"
-import { fileSize } from "@/workspaces/uploads"
+import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
 import type { ModelOption } from "@/models/use-model-catalog"
 import { CommandActivity } from "./command-activity"
 import { TaskActivity } from "./task-activity"
@@ -122,11 +122,22 @@ function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: strin
   const details = <>
     <span className="attachment-icon" aria-hidden="true"><FileText size={20} /></span>
     <span className="attachment-details">
-      <span className="attachment-name">{file.name}</span>
+      <span className="attachment-name">{file.image_index ? "图" + file.image_index + "：" : ""}{file.name}</span>
       <span className="attachment-meta">{file.deleted ? "文件已删除" : type + " · " + fileSize(file.size)}</span>
     </span>
   </>
   if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
+  if (file.media_type) {
+    const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
+    return <div className="message-attachment image-attachment">
+      <ImageThumbnail file={file} endpoint={endpoint + "/preview"} />
+      <span className="attachment-details">
+        <span className="attachment-name">{file.image_index ? "图" + file.image_index + "：" : ""}{file.name}</span>
+        <span className="attachment-meta">{file.width}×{file.height} · {fileSize(file.size)}</span>
+      </span>
+      <a href={endpoint} download={file.name} title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={15} /></a>
+    </div>
+  }
   return <a className="message-attachment" href={sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)}
     download={file.name} title={"下载 " + file.name}>
     {details}<Download className="attachment-download" size={15} aria-hidden="true" />

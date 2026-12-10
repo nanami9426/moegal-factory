@@ -171,6 +171,25 @@ class WorkspaceFiles:
             data, content = read_text_bytes(target)
             return TextFile(path=path, version=hashlib.sha256(data).hexdigest(), content=content)
 
+    def read_image(self, path: str) -> bytes:
+        from .images import MAX_SOURCE_BYTES
+
+        parts = path_parts(path, allow_root=False)
+        if parts[0].casefold() == "user_upload":
+            raise WorkspaceError(422, "请使用上传附件 ID 读取原件。")
+        with self.locked(), file_errors(), self.target(parts) as target:
+            if not stat.S_ISREG(safe_stat(target).st_mode):
+                raise WorkspaceError(422, "请选择普通文件。")
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(target, flags), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise WorkspaceError(403, "工作区只支持普通文件。")
+                data = stream.read(MAX_SOURCE_BYTES + 1)
+            if len(data) > MAX_SOURCE_BYTES:
+                raise WorkspaceError(413, "图片原件超过 32 MiB。")
+            return data
+
     def write_file(self, path: str, content: str, expected_version: str | None) -> FileVersion:
         parts = path_parts(path, allow_root=False)
         if parts[0].casefold() == "user_upload":

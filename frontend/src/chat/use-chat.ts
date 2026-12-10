@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import { useAccount } from "@/auth/session"
-import { useModelCatalog } from "@/models/use-model-catalog"
+import { supportsImages, useModelCatalog } from "@/models/use-model-catalog"
+import { numberedAttachments } from "@/workspaces/uploads"
 import type { useProjects } from "@/workspaces/use-projects"
 import { byActivity, isDetail, isStopReceipt, sessionPath, type SessionDetail, type UploadRef, type StopReceipt, type Turn } from "./session"
 import { includesSubmission, submitTurn, type Submission } from "./submissions"
@@ -398,8 +399,12 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
     const user = retry?.user ?? draft.trim()
     if (!selectedModel || (!user && !attachments.length) || (retry && busy) || (saved && !error) || sends.current.has(sessionId)
       || (detailStatus !== "ready" && !saved)) return
+    if (attachments.some(f => f.image_error || (f.media_type && !f.deleted && !supportsImages(selectedModel)))) {
+      setErrors(previous => ({ ...previous, [key]: "当前模型无法读取这些图片，请切换视觉模型或重新上传。" }))
+      return
+    }
     const submission: Submission = {
-      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, attachments, model: selectedModel,
+      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, attachments: retry ? attachments : numberedAttachments(attachments), model: selectedModel,
       switched_from: lastReply && lastReply.id !== selectedModel.id ? lastReply : null,
       create: saved?.create ?? !id, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
       workspaceId: saved ? saved.workspaceId : workspaceId,

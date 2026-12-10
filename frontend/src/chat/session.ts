@@ -42,12 +42,20 @@ export interface UploadRef {
   name: string
   size: number
   deleted?: boolean
+  media_type?: string
+  width?: number
+  height?: number
+  image_index?: number
+  image_error?: string
 }
 
 export function isUpload(value: unknown): value is UploadRef {
   if (!value || typeof value !== "object") return false
   const f = value as Partial<UploadRef>
   return typeof f.id === "string" && typeof f.name === "string" && typeof f.size === "number"
+    && (f.media_type === undefined || typeof f.media_type === "string")
+    && (f.image_error === undefined || typeof f.image_error === "string")
+    && [f.width, f.height, f.image_index].every(n => n === undefined || (Number.isSafeInteger(n) && n > 0))
 }
 
 export interface Turn {

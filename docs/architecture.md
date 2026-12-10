@@ -35,6 +35,8 @@ flowchart LR
 3. Harness 为本轮装配可用工具，每次模型请求前传递任务通知并按需压缩历史。网页轮次保存工具执行边界和结果检查点，无固定模型请求次数上限。模型调用 `write_file` 时，工具经文件客户端把相对路径、正文和预期版本交给 Filesystem，写入结果返回模型。网页文件面板也经 Harness 读取这份文件。[Agent 工具](backend/agent/README.md) · [文件版本校验](backend/filesystem/README.md#两个聊天同时修改怎么办) · [上下文管理](backend/agent/context.md)
 4. WebUI 订阅 `GET /sessions/{id}/events`。连接和重连先收到会话快照，再按轮次合并思考和正文增量。服务端保存完成的回复并推送更新，浏览器据此恢复历史或继续显示当前输出。[历史组装](../moegal_factory/chat/history.py) · [SSE 输出](../moegal_factory/chat/events.py) · [订阅](../frontend/src/chat/use-session-stream.ts) · [消息展示](../frontend/src/chat/chat-thread.tsx)
 
+发送图片时，Filesystem 保存原件并识别图片格式，Harness 在接纳轮次时按发送顺序编号。会话历史与检查点保存引用；模型请求经过压缩与视觉预算后才从上传区或会话快照读取像素。工作区图片也可通过 `read_image` 进入同一视觉链路，前台沙箱启动后通过该轮容器读取项目或临时工作目录。[多图输入](backend/agent/context.md#图片输入与历史图片) · [上传原件](backend/filesystem/uploads.md)
+
 ## 从后台命令到原会话续答
 
 1. Agent 调用 `submit_command` 时，Harness 将任务编号和所属会话写入 PostgreSQL，然后向 Sandbox 提交命令。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)

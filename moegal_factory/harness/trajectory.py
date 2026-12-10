@@ -1,20 +1,23 @@
 """Observe one agent run. Trace records never enter model history."""
 import asyncio
+import base64
 import hashlib
 import json
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, is_dataclass
+from dataclasses import fields, is_dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from uuid import uuid4
 
 import httpx
 import httpx2
+from PIL import Image
 from pydantic import BaseModel
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import CompactionPart, DataCapabilityPart, ModelRequest, UserPromptPart
+from pydantic_ai.messages import BinaryContent, CompactionPart, DataCapabilityPart, ModelRequest, UserPromptPart
 
 from .policy import ExecutionReminder, LocalDatePart, TaskWaitPart
 
@@ -26,10 +29,25 @@ PRIVATE_FIELDS = {
 
 def clean(value):
     """Keep model-facing values and omit credentials and opaque provider metadata."""
+    if isinstance(value, BinaryContent):
+        metadata = image_metadata(value.data) if value.is_image else {}
+        return {"type": "image" if value.is_image else "binary", "media_type": value.media_type, **metadata,
+                "identifier": value.identifier, "bytes": len(value.data),
+                "sha256": hashlib.sha256(value.data).hexdigest()}
+    if isinstance(value, str) and value.startswith("data:image/") and ";base64," in value:
+        mime, encoded = value[5:].split(";base64,", 1)
+        try:
+            data = base64.b64decode(encoded, validate=True)
+            metadata = image_metadata(data)
+        except ValueError:
+            metadata = {}
+        return {"type": "image", "media_type": mime, **metadata, "encoded_bytes": len(encoded), "omitted": True}
+    if isinstance(value, bytes):
+        return {"type": "binary", "bytes": len(value), "sha256": hashlib.sha256(value).hexdigest()}
     if isinstance(value, BaseModel):
         value = value.model_dump(mode="json")
     elif is_dataclass(value) and not isinstance(value, type):
-        value = asdict(value)
+        value = {f.name: getattr(value, f.name) for f in fields(value)}
     if isinstance(value, dict):
         return {str(k): clean(v) for k, v in value.items()
                 if str(k).lower().replace("-", "_") not in PRIVATE_FIELDS}
@@ -40,6 +58,15 @@ def clean(value):
     if isinstance(value, (int, float, bool, str)) or value is None:
         return value
     return {"type": type(value).__name__}
+
+
+def image_metadata(data: bytes) -> dict:
+    """轨迹只记录图片头部尺寸，不保留像素。"""
+    try:
+        with Image.open(BytesIO(data)) as image:
+            return {"width": image.width, "height": image.height}
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return {}
 
 
 def now():

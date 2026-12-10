@@ -86,6 +86,22 @@ class UploadTests(IsolatedAsyncioTestCase):
         resp = await self.user.post(base, params={"size": len(raw), "name": name}, content=raw)
         return resp.raise_for_status().json()
 
+    async def test_image_preview_scope_and_corrupt_draft(self):
+        from tests.test_images import png
+
+        ref = await self.stage("picture.png", png())
+        path = f"/uploads/drafts/{ref['id']}/preview"
+        self.assertEqual((await self.other.get(path)).status_code, 404)
+        self.assertEqual((await self.user.get(path)).status_code, 200)
+        broken = await self.stage("broken.png", png()[:20])
+        self.assertIn("image_error", broken)
+        rejected = await self.user.put(f"/sessions/{uuid4()}/turns/{uuid4()}", json={
+            "create_session": True, "attachment_ids": [broken["id"]],
+        })
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual((await self.user.get(f"/uploads/drafts/{broken['id']}/preview")).status_code, 415)
+        self.assertEqual((await self.user.delete(f"/uploads/drafts/{broken['id']}")).status_code, 204)
+
     async def test_first_turn_replay_read_delete_and_isolation(self):
         text = "动画师"
         ref = await self.stage(raw=text.encode())

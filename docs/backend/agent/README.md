@@ -6,7 +6,7 @@
 
 ## 模型如何看到当前提问
 
-固定系统指令标明模型显示名，缺省时用模型 ID。本轮的当地日期及时区作为历史尾部的独立标记传递，不改写过去的系统指令。排队消息保留提交时选的模型，开始执行时才和上次成功回复的模型比较。有切换时，Harness 在用户提问之后放入一条独立的切换记录。随消息发送的附件也以 ID、逻辑路径、大小和删除标记进入请求。[模型身份与指令](../../../moegal_factory/models/context.py) · [模型目录与默认选择](../../../moegal_factory/models/catalog.py)
+固定系统指令标明模型显示名，缺省时用模型 ID。本轮的当地日期及时区作为历史尾部的独立标记传递，不改写过去的系统指令。排队消息保留提交时选的模型，开始执行时才和上次成功回复的模型比较。有切换时，Harness 在用户提问之后放入一条独立的切换记录。随消息发送的附件也以 ID、逻辑路径、大小和删除标记进入请求。支持视觉的模型还会收到带图号的实际像素。[模型身份与指令](../../../moegal_factory/models/context.py) · [模型目录与默认选择](../../../moegal_factory/models/catalog.py) · [图片输入](context.md#图片输入与历史图片)
 
 回复 Agent 与生成会话标题的 Agent 由同一工厂模块创建。每次请求前，Harness 可以把后台任务通知送进历史，或压缩过长的历史。查看一次实际请求时，可以从轨迹里对照用户原话和工具结果。[Agent 工厂](../../../moegal_factory/harness/agent.py) · [上下文与上游请求示例](context.md) · [对话轨迹采集](trajectory.md)
 
@@ -16,10 +16,16 @@
 | --- | --- | --- |
 | 会话已绑定项目并通过归属检查 | `list_directory`、`read_file`、`write_file` | 项目文件客户端向 Filesystem 读写。修改时传入上次读取的版本。[文件写入示例](../filesystem/README.md#两个聊天同时修改怎么办) |
 | Harness 已连接上传服务（包括暂时没有原件） | `list_uploads`、`read_upload` | 按当前归属列出原件，无原件时返回空列表；按 ID 和字节位置分段读取时仍核对归属。[附件读取示例](../filesystem/uploads.md#按-id-读取原件) |
+| 所有聊天模型 | `list_images` | 按页列出本会话的图号、轮次、附件 ID、快照及删除标记。 |
+| 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。首次启动前台沙箱前走文件网关，启动后走同一容器的只读接口。 |
 | Harness 已启用 Sandbox | `run_command` | 交给本轮前台沙箱，命令输出直接返回模型。[工作目录与租约](../sandbox/README.md#工作目录与租约) |
 | 已启用 Sandbox 且本轮有任务协调器 | `submit_command`、`list_tasks`、`search_tasks`、`get_task_result` | 交给 Harness 的任务协调器，分别用于提交、跟踪和回查本会话任务。[历史回查示例](tasks.md#找回上周导出的警告) |
 
 工具定义和启用条件都在[工具装配](../../../moegal_factory/harness/tools.py)。[工作区测试](../../../tests/test_workspaces.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。
+
+在对话轨迹里展开一次上游请求，可以对照 `messages` 和 `tools`。例如，启用后台任务时，系统消息告诉模型把预计超过 60 秒的命令交给后台，等待超时就结束本轮。`get_task_result` 的工具描述说明怎样传 `wait=true`。图片的系统消息约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。按轮次查图、按 ID 或路径取图的用法见对应工具定义。[查看上游请求](../../frontend/trajectory.md)
+
+例如模型运行命令保存 `render.png` 后，可调用 `read_image(path="render.png")`，Harness 将该版本保存为会话内快照并把像素送入下一次模型请求。后来渲染图被覆盖，旧快照仍可以用返回的 ID 重看。会话级快照按内容去重，上限 64 MiB，删除会话时清理。用户上传图片不需要另存快照。[视觉工具与快照](../../../moegal_factory/harness/images.py) · [离线模型测试](../../../tests/test_images.py)
 
 ## 长任务和中断恢复
 

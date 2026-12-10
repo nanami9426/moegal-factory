@@ -40,6 +40,28 @@ async def stream(messages, info):
 
 
 class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_image_read_uses_live_turn_without_text_command(self):
+        from tests.test_images import png
+        from filesystem_service.contracts import WorkspaceError
+
+        raw = png()
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, content=raw)
+
+        async with httpx.AsyncClient(base_url="http://node", transport=httpx.MockTransport(respond)) as client:
+            turn = ShellTurn(client, str(uuid4()), None, [], AsyncMock())
+            with self.assertRaises(WorkspaceError):
+                await turn.read_image("render.png")
+            self.assertEqual(requests, [])
+            turn.started = True
+            self.assertEqual(await turn.read_image("render.png"), raw)
+            self.assertEqual(requests[0].method, "GET")
+            self.assertEqual(requests[0].url.path, turn.path + "/image")
+            self.assertEqual(requests[0].url.params["path"], "render.png")
+
     async def test_only_retries_conflicts_that_precede_command_admission(self):
         for retryable in (False, True):
             with self.subTest(retryable=retryable):

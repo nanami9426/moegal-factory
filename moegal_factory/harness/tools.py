@@ -16,6 +16,7 @@ from ..chat.task_search import JobState
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadScope, Uploads
 from .shell import Execution, ShellTurn
+from .images import ImageContext
 
 if TYPE_CHECKING:
     from ..chat.jobs import RunJobs
@@ -46,6 +47,7 @@ async def prepare_tools(
     session_id: str = "",
     uploads: Uploads | None = None,
     resuming: bool = False,
+    images: ImageContext | None = None,
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
     toolsets: list[FunctionToolset] = []
@@ -105,22 +107,18 @@ async def prepare_tools(
         shell = ShellTurn(sandbox, owner, project, executions, on_change, session_id=session_id, resuming=resuming)
         if active_shells is not None:
             active_shells[shell] = session_id
-        command_tools = FunctionToolset(sequential=True, instructions=(
-            "命令在 Linux 沙箱的 /workspace 执行。联网节点可用 curl 请求网页或 API。短命令使用 run_command，最长 60 秒。"
-            + ("预计耗时的命令用 submit_command，一次提交后可继续处理其他事情或结束本轮。"
-               "查询进度用 list_tasks，按描述回查以前的任务用 search_tasks，已知编号用 get_task_result。"
-               "需要等任务时使用 get_task_result(wait=true)，不要反复轮询。等待超时可结束本轮，Harness 会自动通知。"
-               "查警告时成功任务也可能相关。核对候选的结果，多个同名任务用日期区分。按工具给出的中文回执告知用户。"
-               if jobs is not None else "")
-            + ("项目内的 run_command 和 submit_command 共享项目文件。首次调用 run_command 后，"
-               "直至当前回复结束，所有项目文件操作均通过 run_command 完成，因为沙箱此时持有工作区的独占租约。"
-               if project else "前台沙箱在本轮结束后回收，每个后台任务的临时沙箱在任务结束后回收。")
-        ))
+        command_rules = []
+        if jobs is not None:
+            command_rules.append("预计超过 60 秒的命令提交到后台。需要等待时使用阻塞等待，等待超时就结束本轮，由 Harness 通知结果。")
+        if project:
+            command_rules.append("前台沙箱启动后独占项目工作区，本轮剩余的项目文件读写都通过该沙箱完成。")
+        command_tools = FunctionToolset(sequential=True, instructions="".join(command_rules) or None)
 
         @command_tools.tool_plain
         async def run_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                               description: Annotated[str, Field(max_length=64)] = "") -> dict:
-            """在 Linux 沙箱的 /workspace 执行 Bash，可使用 Python 3.11 和 curl。同一回复复用沙箱。
+            """在 Linux 沙箱的 /workspace 执行 Bash，单次最长 60 秒。可使用 Python 3.11，联网节点可用 curl。
+            同一回复复用前台沙箱，回复结束时回收。
 
             Args:
                 command: 完整 Bash 命令。
@@ -132,9 +130,13 @@ async def prepare_tools(
             @command_tools.tool_plain
             async def submit_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                                      description: Annotated[str, Field(min_length=1, max_length=64)]) -> dict:
-                """将耗时的 Bash 命令提交到独立的后台沙箱，立即返回任务编号和回执。description 用简短中文说明任务。
-                项目任务共享当前项目文件，普通对话的每个后台任务使用独立临时目录。
-                提交后可处理其他事情或结束本轮，Harness 会送达排队转提交的提醒和最终结果。"""
+                """将 Bash 命令提交到独立的后台沙箱，返回任务编号和中文回执。按回执告知用户提交状态。
+                项目任务共享项目文件，普通对话的临时目录随任务结束回收。提交后可继续处理其他事情或结束本轮。
+
+                Args:
+                    command: 完整 Bash 命令。
+                    description: 简短的中文任务名称。
+                """
                 return await jobs.submit(command, description)
 
             @command_tools.tool_plain
@@ -148,7 +150,7 @@ async def prepare_tools(
                                    created_before: AwareDatetime | date | None = None, cursor: str | None = None) -> dict:
                 """搜索本会话的历史任务，每页最多五条。每个关键词都要出现，可以分布在描述、命令或原始提问里。
                 日期按用户当地零点解释，也可传含时区的时间戳。包含起点、不含终点。上周指上周一至本周一。
-                无结果可放宽关键词。翻页只传上次的 next_cursor。用返回的任务编号读取已保存的输出。
+                无结果可放宽关键词。翻页只传上次的 next_cursor。同名任务按日期区分，再按编号核对输出。查警告时也要考虑成功的任务。
                 """
                 return await jobs.search_tasks(keywords, state, created_from, created_before, cursor)
 
@@ -165,6 +167,55 @@ async def prepare_tools(
                 return await jobs.get_task_result(str(job_id), log_after, wait, timeout_seconds)
 
         toolsets.append(command_tools)
+
+    if images is not None:
+        image_rule = (
+            "只有占位符时，先重新读取图片，再判断视觉细节。"
+            if images.supports_images
+            else "当前模型无法查看图片，不能根据占位符推断视觉细节。"
+        )
+        image_tools = FunctionToolset(
+            sequential=True,
+            instructions="图片按每条用户消息中的顺序从图1重新编号（图一即图1）。" + image_rule,
+        )
+
+        @image_tools.tool_plain
+        async def list_images(offset: Annotated[int, Field(ge=0)] = 0) -> dict:
+            """查找当前会话的历史图片及其图号、轮次和 ID，每页最多 20 张。"""
+            return await images.list_images(offset)
+
+        if images.supports_images:
+            @image_tools.tool_plain
+            async def read_image(id: UUID | None = None, path: str | None = None) -> list:
+                """直接观察上传附件、图片快照或当前工作区中的图片。
+
+                Args:
+                    id: list_uploads、list_images 或图片标签中的 ID。
+                    path: /workspace 内的相对路径，例如 render.png。与 id 二选一。
+                """
+                if (id is None) == (path is None):
+                    raise ModelRetry("请提供 id 或 path，二选一。")
+                with _file_errors():
+                    if id is not None:
+                        return await images.attachment(id)
+                    assert path is not None
+                    if path.startswith("/workspace/"):
+                        path = path.removeprefix("/workspace/")
+                    if path.startswith("user_upload/"):
+                        name = path.removeprefix("user_upload/")
+                        ref = next((f for f in await images.uploads.list(images.scope) if f.name == name), None)
+                        if ref is None:
+                            raise WorkspaceError(404, "上传原件不存在。")
+                        return await images.attachment(UUID(ref.id))
+                    if shell is not None and shell.started:
+                        data = await shell.read_image(path)
+                    elif files is not None:
+                        data = await files.read_image(path)
+                    else:
+                        raise WorkspaceError(422, "没有工作区，请先在本轮运行沙箱命令或提供附件 ID。")
+                    return list(await images.snapshot(path, data))
+
+        toolsets.append(image_tools)
 
     try:
         yield toolsets

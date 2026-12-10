@@ -53,7 +53,9 @@ async def upstream(request: httpx.Request):
         return httpx.Response(200, json={"object": "list", "data": [
             {"id": DEFAULT_MODEL, "created": 1, "object": "model", "owned_by": "test"}]})
     body = json.loads(request.content)
-    if body.get("tools") and body.get("stream"):
+    # 普通聊天也始终声明附件和视觉工具；仅项目聊天才有 write_file。
+    has_project_write = any(tool.get("function", {}).get("name") == "write_file" for tool in body.get("tools", []))
+    if has_project_write and body.get("stream"):
         if body["messages"][-1]["role"] == "tool":
             delta, finish = {"content": "已保存角色设定"}, "stop"
         else:
