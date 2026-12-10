@@ -224,3 +224,19 @@ class WorkspaceFiles:
             finally:
                 Path(temp.name).unlink(missing_ok=True)
         return FileVersion(path=path, version=hashlib.sha256(data).hexdigest())
+
+    def delete_memory_file(self, path: str, expected_version: str) -> None:
+        """删除当前项目的记忆文本文件，避免误删其他会话刚更新的记忆。
+
+        Args:
+            path: memory/ 下的项目相对文件路径。
+            expected_version: 上次读取正文时返回的 SHA-256 版本。
+        """
+        parts = path_parts(path, allow_root=False)
+        if len(parts) < 2 or parts[0] != "memory":
+            raise WorkspaceError(403, "只能删除 memory/ 下的记忆文件。")
+        with self.locked(), file_errors(), self.target(parts) as target:
+            raw, _ = read_text_bytes(target)
+            if hashlib.sha256(raw).hexdigest() != expected_version:
+                raise WorkspaceError(409, "记忆文件版本已变更，请重新读取。")
+            target.unlink()

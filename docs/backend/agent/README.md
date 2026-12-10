@@ -14,7 +14,7 @@
 
 | 启用条件 | 工具 | 调用去向 |
 | --- | --- | --- |
-| 会话已绑定项目并通过归属检查 | `list_directory`、`read_file`、`write_file` | 项目文件客户端向 Filesystem 读写。修改时传入上次读取的版本。[文件写入示例](../filesystem/README.md#两个聊天同时修改怎么办) |
+| 会话已绑定项目并通过归属检查 | `list_directory`、`read_file`、`write_file`、`delete_memory_file` | 项目文件客户端向 Filesystem 读写；仅允许删除 `memory/` 内的文本文件。修改或删除时传入上次读取的版本。[文件写入示例](../filesystem/README.md#两个聊天同时修改怎么办) · [项目记忆](memory.md) |
 | Harness 已连接上传服务（包括暂时没有原件） | `list_uploads`、`read_upload` | 按当前归属列出原件，无原件时返回空列表；按 ID 和字节位置分段读取时仍核对归属。[附件读取示例](../filesystem/uploads.md#按-id-读取原件) |
 | 所有聊天模型 | `list_images` | 按页列出本会话的图号、轮次、附件 ID、快照及删除标记。 |
 | 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。首次启动前台沙箱前走文件网关，启动后走同一容器的只读接口。 |

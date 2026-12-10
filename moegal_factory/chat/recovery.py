@@ -17,7 +17,7 @@ from ..harness.policy import ExecutionPaused, turn_suffix
 from .store import SessionDeleted
 
 UNKNOWN_RESULT = "没有确认的执行结果。请核对实际状态，不要重复执行此操作。"
-MUTATING_TOOLS = {"run_command", "submit_command", "write_file"}
+MUTATING_TOOLS = {"run_command", "submit_command", "write_file", "delete_memory_file"}
 
 
 def effect_key(tool: str, args: dict[str, Any]) -> tuple[str, str]:

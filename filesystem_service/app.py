@@ -152,6 +152,11 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     def write(owner: UUID, project: UUID, body: WriteText):
         return workspace(owner, project).write_file(body.path, body.content, body.expected_version)
 
+    @api.delete(base + "/memory-file", status_code=204)
+    def delete_memory_file(owner: UUID, project: UUID, path: str, expected_version: str) -> Response:
+        workspace(owner, project).delete_memory_file(path, expected_version)
+        return Response(status_code=204)
+
     return api
 
 

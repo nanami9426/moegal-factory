@@ -40,3 +40,6 @@ class WorkspaceFiles:
         response = await self.request("PUT", "/file", json={"path": path, "content": content,
                                                           "expected_version": expected_version})
         return FileVersion.model_validate(response.json())
+
+    async def delete_memory_file(self, path: str, expected_version: str) -> None:
+        await self.request("DELETE", "/memory-file", params={"path": path, "expected_version": expected_version})

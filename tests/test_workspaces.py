@@ -19,6 +19,8 @@ from moegal_factory.app import app
 from filesystem_service.files import MAX_TEXT_BYTES, WorkspaceError
 
 BRIEF = "角色/主角.md"
+MEMORY_INDEX = "memory/MEMORY.md"
+MEMORY_TOPIC = "memory/animation.md"
 
 
 def reply(messages, info):
@@ -27,6 +29,12 @@ def reply(messages, info):
     if isinstance(part, UserPromptPart):
         if part.content == "工具":
             return ModelResponse(parts=[TextPart(",".join(t.name for t in info.function_tools) or "普通聊天")])
+        if part.content == "记住项目帧率":
+            return ModelResponse(parts=[ToolCallPart("write_file", {
+                "path": MEMORY_TOPIC, "content": "动画使用 60 FPS。", "expected_version": None,
+            })])
+        if part.content in {"更新项目帧率", "忘记项目帧率"}:
+            return ModelResponse(parts=[ToolCallPart("read_file", {"path": MEMORY_INDEX})])
         if part.content == "观察图片":
             return ModelResponse(parts=[ToolCallPart("read_image", {"path": "render.png"})])
         if part.content in {"新建", "写入后断开"}:
@@ -45,6 +53,33 @@ def reply(messages, info):
         visual = next(item for item in part.content if isinstance(item, BinaryContent))
         return ModelResponse(parts=[TextPart(str(Image.open(BytesIO(visual.data)).getpixel((0, 0))))])
     payload = part.model_response_object()
+    if prompt == "记住项目帧率":
+        if payload["path"] == MEMORY_TOPIC:
+            return ModelResponse(parts=[ToolCallPart("write_file", {
+                "path": MEMORY_INDEX, "content": "- [动画规范](animation.md)：帧率。", "expected_version": None,
+            })])
+        return ModelResponse(parts=[TextPart("已记住")])
+    if prompt == "更新项目帧率":
+        if part.tool_name == "read_file" and payload["path"] == MEMORY_INDEX:
+            return ModelResponse(parts=[ToolCallPart("read_file", {"path": MEMORY_TOPIC})])
+        if part.tool_name == "read_file":
+            return ModelResponse(parts=[ToolCallPart("write_file", {
+                "path": MEMORY_TOPIC, "content": payload["content"].replace("60", "30"),
+                "expected_version": payload["version"],
+            })])
+        return ModelResponse(parts=[TextPart("已更新")])
+    if prompt == "忘记项目帧率":
+        if part.tool_name == "read_file" and payload["path"] == MEMORY_INDEX:
+            return ModelResponse(parts=[ToolCallPart("write_file", {
+                "path": MEMORY_INDEX, "content": "# 项目记忆\n", "expected_version": payload["version"],
+            })])
+        if part.tool_name == "write_file":
+            return ModelResponse(parts=[ToolCallPart("read_file", {"path": MEMORY_TOPIC})])
+        if part.tool_name == "read_file":
+            return ModelResponse(parts=[ToolCallPart("delete_memory_file", {
+                "path": MEMORY_TOPIC, "expected_version": payload["version"],
+            })])
+        return ModelResponse(parts=[TextPart("已删除" if payload["deleted"] else "未删除")])
     if part.tool_name == "read_file":
         return ModelResponse(parts=[ToolCallPart("write_file", {
             "path": BRIEF, "content": payload["content"] + "：动画师", "expected_version": payload["version"],
@@ -135,7 +170,7 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tools_seen_by_the_model_in_both_chat_transports(self):
         sandbox = AsyncMock(spec=httpx.AsyncClient)
-        file_names = {"list_directory", "read_file", "write_file"}
+        file_names = {"list_directory", "read_file", "write_file", "delete_memory_file"}
         cases = (
             (None, None, set()),
             (self.id, None, file_names),
@@ -174,13 +209,81 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(plain["reply"].split(",")), {"list_uploads", "read_upload", "list_images", "read_image"})
         self.assertEqual((await self.a.post("/chat", json={**body, "session_id": plain["session_id"]})).status_code, 409)
         bound = (await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).json()
-        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory",
+        self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory", "delete_memory_file",
                                                          "list_uploads", "read_upload", "list_images", "read_image"})
         continued = await self.a.post("/chat", json={"message": "工具", "session_id": bound["session_id"]})
         self.assertEqual(continued.json()["reply"], bound["reply"])
         conflict = await self.a.put("/sessions/" + bound["session_id"] + "/turns/" + str(uuid4()),
                                     json={"message": "修改", "workspace_id": None})
         self.assertEqual(conflict.status_code, 409)
+
+    async def test_agent_manages_shared_project_memory_and_users_only_read(self):
+        self.assertFalse((self.directory / "memory").exists())
+        first = (await self.a.post("/chat", json={
+            "message": "记住项目帧率", "workspace_id": self.id,
+        })).raise_for_status().json()
+        self.assertEqual(first["reply"], "已记住")
+        preview = (await self.a.get(self.base + "/file", params={"path": MEMORY_TOPIC})).raise_for_status().json()
+        self.assertEqual(preview["content"], "动画使用 60 FPS。")
+        self.assertEqual((await self.a.get(self.base + "/files", params={"path": "memory"})).json(), [
+            {"name": "animation.md", "kind": "file"}, {"name": "MEMORY.md", "kind": "file"},
+        ])
+        for method in ("PUT", "DELETE"):
+            response = await self.a.request(method, self.base + "/file", params={"path": MEMORY_TOPIC}, json={
+                "path": MEMORY_TOPIC, "expected_version": preview["version"], "content": "直接修改",
+            })
+            self.assertEqual(response.status_code, 405)
+        self.assertEqual((await self.a.delete(self.base + "/memory-file", params={
+            "path": MEMORY_TOPIC, "expected_version": preview["version"],
+        })).status_code, 405)
+        self.assertEqual((await self.b.get(self.base + "/file", params={"path": MEMORY_TOPIC})).status_code, 404)
+        other = (await self.a.post("/workspaces", json={"name": "另一个项目"})).raise_for_status().json()["id"]
+        self.assertEqual((await self.a.get(f"/workspaces/{other}/file", params={"path": MEMORY_TOPIC})).status_code, 404)
+
+        # 记忆属于项目，不属于创建它的聊天或 Harness 进程。
+        (await self.a.delete("/sessions/" + first["session_id"])).raise_for_status()
+        await self.server.aclose()
+        async with app.router.lifespan_context(app):
+            second = "/sessions/" + str(uuid4())
+            turn = second + "/turns/" + str(uuid4())
+            (await self.a.put(turn, json={"create_session": True, "workspace_id": self.id,
+                                         "message": "更新项目帧率"})).raise_for_status()
+            (await self.a.get(second + "/events")).raise_for_status()
+            self.assertEqual((await self.a.get(second)).json()["turns"][0]["assistant"], "已更新")
+            self.assertEqual((await self.a.get(self.base + "/file", params={"path": MEMORY_TOPIC})).json()["content"],
+                             "动画使用 30 FPS。")
+            forgotten = (await self.a.post("/chat", json={
+                "message": "忘记项目帧率", "workspace_id": self.id,
+            })).raise_for_status().json()
+            self.assertEqual(forgotten["reply"], "已删除")
+            self.assertEqual((await self.a.get(self.base + "/file", params={"path": MEMORY_TOPIC})).status_code, 404)
+            self.assertEqual((await self.a.get(self.base + "/file", params={"path": MEMORY_INDEX})).json()["content"],
+                             "# 项目记忆\n")
+            (await self.a.delete(self.base)).raise_for_status()
+            self.assertFalse((self.directory / "memory").exists())
+
+    async def test_memory_delete_requires_current_version_and_document_path(self):
+        old = await self.files.write_file(MEMORY_TOPIC, "旧记忆", None)
+        current = await self.files.write_file(MEMORY_TOPIC, "新记忆", old.version)
+        outside = await self.files.write_file("animation.md", "项目资料", None)
+        for path, version, status in (
+            (MEMORY_TOPIC, old.version, 409), ("animation.md", outside.version, 403),
+            ("memory", current.version, 403), ("memory/../animation.md", outside.version, 422),
+            ("memory/missing.md", current.version, 404),
+        ):
+            with self.subTest(path=path), self.assertRaises(WorkspaceError) as error:
+                await self.files.delete_memory_file(path, version)
+            self.assertEqual(error.exception.status, status)
+        self.assertEqual((await self.files.read_file(MEMORY_TOPIC)).content, "新记忆")
+        self.assertEqual((await self.files.read_file(outside.path)).content, "项目资料")
+        (self.directory / "memory" / "nested").mkdir()
+        (self.directory / "memory" / "binary").write_bytes(b"\x00binary")
+        for path, status in (("memory/nested", 422), ("memory/binary", 415)):
+            with self.subTest(path=path), self.assertRaises(WorkspaceError) as error:
+                await self.files.delete_memory_file(path, current.version)
+            self.assertEqual(error.exception.status, status)
+        await self.files.delete_memory_file(MEMORY_TOPIC, current.version)
+        self.assertFalse((self.directory / MEMORY_TOPIC).exists())
 
     async def test_remove_permanently_deletes_only_the_owned_project_and_its_contents(self):
         active = (await self.a.post("/workspaces", json={"name": "冬夜"})).json()

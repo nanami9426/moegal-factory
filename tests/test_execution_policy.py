@@ -251,9 +251,11 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_unsettled_tool_frontier_keeps_completed_returns_and_blocks_unknown_replay(self):
         read = ToolCallPart("read_file", {"path": "a.txt"}, tool_call_id="read")
         write = ToolCallPart("write_file", {"path": "a.txt", "content": "new"}, tool_call_id="write")
+        delete = ToolCallPart("delete_memory_file", {"path": "memory/a.md", "expected_version": "old"},
+                              tool_call_id="delete")
         frontier = [
             ModelRequest(parts=[UserPromptPart("修改")], run_id="turn"),
-            ModelResponse(parts=[read, write], run_id="turn"),
+            ModelResponse(parts=[read, write, delete], run_id="turn"),
         ]
         read_return = ModelMessagesTypeAdapter.dump_json([
             ModelRequest(parts=[ToolReturnPart("read_file", {"content": "old"}, tool_call_id="read")]),
@@ -263,15 +265,17 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
             "frontier": ModelMessagesTypeAdapter.dump_json(frontier).decode(),
             "settled": None,
             "effects": json.dumps({"read": {"status": "completed", "return": read_return},
-                                   "write": {"status": "started"}}),
+                                   "write": {"status": "started"}, "delete": {"status": "started"}}),
         }
         store = RecoveryStore(pool, "session", "turn", 2)
         restored = await store.restore()
         self.assertEqual(restored[-1].parts[0].content, {"content": "old"})
         self.assertEqual(restored[-1].parts[1].content["error"], UNKNOWN_RESULT)
+        self.assertEqual(restored[-1].parts[2].content["error"], UNKNOWN_RESULT)
         store.tool_return = AsyncMock()
         handler = AsyncMock()
-        denied = await RecoveryEffects(store).wrap_tool_execute(
-            None, call=write, tool_def=None, args=write.args_as_dict(), handler=handler)
-        self.assertEqual(denied["error"], UNKNOWN_RESULT)
+        for call in (write, delete):
+            denied = await RecoveryEffects(store).wrap_tool_execute(
+                None, call=call, tool_def=None, args=call.args_as_dict(), handler=handler)
+            self.assertEqual(denied["error"], UNKNOWN_RESULT)
         handler.assert_not_awaited()

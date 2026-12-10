@@ -161,6 +161,31 @@ test("keeps the project draft when its destination changes and reloads from the 
   await expect(page.getByRole("button", { name: "选择项目，当前为 冬夜" })).toBeVisible()
 })
 
+test("previews project memory with the existing read-only file panel", async ({ page, history }) => {
+  const project = { id: crypto.randomUUID(), name: "动画项目" }
+  const session = history.save("记住帧率", "已保存记忆")
+  Object.assign(session, { workspace_id: project.id })
+  await page.route("**/workspaces", route => route.fulfill({ json: [project] }))
+  await page.route("**/workspaces/" + project.id + "/files?*", route => {
+    expect(route.request().method()).toBe("GET")
+    const path = new URL(route.request().url()).searchParams.get("path")
+    return route.fulfill({ json: path === "memory" ? [{ name: "MEMORY.md", kind: "file" }] : [{ name: "memory", kind: "directory" }] })
+  })
+  await page.route("**/workspaces/" + project.id + "/file?*", route => {
+    expect(route.request().method()).toBe("GET")
+    expect(new URL(route.request().url()).searchParams.get("path")).toBe("memory/MEMORY.md")
+    return route.fulfill({ json: { content: "- [动画规范](animation.md)：帧率。", version: "v1" } })
+  })
+  await page.goto("/g/" + project.id + "/c/" + session.session_id)
+  await page.getByRole("button", { name: "查看项目文件" }).click()
+  const panel = page.getByRole("dialog", { name: "项目文件" })
+  await panel.getByRole("button", { name: "memory", exact: true }).click()
+  await panel.getByRole("button", { name: "MEMORY.md", exact: true }).click()
+  await expect(panel.getByLabel("文件正文")).toHaveText("- [动画规范](animation.md)：帧率。")
+  await expect(panel.getByRole("textbox")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /编辑|删除|保存/ })).toHaveCount(0)
+})
+
 test("replays a pending first turn in its original project after switching projects and reloading", async ({ page, history }) => {
   const a = crypto.randomUUID()
   const b = crypto.randomUUID()

@@ -4,6 +4,8 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 图片原件照常存放在上传目录，暂存过程中由 Pillow 校验真实格式并报告尺寸。服务另提供受鉴权的草稿读取、项目图片字节读取接口；后者仍受项目租约限制。升级图片功能时同时更新 Harness 和 Filesystem，并重新执行 `deploy.py filesystem install` 安装锁定的 Pillow 依赖。[附件接口与验证](../docs/backend/filesystem/uploads.md)
 
+项目记忆通过现有文本接口读写，删除使用新增的内部鉴权接口，限制在 `memory/` 下单个文本文件，并校验所读版本。升级记忆功能时同步更新 Filesystem 和 Harness（先更新 Filesystem）；无需新增配置或迁移现有项目文件。[项目记忆](../docs/backend/agent/memory.md)
+
 ## 从新机部署
 
 以下命令在 Linux systemd 服务器上运行，预先安装 Git、Python 3.11+ 与 uv，确保 root 的 PATH 能找到 uv。将仓库放在服务账号可遍历的系统路径，当前 ECS 使用 `/opt/moegal_factory`。
