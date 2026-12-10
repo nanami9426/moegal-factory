@@ -53,10 +53,9 @@ function UsageDetails({ usage, differentModel }: { usage: ContextUsage; differen
   </>
 }
 
-export function ContextUsageIndicator({ usage, lastCompaction, newChat, selectedModelId }: {
+export function ContextUsageIndicator({ usage, lastCompaction, selectedModelId }: {
   lastCompaction?: CompactionStats | null
   usage?: ContextUsage | null
-  newChat: boolean
   selectedModelId?: string
 }) {
   const [open, setOpen] = useState(false)
@@ -70,7 +69,7 @@ export function ContextUsageIndicator({ usage, lastCompaction, newChat, selected
       onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setOpen(true) }}>
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
         <circle cx="9" cy="9" r="6.8" strokeWidth="2.2" className="usage-ring-track"
-          strokeDasharray={used === null && !newChat ? "2.8 1.4" : undefined} />
+          strokeDasharray={used === null ? "2.8 1.4" : undefined} />
         {used !== null && <circle cx="9" cy="9" r="6.8" strokeWidth="2.2" stroke="currentColor"
           pathLength="100" strokeDasharray={Math.min(used, 100) + " 100"} transform="rotate(-90 9 9)" />}
       </svg>
@@ -80,7 +79,7 @@ export function ContextUsageIndicator({ usage, lastCompaction, newChat, selected
         anchor={() => window.matchMedia("(max-width: 640px)").matches ? trigger.current?.form ?? trigger.current : trigger.current}>
         <Popover.Popup className="usage-card" aria-label="上下文用量明细" initialFocus={false} finalFocus={false}>
           {usage ? <UsageDetails usage={usage} differentModel={!!selectedModelId && selectedModelId !== usage.model.id} />
-            : <p>{newChat ? "首轮回复后显示用量" : "暂无用量数据"}</p>}
+            : <p>暂无用量数据</p>}
           {lastCompaction && <>
             <div className="usage-heading usage-total"><strong>最近压缩</strong>
               <span>{{ auto: "自动压缩", overflow: "超限重试", manual: "手动压缩" }[lastCompaction.trigger]}</span></div>

@@ -1,9 +1,50 @@
 import { expect } from "@playwright/test"
-import { chooseModel, flash, pro, test } from "./chat-fixture"
+import { chooseModel, flash, pro, test, turnRoute } from "./chat-fixture"
 
 const usage = {
   model: { ...flash, context_window: 1048576 }, input_tokens: 31454, output_tokens: 515,
   cache_read_tokens: 20736, system_tokens: 1600, tool_tokens: 8200,
+}
+
+for (const width of [1280, 320]) {
+  test(`hides the ring before sending and keeps upload beside send at ${width}px`, async ({ page, history }) => {
+    await page.setViewportSize({ width, height: 720 })
+    await page.route(turnRoute, route => history.reply(route, "收到"))
+    await page.goto("/")
+    const trigger = page.getByRole("button", { name: /^上下文用量/ })
+    const upload = page.getByRole("button", { name: "上传文件", exact: true })
+    const send = page.getByRole("button", { name: "发送消息" })
+    const input = page.getByRole("textbox", { name: "消息" })
+    const tools = page.locator(".composer-tools")
+
+    async function expectUploadBesideSend() {
+      await expect(upload).toBeVisible()
+      await expect(send).toBeVisible()
+      const uploadBox = (await upload.boundingBox())!
+      const sendBox = (await send.boundingBox())!
+      const toolsBox = (await tools.boundingBox())!
+      const gap = sendBox.x - uploadBox.x - uploadBox.width
+      expect(gap).toBeGreaterThanOrEqual(0)
+      expect(gap).toBeLessThanOrEqual(8)
+      expect(Math.abs(uploadBox.y + uploadBox.height / 2 - sendBox.y - sendBox.height / 2)).toBeLessThan(1)
+      expect(toolsBox.x + toolsBox.width - sendBox.x - sendBox.width).toBeLessThanOrEqual(16)
+      expect(sendBox.x + sendBox.width).toBeLessThanOrEqual(width)
+    }
+
+    await expect(trigger).toHaveCount(0)
+    await input.fill("开始聊天")
+    await expect(trigger).toHaveCount(0)
+    await expectUploadBesideSend()
+    await send.click()
+    await expect(page.locator(".markdown").last()).toHaveText("收到")
+    await expect(trigger).toBeVisible()
+    await expectUploadBesideSend()
+    await trigger.click()
+    await expect(page.getByRole("dialog", { name: "上下文用量明细" })).toHaveText("暂无用量数据")
+    await page.goto("/")
+    await expect(trigger).toHaveCount(0)
+    await expectUploadBesideSend()
+  })
 }
 
 test("clicking inside the usage card keeps it open", async ({ page, history }) => {
@@ -42,18 +83,17 @@ test("shows the measured call and its composition on hover, focus and reload", a
   await input.fill("尚未发送的草稿")
   await chooseModel(page, pro.name)
   await page.keyboard.press("Tab")
-  await expect(page.getByRole("button", { name: "上传文件", exact: true })).toBeFocused()
-  await page.keyboard.press("Tab")
   await expect(trigger).toBeFocused()
   await expect(card).toContainText("上次调用 · " + flash.name)
   await page.keyboard.press("Escape")
   await expect(card).toBeHidden()
+  await page.keyboard.press("Tab")
+  await expect(page.getByRole("button", { name: "上传文件", exact: true })).toBeFocused()
   await page.reload()
   await trigger.hover()
   await expect(card).toContainText("31,969 tok")
   await page.goto("/")
-  await page.getByRole("button", { name: "上下文用量", exact: true }).hover()
-  await expect(card).toHaveText("首轮回复后显示用量")
+  await expect(page.getByRole("button", { name: /^上下文用量/ })).toHaveCount(0)
 })
 
 test.describe("touch", () => {

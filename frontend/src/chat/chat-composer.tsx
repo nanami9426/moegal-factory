@@ -180,8 +180,8 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
         />
         <InputGroupAddon align="block-end" className="composer-tools">
           {children}
-          {uploads.button}
           {contextUsage}
+          {uploads.button}
           {showStop ? <InputGroupButton type="button" size="icon-sm" className="send-button"
             aria-label={stopping ? "正在中止" : "中止当前聊天"} title={stopping ? "正在中止" : "中止当前聊天"}
             disabled={stopping} onClick={onStop}>

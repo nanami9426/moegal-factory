@@ -165,6 +165,7 @@ button:focus-visible, .home-link:focus-visible { outline: 2px solid #89679e; out
 }
 .composer textarea::placeholder { color: #88818b; opacity: 1; }
 .composer-tools { display: flex; align-items: center; justify-content: flex-start; gap: .25rem; padding: .25rem .7rem .6rem .65rem; cursor: default; }
+.composer-tools > .upload-trigger { margin-left: auto; }
 button.composer-picker {
   display: inline-flex; flex-shrink: 1; gap: .42rem; min-width: 0; max-width: calc(100% - 3.4rem); padding: 0 .55rem;
   border-radius: .6rem; color: #65576e; font-size: .82rem; font-weight: 550;
@@ -178,7 +179,7 @@ button.composer-picker:hover, button.composer-picker[aria-expanded=true] { backg
 .model-menu [role=menuitemradio]:is([data-highlighted], :focus) { background: #f1ebf4; }
 .model-menu [data-slot=dropdown-menu-radio-item-indicator] { color: var(--plum); }
 button.send-button {
-  display: grid; flex: none; place-items: center; width: 2.28rem; height: 2.28rem; padding: 0; margin-left: auto;
+  display: grid; flex: none; place-items: center; width: 2.28rem; height: 2.28rem; padding: 0;
   background: var(--plum); color: white; border: 0; border-radius: .76rem;
   transition-property: background-color, box-shadow;
 }

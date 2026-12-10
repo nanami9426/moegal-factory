@@ -166,8 +166,8 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
             hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
             supportsImages={supportsImages(chat.selectedModel)} sessionId={chat.sessionId}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
-            contextUsage={<ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage} lastCompaction={chat.lastCompaction}
-              newChat={showWelcome} selectedModelId={chat.selectedModel?.id} />}
+            contextUsage={chat.sessionId && <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage}
+              lastCompaction={chat.lastCompaction} selectedModelId={chat.selectedModel?.id} />}
           >
             {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector
