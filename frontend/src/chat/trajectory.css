@@ -24,4 +24,17 @@
 .trace-link, .trace-notice button { color: var(--plum); text-decoration: underline; }
 .trace-contexts { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .4rem; }
 .trace-notice { font-size: .85rem; padding: .7rem; color: #685f69; }
+.trace-tabs, .trace-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: .6rem 0; }
+.trace-tabs { border-bottom: 1px solid #e5dfe6; }
+.trace-tabs button { padding: .35rem .55rem; border-bottom: 2px solid transparent; }
+.trace-tabs button[aria-pressed=true] { color: var(--plum); border-color: currentColor; font-weight: 650; }
+.trace-actions, .trace-group { color: var(--plum); }
+.trace-actions a, .trace-actions button { text-decoration: underline; }
+.trace-group { padding: .6rem 0; font-size: .8rem; }
+.trace-summary, .trace-message small { color: #685f69; }
+.trace-message { margin: .45rem 0; padding: .5rem .65rem; border-inline-start: 2px solid #dbd1df; background: #fff; }
+.trace-message small { display: block; }
+.trace-message pre, .trace-image { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 25rem; overflow-y: auto; }
+.trace-image { padding: .4rem 0; }
+.trace-image summary { cursor: pointer; color: var(--plum); }
 @media (max-width: 850px) { .trajectory { position: fixed; inset: 0; z-index: 40; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); } }

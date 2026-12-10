@@ -7,7 +7,8 @@
 ## 事件来源与保存
 
 - 来源为「上游」的请求来自发往 `/chat/completions` 的 HTTP 请求，流中断时也可查看已收到的流式事件。来源为「SDK」时，记录的是适配器调用前的消息、工具和设置。上游模型事件还记录有序工具声明的 `tool_schema_hash`，可与缓存 token 用量对照。[请求与响应采集](../../../moegal_factory/harness/trajectory.py)
-- 多模态请求中，图片标签及附件 ID 保留在相邻文本，实际 Base64 替换为格式、尺寸和体积等元数据。轨迹可以核对图号和图片是否进入上游请求，但不作为原件存储。
+- Harness 在上游 HTTP 请求中逐个记录图片块的位置、格式、尺寸、长度和 SHA-256，并将有序指纹与 SDK 展开的图片来源核对。列表和 SSE 只返回摘要。详情能按当时的顺序查看图片；下载请求 JSON 时，服务用当时发出的字节还原 Data URL，并沿用轨迹的凭证脱敏规则。仅有 SDK 记录或旧版图片摘要时，页面会标出可用的信息。
+- PostgreSQL 在同一会话内按指纹保存一份图片字节，分别登记每个来源 ID。删除附件时，与该附件关联的预览和完整请求导出在同一个数据库事务中撤销，覆盖引用它的所有项目会话。相同内容的其他附件可以继续查看。最后一个来源撤销时清除对应字节，删除会话会清除它的全部轨迹图片。
 - 压缩事件包含触发方式、前后用量估算及摘要，保存状态说明检查点是否已提交。[上下文与检查点](context.md#保存恢复与用量)
 - 轨迹自启用采集起随会话存入 PostgreSQL。Harness 在读取和订阅前校验登录账号拥有该会话。[轨迹存储](../../../moegal_factory/chat/trajectory.py) · [读取与订阅接口](../../../moegal_factory/chat/routes.py)
 
@@ -15,6 +16,10 @@
 | --- | --- |
 | `GET /sessions/{id}/trajectory` | 分页读取事件列表。 |
 | `GET /sessions/{id}/trajectory/{event_id}` | 读取指定详情，包括可用的请求、响应和已收到的片段。 |
+| `GET /sessions/{id}/trajectory/{event_id}/images/{slot}` | 按这次请求中的图片位置（从 0 开始）读取实际发送的字节。图片删除后返回 404。 |
+| `GET /sessions/{id}/trajectory/{event_id}/request.json` | 下载该次上游请求的 JSON，包括完整图片编码。没有完整可导出的记录时返回 409，详情中的摘要仍可用。 |
 | `GET /sessions/{id}/trajectory/events` | SSE 增量订阅，重连时通过 `Last-Event-ID` 续传。 |
 
 核对上游重试、工具调用关联或中断前已接收的片段，可运行 `uv run --locked python -m unittest tests.test_trajectory`。[轨迹测试](../../../tests/test_trajectory.py) · [测试环境](../../operations/deployment.md#开发验证)
+
+例如，一轮回复先调用 `read_image`，随后模型回答问题。第一个模型事件的 `image_count` 可以是 0，`executions` 指向工具事件。工具的 `requested_by` 对应发起调用的模型事件，`consumed_by` 对应首次携带结果的模型请求。后者的 `body.wire_images[0]` 记录图片所在的消息和内容块下标，`source_id` 和 `call_id` 分别标识附件或快照以及读取它的工具调用。来自用户消息的图片没有工具调用 ID。旧记录可在详情的 `body.links` 中按已保存的调用证据关联，图片字节无法追溯补录。

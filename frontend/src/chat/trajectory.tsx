@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowDown, ChevronDown, ChevronRight, ChevronsDownUp, Clock3, Cpu, ListTree, MessageSquare, Minimize2, PanelRightClose, Terminal, TextQuote } from "lucide-react"
 import { useAccount } from "@/auth/session"
 import { sessionPath, type Turn } from "./session"
+import { ModelDetails, Payload, type ModelNavigation } from "./trace-request"
 import "./trajectory.css"
 
 interface Entry {
@@ -12,6 +13,9 @@ interface Entry {
   contexts?: { id: string; label: string }[]
   retry_reason?: { type?: string; status_code?: number; code?: string }
   usage?: { input_tokens?: number; output_tokens?: number }
+  wire_version?: number; image_count?: number; media_revision?: number
+  requested_by?: string; consumed_by?: string
+  executions?: { id: string; name: string }[]
 }
 interface Page { items: Entry[]; before: string | null; cursor: number }
 type Body = Record<string, unknown>
@@ -37,20 +41,14 @@ function duration(row: Entry) {
   return ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(1) + " s"
 }
 
-function Payload({ label, value, open = false }: { label: string; value: unknown; open?: boolean }) {
-  if (value == null) return null
-  return <details className="trace-payload" open={open || undefined}>
-    <summary>{label}</summary><pre>{typeof value === "string" ? value : JSON.stringify(value, null, 2)}</pre>
-  </details>
-}
-
 function streamText(chunks: unknown) {
   if (!Array.isArray(chunks)) return ""
   return chunks.map(chunk => chunk?.choices?.[0]?.delta?.content ?? "").join("")
 }
 
-function Inspector({ path, entry, onTask, onContext }: {
-  path: string; entry: Entry; onTask: (id: string) => void; onContext: (id: string) => void
+function Inspector({ path, entry, onTask, onNavigate, navigation }: {
+  path: string; entry: Entry; onTask: (id: string) => void; navigation?: ModelNavigation
+  onNavigate: (id: string, tab?: ModelNavigation["tab"]) => void
 }) {
   const { request } = useAccount()
   const [body, setBody] = useState<Body | null>(null)
@@ -96,6 +94,7 @@ function Inspector({ path, entry, onTask, onContext }: {
   }, [entry.id, path, request, retry])
   useEffect(() => { refresh.current() }, [entry.revision])
   const partial = streamText(body?.chunks)
+  const links = (body?.links || entry) as Pick<Entry, "executions" | "requested_by" | "consumed_by">
   return <div className="trace-inspector">
     {entry.kind === "model" && <p>{entry.source === "上游" ? "上游请求" : entry.source} · {entry.usage
       ? `输入 ${entry.usage.input_tokens ?? "—"} / 输出 ${entry.usage.output_tokens ?? "—"} token` : "用量未记录"}</p>}
@@ -103,16 +102,25 @@ function Inspector({ path, entry, onTask, onContext }: {
     {entry.retry_reason && <Payload label="重试原因" value={entry.retry_reason} open />}
     {!!entry.contexts?.length && <div className="trace-contexts">本次请求使用的上下文
       {entry.contexts.map(ctx => <button type="button" key={ctx.id} className="trace-link"
-        onClick={() => onContext(ctx.id)}>{ctx.label}</button>)}</div>}
+        onClick={() => onNavigate(ctx.id)}>{ctx.label}</button>)}</div>}
     {entry.call_id && <p>工具调用 ID <code>{entry.call_id}</code></p>}
+    <div className="trace-contexts">
+      {links.executions?.map(e => <button type="button" className="trace-link" key={e.id}
+        onClick={() => onNavigate(e.id)}>查看 {e.name} 执行</button>)}
+      {links.requested_by && <button type="button" className="trace-link"
+        onClick={() => onNavigate(links.requested_by!, "输出")}>查看发起调用的请求</button>}
+      {links.consumed_by && <button type="button" className="trace-link"
+        onClick={() => onNavigate(links.consumed_by!, "输入")}>查看使用此结果的请求</button>}
+    </div>
     {entry.job && <button type="button" className="trace-link" onClick={() => onTask(entry.job!)}>查看后台任务</button>}
     {error && <p role="alert">无法读取记录。<button type="button" onClick={() => setRetry(v => v + 1)}>重试</button></p>}
     {!body && !error && <p role="status">正在读取详情…</p>}
     {body && <>
-      <Payload label={entry.kind === "model" ? "请求正文" : "输入"} value={body.input} open />
-      {partial && <Payload label="流式正文" value={partial} open />}
-      <Payload label={entry.kind === "model" ? "响应正文" : "结果"} value={body.wire_response ?? body.output} open />
-      <Payload label="上游流式事件" value={body.chunks} />
+      {entry.kind === "model" ? <ModelDetails endpoint={path + "/" + encodeURIComponent(entry.id)} body={body}
+        source={entry.source} version={entry.wire_version} partial={partial} navigation={navigation} /> : <>
+        <Payload label="输入" value={body.input} open />
+        <Payload label="结果" value={body.output} open />
+      </>}
       <Payload label="错误" value={body.error} open />
     </>}
   </div>
@@ -130,6 +138,8 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
   const [error, setError] = useState("")
   const [retry, setRetry] = useState(0)
   const [expanded, setExpanded] = useState(() => new Set<string>())
+  const [navigation, setNavigation] = useState<ModelNavigation>()
+  const [openTitles, setOpenTitles] = useState(() => new Set<string>())
   const [following, setFollowing] = useState(true)
   const follow = useRef(true)
   const panel = useRef<HTMLElement>(null)
@@ -141,7 +151,9 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
   useLayoutEffect(() => { panel.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => {
     function close(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); onClose() }
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector(".image-preview-overlay")) {
+        event.preventDefault(); onClose()
+      }
     }
     document.addEventListener("keydown", close)
     return () => document.removeEventListener("keydown", close)
@@ -156,7 +168,7 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
         jumpTo.current = null
       }
     }
-  }, [expanded, rows])
+  }, [expanded, rows, openTitles])
   useEffect(() => {
     const ctl = new AbortController()
     let source: EventSource | undefined
@@ -216,6 +228,7 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
   }
   function toggleEntry(id: string) {
     jumpTo.current = null
+    setNavigation(undefined)
     track(false)
     setExpanded(old => {
       const next = new Set(old)
@@ -226,17 +239,22 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
   }
   function collapseAll() {
     jumpTo.current = null
+    setNavigation(undefined)
     setExpanded(new Set())
+    setOpenTitles(new Set())
   }
-  async function openContext(id: string) {
+  async function openEntry(id: string, tab?: ModelNavigation["tab"]) {
     jumpTo.current = id
+    setNavigation(tab ? { id, tab } : undefined)
     track(false)
     setExpanded(old => new Set(old).add(id))
-    if (!rows.some(row => row.id === id)) {
+    let target = rows.find(row => row.id === id)
+    if (!target) {
       try {
         const response = await request(path + "/" + encodeURIComponent(id))
         if (!response.ok) throw new Error()
         const row = await response.json()
+        target = row
         setRows(old => merge(old, [row]))
       } catch {
         if (jumpTo.current === id) jumpTo.current = null
@@ -245,14 +263,18 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
           next.delete(id)
           return next
         })
-        setError("暂时无法读取上下文。")
+        setError("暂时无法读取关联记录。")
       }
+    }
+    if (target?.purpose === "自动命名") {
+      const key = JSON.stringify([target.turn, target.attempt])
+      setOpenTitles(old => new Set(old).add(key))
     }
   }
   const titles = new Map(turns.map((turn, i) => [turn.id, `第 ${i + 1} 轮 · ${turn.user}`]))
   return <aside className="trajectory" aria-label="对话轨迹" ref={panel} tabIndex={-1}>
     <header className="trace-heading"><ListTree size={18} /><h2>对话轨迹</h2>
-      <button type="button" className="rail-icon" aria-label="全部收起" title="全部收起" disabled={expanded.size === 0}
+      <button type="button" className="rail-icon" aria-label="全部收起" title="全部收起" disabled={!expanded.size && !openTitles.size}
         onClick={collapseAll}><ChevronsDownUp /></button>
       <button type="button" className="rail-icon" aria-label="关闭对话轨迹" onClick={onClose}><PanelRightClose /></button></header>
     {error && <p className="trace-notice" role="alert">{error} <button type="button" onClick={() => setRetry(v => v + 1)}>重新连接</button></p>}
@@ -270,22 +292,37 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
         const newTurn = !prev || row.turn !== prev.turn || row.attempt !== prev.attempt
         const Icon = icons[row.kind as keyof typeof icons] ?? ListTree
         const name = row.turn && titles.get(row.turn) || row.purpose
+        const titleGroup = row.purpose === "自动命名"
+        const groupKey = JSON.stringify([row.turn, row.attempt])
+        const titleOpen = openTitles.has(groupKey)
         return <Fragment key={row.id}>
           {newTurn && <h3 className="trace-turn" title={name}>{name}{row.attempt && row.attempt > 1 ? ` · 第 ${row.attempt} 次尝试` : ""}</h3>}
+          {titleGroup && (newTurn || prev?.purpose !== row.purpose) &&
+            <button type="button" className="trace-group" aria-expanded={titleOpen}
+              onClick={() => setOpenTitles(old => {
+                const next = new Set(old)
+                if (next.has(groupKey)) next.delete(groupKey)
+                else next.add(groupKey)
+                return next
+              })}>{titleOpen ? "▾" : "▸"} 自动命名</button>}
+          {(!titleGroup || titleOpen) && <>
           {(newTurn || row.step !== prev.step || row.purpose !== prev.purpose) && <div className="trace-step">
             {row.purpose}{row.step ? ` · 步骤 ${row.step}` : ""}</div>}
           <article data-entry={row.id} className="trace-entry">
             <button type="button" className="trace-row" aria-expanded={isExpanded} onClick={() => toggleEntry(row.id)}>
               <Icon size={15} /><span className="trace-main"><strong>{row.label}</strong>
                 <small>{kinds[row.kind]}{row.request_attempt && row.request_attempt > 1 ? ` · 重试 ${row.request_attempt - 1}` : ""}
+                  {row.image_count != null && ` · ${row.image_count} 张图片`}
                   {at && <time dateTime={at} title={new Date(at).toLocaleString("zh-CN")}>
                     {" · " + new Date(at).toLocaleTimeString("zh-CN", { hour12: false })}</time>}
                   {duration(row) && " · " + duration(row)}</small></span>
               <span className="trace-state" data-state={row.job_state ?? row.status}>{states[row.job_state ?? row.status]}</span>
               {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>
-            {isExpanded && <Inspector path={path} entry={row} onTask={onTask} onContext={openContext} />}
+            {isExpanded && <Inspector key={row.media_revision || 0} path={path} entry={row} onTask={onTask}
+              onNavigate={openEntry} navigation={navigation?.id === row.id ? navigation : undefined} />}
           </article>
+          </>}
         </Fragment>
       })}
     </div>

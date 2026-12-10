@@ -1,7 +1,11 @@
 import asyncio
+import base64
+import hashlib
 import json
 import unittest
 from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -12,12 +16,35 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
 from moegal_factory.app import app
+from moegal_factory.harness.trajectory import capture_images
 from tests.services import test_services
+
+
+class CaptureTests(unittest.TestCase):
+    def test_unmatched_sources_keep_only_wire_metadata(self):
+        from tests.test_images import png
+
+        raw = png()
+        digest = hashlib.sha256(raw).hexdigest()
+        encoded = base64.b64encode(raw).decode("ascii")
+        content = [{"type": "text", "text": "附件 ID pretend-id"}] + [
+            {"type": "image_url", "image_url": {"url": url}} for url in
+            ("data:image/png;base64," + encoded, "data:image/png;base64,bad?", "https://example.com/picture.png")]
+        images, assets, count = capture_images({"messages": [{"role": "user", "content": content}]},
+                                               [("real-id", digest, None)])
+        self.assertEqual(count, 3)
+        self.assertEqual(images[0]["sha256"], digest)
+        self.assertNotIn("source_id", images[0])
+        self.assertNotIn("sha256", images[1])
+        self.assertEqual(assets, {})
+        self.assertNotIn(encoded, str(content))
 
 
 class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await self.enterAsyncContext(test_services())
+        self.files_root = Path(self.enterContext(TemporaryDirectory()))
+        await self.enterAsyncContext(test_services(self.files_root))
+        self.image_args = None
         self.bodies = []
         self.pending = asyncio.Event()
         self.release = asyncio.Event()
@@ -42,7 +69,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         data = json.loads(request.content)
         self.bodies.append(data)
         base = {"model": data["model"], "created": 1, "id": "answer"}
-        if data["messages"][-1].get("content") == "重试" and len(self.bodies) == 1:
+        if data["messages"][-1].get("content") == "重试 test-service" and len(self.bodies) == 1:
             return httpx2.Response(429, headers={"Retry-After": "0.01"}, json={"error": {
                 "code": "rate_limit", "message": "try later test-service", "signature": "opaque-signature"}})
         if data.get("stream"):
@@ -56,8 +83,11 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
                     await test.release.wait()
                     yield b"data: [DONE]\n\n"
             return httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Body())
-        if (any(t.get("function", {}).get("name") == "read_file" for t in data.get("tools", []))
-                and data["messages"][-1]["role"] != "tool"):
+        if self.image_args and not any(m.get("role") == "tool" for m in data["messages"]):
+            msg = {"role": "assistant", "tool_calls": [{"id": "read-image", "type": "function", "function": {
+                "name": "read_image", "arguments": json.dumps(self.image_args)}}]}
+        elif (not self.image_args and data["messages"][-1]["role"] != "tool"
+              and any(t.get("function", {}).get("name") == "read_file" for t in data.get("tools", []))):
             msg = {"role": "assistant", "tool_calls": [{"id": "read-one", "type": "function", "function": {
                 "name": "read_file", "arguments": json.dumps({"path": "a.md"})}}]}
         else:
@@ -80,6 +110,9 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["kind"] for r in rows], ["user", "model", "tool", "model"])
         first, tool, second = [(await self.client.get(path + "/" + r["id"])).json() for r in rows[1:]]
         self.assertEqual(first["source"], "上游")
+        self.assertEqual(first["executions"], [{"id": tool["id"], "name": "read_file"}])
+        self.assertEqual(tool["requested_by"], first["id"])
+        self.assertEqual(tool["consumed_by"], second["id"])
         self.assertEqual(first["contexts"], second["contexts"])
         self.assertIn({"label": "系统指令", "id": instructions["id"]}, first["contexts"])
         self.assertEqual(tool["body"]["input"]["path"], "a.md")
@@ -99,6 +132,15 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         async with app.router.lifespan_context(app):
             self.assertEqual((await self.client.get(path + "/" + second["id"])).json()["body"], second["body"])
             pool = app.state.sessions.jobs.pool
+            # 旧记录只有 SDK 输出和 HTTP 消息。按已记录的调用 ID 恢复跳转。
+            await pool.execute("""UPDATE moegal_trace_events SET header=header -
+                ARRAY['links_version','wire_version','executions','requested_by','consumed_by','output_calls']::text[]
+                WHERE session_id=$1""", sid)
+            for event, expected in ((first, {"executions": first["executions"]}),
+                                    (tool, {"requested_by": first["id"], "consumed_by": second["id"]})):
+                legacy = (await self.client.get(path + "/" + event["id"])).raise_for_status().json()
+                self.assertEqual(legacy["body"]["links"], expected)
+            self.assertEqual((await self.client.get(path + "/" + second["id"] + "/request.json")).status_code, 409)
             # A transcript alone has no trace. Continuing the conversation records the new turn.
             await pool.execute("DELETE FROM moegal_trace_events WHERE session_id=$1", sid)
             self.assertEqual((await self.client.get(path)).json(), {"items": [], "before": None, "cursor": 0})
@@ -109,8 +151,80 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
             (await self.client.delete("/sessions/" + sid)).raise_for_status()
             self.assertEqual(await pool.fetchval("SELECT count(*) FROM moegal_trace_blobs WHERE session_id=$1", sid), 0)
 
+    async def test_image_export_tracks_exact_bytes_and_revokes_by_attachment(self):
+        from filesystem_service.images import normalize_image
+        from tests.test_images import png
+
+        self.release.set()
+        project = (await self.client.post("/workspaces", json={"name": "图片轨迹"})).json()["id"]
+        upload_path = f"/workspaces/{project}/uploads"
+        raw = png("red", (3000, 1500))
+        normalized, _, width, height = normalize_image(raw)
+        self.assertNotEqual(normalized, raw)
+        ids = [(await self.client.post(upload_path, params={"name": name, "size": len(raw)},
+                                       content=raw)).raise_for_status().json()["id"] for name in ("a.png", "b.png")]
+        response = await self.client.post("/chat", json={"message": "比较图片", "workspace_id": project, "attachment_ids": ids})
+        session = response.raise_for_status().json()["session_id"]
+        trace = "/sessions/" + session + "/trajectory"
+        model = next(r for r in (await self.client.get(trace)).json()["items"]
+                     if r["kind"] == "model" and r["purpose"] == "回复")
+        path = trace + "/" + model["id"]
+        self.assertEqual(model["image_count"], 2)
+        self.assertIn((await self.client.get(path + "/request.json")).raise_for_status().json(), self.bodies)
+        detail = (await self.client.get(path)).json()["body"]
+        self.assertEqual([i["source_id"] for i in detail["wire_images"]], ids)
+        self.assertEqual([(i["width"], i["height"]) for i in detail["wire_images"]], [(width, height)] * 2)
+        self.assertNotIn("data:image/", json.dumps(detail))
+        pool = app.state.sessions.jobs.pool
+        self.assertEqual(await pool.fetchval("SELECT count(*) FROM moegal_trace_images WHERE session_id=$1", session), 1)
+        self.assertEqual((await self.client.get(path + "/images/0")).content, normalized)
+        for suffix in ("/images/0", "/request.json"):
+            self.assertEqual((await self.other.get(path + suffix)).status_code, 404)
+
+        # 另一个项目聊天先只有文字，模型主动读同一份上传，第二次请求才有像素。
+        self.image_args = {"id": ids[0]}
+        response = await self.client.post("/chat", json={"message": "读取项目图片", "workspace_id": project})
+        other_trace = "/sessions/" + response.raise_for_status().json()["session_id"] + "/trajectory"
+        calls = [r for r in (await self.client.get(other_trace)).json()["items"] if r["kind"] == "model" and r["purpose"] == "回复"]
+        self.assertEqual([c["image_count"] for c in calls], [0, 1])
+        tool_path = other_trace + "/" + calls[1]["id"]
+        tool_image, = (await self.client.get(tool_path)).json()["body"]["wire_images"]
+        self.assertEqual((tool_image["source_id"], tool_image["call_id"]), (ids[0], "read-image"))
+        self.assertIn((await self.client.get(tool_path + "/request.json")).raise_for_status().json(), self.bodies)
+        (await self.client.delete(upload_path + "/" + ids[0])).raise_for_status()
+        for event_path in (path, tool_path):
+            self.assertEqual((await self.client.get(event_path + "/images/0")).status_code, 404)
+            self.assertEqual((await self.client.get(event_path + "/request.json")).status_code, 409)
+            self.assertEqual((await self.client.get(event_path)).json()["body"]["wire_images"][0]["state"], "deleted")
+        self.assertEqual((await self.client.get(path + "/images/1")).content, normalized)
+        (await self.client.delete(upload_path + "/" + ids[1])).raise_for_status()
+        self.assertEqual(await pool.fetchval("SELECT count(*) FROM moegal_trace_images"), 0)
+
+    async def test_snapshot_trace_survives_overwrite_and_revokes_with_snapshot(self):
+        from tests.test_images import png
+
+        project = (await self.client.post("/workspaces", json={"name": "渲染快照"})).raise_for_status().json()["id"]
+        await app.state.workspaces.open(self.owner, UUID(project))
+        target = self.files_root / self.owner / project / "render.png"
+        raw = png("red")
+        target.write_bytes(raw)
+        self.image_args = {"path": "render.png"}
+        reply = (await self.client.post("/chat", json={"message": "解释渲染结果", "workspace_id": project})).raise_for_status()
+        sid = reply.json()["session_id"]
+        trace = "/sessions/" + sid + "/trajectory"
+        model = next(r for r in (await self.client.get(trace)).json()["items"] if r.get("image_count") == 1)
+        path = trace + "/" + model["id"]
+        image, = (await self.client.get(path)).json()["body"]["wire_images"]
+        target.write_bytes(png("blue"))
+        self.assertEqual((await self.client.get(path + "/images/0")).raise_for_status().content, raw)
+        self.assertIn((await self.client.get(path + "/request.json")).raise_for_status().json(), self.bodies)
+        pool = app.state.sessions.jobs.pool
+        await pool.execute("DELETE FROM moegal_image_snapshots WHERE session_id=$1 AND id=$2", sid, image["source_id"])
+        self.assertEqual((await self.client.get(path + "/images/0")).status_code, 404)
+        self.assertEqual((await self.client.get(path + "/request.json")).status_code, 409)
+
     async def test_upstream_retry_records_both_attempts_and_redacts(self):
-        reply = await self.client.post("/chat", json={"message": "重试"})
+        reply = await self.client.post("/chat", json={"message": "重试 test-service"})
         reply.raise_for_status()
         path = "/sessions/" + reply.json()["session_id"] + "/trajectory"
         rows = (await self.client.get(path)).json()["items"]
@@ -121,6 +235,11 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         failed = (await self.client.get(path + "/" + models[0]["id"])).json()
         self.assertEqual(failed["body"]["wire_response"]["error"],
                          {"code": "rate_limit", "message": "try later [已隐藏]"})
+        for model in models:
+            detail_path = path + "/" + model["id"]
+            self.assertTrue((await self.client.get(detail_path)).json()["body"]["redacted"])
+            exported = (await self.client.get(detail_path + "/request.json")).raise_for_status().json()
+            self.assertEqual(exported["messages"][-1]["content"], "重试 [已隐藏]")
 
     async def test_interrupted_stream_keeps_received_events(self):
         sid = str(uuid4())

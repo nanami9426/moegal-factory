@@ -1,6 +1,80 @@
 import { expect } from "@playwright/test"
 import { test, sessionId } from "./chat-fixture"
 
+test("follows a read_image result to its wire image and loads its bytes on demand", async ({ page, history }) => {
+  const chat = history.save("这张图是什么", "像素图")
+  const base = "/sessions/" + sessionId + "/trajectory"
+  const common = { turn: chat.turns[0].id, attempt: 1, step: 1, purpose: "回复", status: "completed", revision: 1 }
+  const first = { ...common, id: "a", kind: "model", label: "模型 A", source: "上游", wire_version: 1,
+    image_count: 0, executions: [{ id: "b", name: "read_image" }] }
+  const tool = { ...common, id: "b", kind: "tool", label: "read_image", call_id: "call-1", requested_by: "a", consumed_by: "c" }
+  const second = { ...first, id: "c", step: 2, label: "模型 B", image_count: 1, executions: [] }
+  const title = { ...first, id: "d", purpose: "自动命名", label: "标题模型" }
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5xcAAAAASUVORK5CYII="
+  const image = { type: "image", width: 1, height: 1, bytes: 74, media_type: "image/png", encoded_bytes: png.length,
+    sha256: "abc", source_id: "attachment", call_id: "call-1", message: 1, part: 0, state: "available" }
+  const payload = (url: unknown) => ({ messages: [{ role: "tool", tool_call_id: "call-1", content: "返回图片" },
+    { role: "user", content: [{ type: "image_url", image_url: { url } }] }] })
+  let imageReads = 0, exportReads = 0
+  let deleted = false
+  let revoke!: () => void
+  const removal = new Promise<void>(resolve => { revoke = resolve })
+  const entries = [first, tool, second, title]
+  await page.route(url => url.pathname === base, route => route.fulfill({ json: { items: entries, before: null, cursor: 1 } }))
+  await page.route(url => url.pathname === base + "/events", async route => {
+    await removal
+    return route.fulfill({ contentType: "text/event-stream",
+      body: "id: 2\ndata: " + JSON.stringify({ items: [{ ...second, revision: 2, media_revision: 2 }] }) + "\n\n" })
+  })
+  for (const item of entries) {
+    await page.route(url => url.pathname === base + "/" + item.id, route => route.fulfill({ json: { ...item,
+      revision: deleted && item === second ? 2 : 1,
+      body: item === second ? { input: payload(image), wire_images: [{ ...image, state: deleted ? "deleted" : "available" }] }
+        : { input: { messages: [] }, wire_images: [] } } }))
+  }
+  await page.route(url => url.pathname === base + "/c/images/0", route => {
+    imageReads++
+    return route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") })
+  })
+  await page.route(url => url.pathname === base + "/c/request.json", route => {
+    exportReads++
+    return route.fulfill({ json: payload("data:image/png;base64," + png) })
+  })
+  await page.goto("/c/" + sessionId)
+  await page.getByRole("button", { name: "对话轨迹", exact: true }).click()
+  const panel = page.getByRole("complementary", { name: "对话轨迹" })
+  await expect(panel.getByRole("button", { name: /标题模型/ })).toBeHidden()
+  await panel.getByRole("button", { name: /模型 A.*0 张图片/ }).click()
+  await panel.getByRole("button", { name: "查看 read_image 执行" }).click()
+  await expect(panel.getByRole("button", { name: /read_image.*工具执行/ })).toBeFocused()
+  await panel.getByRole("button", { name: "查看发起调用的请求" }).click()
+  await expect(panel.locator('[data-entry="a"]').getByRole("button", { name: "输出", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await panel.getByRole("button", { name: "查看使用此结果的请求" }).click()
+  await expect(panel.getByRole("button", { name: /模型 B.*1 张图片/ })).toBeFocused()
+  const details = panel.locator('[data-entry="c"]')
+  await expect(details.getByText(/图片块 1 · 工具返回/)).toBeVisible()
+  await details.getByRole("button", { name: "定位图片块 1" }).click()
+  await expect(details.locator("[data-slot]")).toBeFocused()
+  expect(imageReads).toBe(0)
+  await details.getByText("预览发送的图片").click()
+  await expect(details.getByRole("img")).toBeVisible()
+  expect(imageReads).toBeGreaterThan(0)
+  await details.getByRole("button", { name: "请求 JSON" }).click()
+  await expect(details.getByRole("link", { name: "下载请求 JSON" })).toHaveAttribute("href", base + "/c/request.json")
+  expect(exportReads).toBe(0)
+  await details.getByRole("button", { name: /展开完整 JSON/ }).click()
+  await expect(details.locator("pre")).toContainText("data:image/png;base64," + png)
+  expect(exportReads).toBe(1)
+  deleted = true
+  revoke()
+  await expect(details.getByText("图片已删除")).toBeVisible()
+  await expect(details.getByText("预览发送的图片")).toHaveCount(0)
+  await details.getByRole("button", { name: "请求 JSON" }).click()
+  await expect(details.getByText(/此请求仅提供摘要/)).toBeVisible()
+  await expect(details.getByRole("link", { name: "下载请求 JSON" })).toHaveCount(0)
+  await expect(details.locator("pre")).not.toContainText(png)
+})
+
 for (const project of [false, true]) {
   test(`${project ? "project on mobile" : "desktop chat"} opens the live trajectory from the header`, async ({ page, history }) => {
     const workspace = { id: crypto.randomUUID(), name: "轨迹测试项目" }
@@ -56,7 +130,7 @@ for (const project of [false, true]) {
     await expect(call).toContainText("进行中")
     expect(detailReads).toBe(0)
     await call.click()
-    await expect(panel.getByText(/"role": "tool"/)).toContainText("文件正文")
+    await expect(panel.getByText("文件正文", { exact: true })).toBeVisible()
     const contextLink = panel.getByRole("button", { name: "系统指令", exact: true })
     const contextRow = panel.getByRole("button", { name: /系统指令.*上下文注入/ })
     await contextLink.click()
@@ -65,6 +139,7 @@ for (const project of [false, true]) {
     await expect(call).toHaveAttribute("aria-expanded", "true")
     finish()
     await expect(call).toContainText("已完成")
+    await panel.getByRole("button", { name: "输出", exact: true }).click()
     await expect(panel.locator("pre", { hasText: /^读好了$/ })).toBeVisible()
     await panel.getByRole("button", { name: "加载较早记录" }).click()
     await expect(contextRow).toHaveAttribute("aria-expanded", "true")
@@ -80,7 +155,7 @@ for (const project of [false, true]) {
     await expect(contextRow).toHaveAttribute("aria-expanded", "false")
     await expect(call).toHaveAttribute("aria-expanded", "false")
     await expect(panel.getByText("你是测试模型。")).toHaveCount(0)
-    await expect(panel.getByText(/"role": "tool"/)).toHaveCount(0)
+    await expect(panel.getByText("文件正文", { exact: true })).toHaveCount(0)
     await page.keyboard.press("Escape")
     await expect(panel).toBeHidden()
     await expect(trigger).toBeFocused()

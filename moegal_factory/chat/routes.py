@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 
 from ..auth.http import authenticated_stream
@@ -114,6 +114,33 @@ async def trajectory_detail(session_id: UUID, event_id: str, request: Request, u
     if item := await traces.detail(str(session_id), event_id, after_chunk, include_input):
         return item
     raise HTTPException(404, "轨迹记录不存在。")
+
+
+@router.get("/sessions/{session_id}/trajectory/{event_id}/images/{slot}")
+async def trajectory_image(
+    session_id: UUID, event_id: str, slot: int, request: Request, user: CurrentUser,
+) -> Response:
+    """按本次请求的图片顺序读取当时发送的字节。"""
+    traces = await session_traces(request, session_id, user)
+    result = await traces.request_image(str(session_id), event_id, slot)
+    if result is None:
+        raise HTTPException(404, "图片已删除或没有保存内容。")
+    data, mime = result
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store",
+                                                   "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/sessions/{session_id}/trajectory/{event_id}/request.json")
+async def trajectory_request(
+    session_id: UUID, event_id: str, request: Request, user: CurrentUser,
+) -> Response:
+    """导出该事件采集的请求 JSON，按图片块位置还原 Base64 并沿用轨迹脱敏。"""
+    traces = await session_traces(request, session_id, user)
+    payload = await traces.export_request(str(session_id), event_id)
+    if payload is None:
+        raise HTTPException(409, "此请求缺少完整记录，仍可查看轨迹摘要。")
+    return JSONResponse(payload, headers={"Cache-Control": "private, no-store",
+                                          "Content-Disposition": 'attachment; filename="model-request.json"'})
 
 
 @router.delete("/sessions/{session_id}/tasks/{job}")

@@ -17,7 +17,10 @@ from PIL import Image
 from pydantic import BaseModel
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import BinaryContent, CompactionPart, DataCapabilityPart, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    BinaryContent, CompactionPart, DataCapabilityPart, ModelMessage, ModelRequest,
+    ToolCallPart, ToolReturnPart, UserPromptPart,
+)
 
 from .policy import ExecutionReminder, LocalDatePart, TaskWaitPart
 
@@ -61,12 +64,80 @@ def clean(value):
 
 
 def image_metadata(data: bytes) -> dict:
-    """轨迹只记录图片头部尺寸，不保留像素。"""
+    """从图片头部读取尺寸。"""
     try:
         with Image.open(BytesIO(data)) as image:
             return {"width": image.width, "height": image.height}
     except (OSError, ValueError, Image.DecompressionBombError):
         return {}
+
+
+def projected_images(messages: list[ModelMessage]) -> list[tuple[str, str, str | None]]:
+    """按 Chat Completions 适配器的顺序记录图片标识和指纹。
+
+    Args:
+        messages: 图片引用已经展开的 SDK 消息。工具图片在每条请求的用户内容之后发送。
+    """
+    result = []
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        tool_images = []
+        for part in message.parts:
+            if not isinstance(part, (UserPromptPart, ToolReturnPart)):
+                continue
+            target = tool_images if isinstance(part, ToolReturnPart) else result
+            call_id = part.tool_call_id if isinstance(part, ToolReturnPart) else None
+            for item in part.content if isinstance(part.content, (list, tuple)) else [part.content]:
+                if isinstance(item, BinaryContent) and item.is_image:
+                    target.append((item.identifier, hashlib.sha256(item.data).hexdigest(), call_id))
+        result.extend(tool_images)
+    return result
+
+
+def capture_images(
+    payload: dict,
+    sources: list[tuple[str, str, str | None]],
+) -> tuple[list[dict], dict[tuple[str, str], bytes], int]:
+    """把上游请求副本里的 data URL 拆成事件内的位置记录和可去重的图片字节。
+
+    Args:
+        payload: 从实际 HTTP 请求解析出的独立 JSON 对象。
+        sources: SDK 消息按发送顺序提供的来源。仅在有序指纹完全匹配时绑定。
+    """
+    images = []
+    decoded = []
+    count = 0
+    for m, message in enumerate(payload.get("messages", [])):
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for p, block in enumerate(content):
+            if not isinstance(block, dict) or block.get("type") != "image_url":
+                continue
+            count += 1
+            image_url = block.get("image_url")
+            url = image_url.get("url") if isinstance(image_url, dict) else None
+            if not isinstance(url, str) or not url.startswith("data:image/") or ";base64," not in url:
+                continue
+            mime, encoded = url[5:].split(";base64,", 1)
+            summary = {"type": "image", "media_type": mime, "encoded_bytes": len(encoded), "omitted": True}
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                data = None
+            else:
+                summary.update(image_metadata(data), bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            block["image_url"]["url"] = summary
+            images.append({"message": m, "part": p, **summary})
+            decoded.append(data)
+    assets = {}
+    if [s[1] for s in sources] == [image.get("sha256") for image in images]:
+        for image, data, (source, digest, call_id) in zip(images, decoded, sources):
+            assert data is not None
+            image.update(source_id=source, call_id=call_id)
+            assets[source, digest] = data
+    return images, assets, count
 
 
 def now():
@@ -122,6 +193,8 @@ class RunTrace(AbstractCapability):
         self.model_attempt = 0
         self.injections = {}
         self.context_ids = []
+        self.image_sources = []
+        self.pending_tools = {}
 
     def child(self, purpose):
         return RunTrace(self.emit, self.session, self.turn, self.attempt, purpose)
@@ -182,6 +255,7 @@ class RunTrace(AbstractCapability):
             self.link_context(("instructions", json.dumps(instructions, sort_keys=True)), "系统指令", instructions)
         model = request_context.model
         if getattr(model.provider, "moegal_wire_trace", False) is True:
+            self.image_sources = projected_images(request_context.messages)
             self.new_model_call(model.model_name, None, "准备中")
         else:
             self.new_model_call(model.model_name, {
@@ -189,7 +263,20 @@ class RunTrace(AbstractCapability):
                 "instructions": instructions, "tools": clean(list(params.declared_tool_defs.values())),
                 "settings": clean(request_context.model_settings),
             }, "SDK")
+            self.link_results({p.tool_call_id for m in request_context.messages if isinstance(m, ModelRequest)
+                               for p in m.parts if isinstance(p, ToolReturnPart)})
         return request_context
+
+    def link_results(self, call_ids: set[str]) -> None:
+        """将工具执行关联到首次携带该结果的请求。
+
+        Args:
+            call_ids: 在当前请求中观察到的工具结果 ID。
+        """
+        for call_id in call_ids:
+            if tool := self.pending_tools.pop(call_id, None):
+                tool.header["consumed_by"] = self.model_call.header["id"]
+                tool.write()
 
     def link_context(self, key, label, data, **fields):
         if key not in self.injections:
@@ -202,13 +289,14 @@ class RunTrace(AbstractCapability):
         if self.model_call and self.model_attempt > 1:
             self.model_call.finish("failed", error={"type": "模型请求重试"})
             reason = self.model_call.header.get("reason")
-        self.model_call = self.start("model", name, data=data, source=source, request_attempt=self.model_attempt,
+        self.model_call = self.start("model", name, data=data, source=source, links_version=1, request_attempt=self.model_attempt,
                                      retry_reason=reason, contexts=self.context_ids)
         return self.model_call
 
     async def after_model_request(self, ctx, *, request_context, response):
         if record := self.model_call:
             record.header["usage"] = clean(response.usage) if response.usage.total_tokens else None
+            record.header["output_calls"] = [p.tool_call_id for p in response.parts if isinstance(p, ToolCallPart)]
             record.finish("completed" if response.state == "complete" else "interrupted",
                           output={"parts": clean(response.parts), "finish_reason": response.finish_reason})
         return response
@@ -219,7 +307,15 @@ class RunTrace(AbstractCapability):
         raise error
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
-        record = self.start("tool", call.tool_name, data=clean(args), call_id=call.tool_call_id)
+        model = self.model_call
+        requested_by = model.header["id"] if model and call.tool_call_id in model.header.get("output_calls", ()) else None
+        record = self.start("tool", call.tool_name, data=clean(args), call_id=call.tool_call_id,
+                            links_version=1, requested_by=requested_by)
+        if requested_by:
+            model.header["executions"] = [*model.header.get("executions", []),
+                                          {"id": record.header["id"], "name": call.tool_name}]
+            model.write()
+        self.pending_tools[call.tool_call_id] = record
         try:
             result = await handler(args)
         except BaseException as exc:
@@ -242,19 +338,30 @@ async def upstream_request(request: httpx.Request | httpx2.Request) -> None:
     run = active_model.get()
     if run is None or not request.url.path.endswith("/chat/completions"):
         return
-    data = clean(json.loads(request.content))
+    parsed = json.loads(request.content)
+    images, assets, count = capture_images(parsed, run.image_sources)
+    data = clean(parsed)
     record = run.model_call
     if record is None or record.header.get("source") == "上游":
         if record:
             record.finish("failed", error={"type": "上游传输重试"})
-        record = run.new_model_call(data.get("model", "模型"), data, "上游")
-    else:
-        record.header["source"] = "上游"
-        record.write(input=data)
+        record = run.new_model_call(data.get("model", "模型"), None, "上游")
+    record.header.update(source="上游", wire_version=1, image_count=count,
+                         image_source_ids=list(dict.fromkeys(source for source, _ in assets)))
+    if run.pending_tools:
+        returned = set()
+        for message in data.get("messages", []):
+            if message.get("role") == "assistant":
+                # 历史中可能重复使用调用 ID。只关联最近一次同 ID 调用之后出现的结果。
+                returned.difference_update(call.get("id") for call in message.get("tool_calls") or [])
+            elif message.get("role") == "tool":
+                returned.add(message.get("tool_call_id"))
+        run.link_results(returned)
     # 稳定指纹方便从轨迹区分工具定义变化，与上游实际返回的缓存使用量对照。
     record.header["tool_schema_hash"] = hashlib.sha256(
         json.dumps(data.get("tools", []), ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
+    record.write(input=data, wire_images=images, _image_bytes=assets, redacted=(parsed != data))
     request.extensions["moegal_trace"] = record
 
 

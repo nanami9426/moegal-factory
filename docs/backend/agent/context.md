@@ -46,6 +46,8 @@ T6  跳跃  失败，Missing bone: Root
 
 [视觉投影](../../../moegal_factory/harness/images.py) · [压缩实现](../../../moegal_factory/harness/compaction.py) · [上游与预算测试](../../../tests/test_images.py)
 
+要核对某次压缩后模型究竟看到了哪几张图，打开该次上游请求的「输入」。轨迹会按发送顺序展示图片块，也能定位 `read_image` 的结果首次进入了哪次请求。[排查一次读图调用](../../frontend/trajectory.md#排查一次-read_image)
+
 ## 上游模型收到的消息
 
 假设正在排查导出失败。用户说「只查原因，别重新导出」，任务报错 `Missing bone: Root`，Agent 已开始读取 `rig.json`。假设早期摘要只写了「正在排查女主待机动作导出失败」。下面用项目的 DeepSeek 适配器和本地模拟上游构造同一请求，两段 JSON 都截取 `messages` 中**摘要之后、`read_file` 结果之前**的部分。
