@@ -194,6 +194,11 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .user-message:has(> .message-attachments) { gap: 6px; }
 .message-attachments { display: grid; gap: 6px; width: fit-content; max-width: min(100%, 21rem); min-width: 0; margin: 0; padding: 0; list-style: none; }
 .message-attachments li { min-width: 0; }
+.message-attachments:has(> .image-attachment-item) { display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: min(100%, 27rem); gap: 8px; }
+.message-attachments:has(> .image-attachment-item) > li:not(.image-attachment-item) { width: min(100%, 21rem); flex: 0 0 min(100%, 21rem); }
+.message-attachments .image-attachment-item { width: min(100%, 19rem); flex: 0 0 min(100%, 19rem); }
+.message-attachments:has(> .image-attachment-item ~ .image-attachment-item) { width: min(100%, 25rem); }
+.message-attachments:has(> .image-attachment-item ~ .image-attachment-item) > .image-attachment-item { width: calc((100% - 8px) / 2); flex: 0 0 calc((100% - 8px) / 2); }
 .message-attachment {
   display: flex; align-items: center; gap: .65rem; min-width: 0; padding: .6rem .8rem;
   border: 1px solid #ded6e3; border-radius: .8rem; background: #fff; color: var(--ink); text-decoration: none;
@@ -206,6 +211,13 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .attachment-name { font-size: .875rem; font-weight: 550; line-height: 1.35; }
 .attachment-meta { color: #706775; font-size: .75rem; line-height: 1.4; }
 .attachment-download { flex: none; color: #796782; }
+.message-attachment.image-attachment { flex-direction: column; gap: 0; padding: 0; align-items: stretch; overflow: hidden; }
+.image-attachment .image-thumbnail { max-height: 17rem; }
+.image-attachment-footer { display: flex; gap: .5rem; align-items: center; padding: .5rem .65rem; }
+.image-attachment-footer .attachment-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.image-attachment-footer .attachment-meta { font-size: .7rem; }
+.image-attachment-download { display: grid; place-items: center; flex: none; width: 1.8rem; height: 1.8rem; color: #796782; border-radius: .4rem; }
+.image-attachment-download:is(:hover, :focus-visible) { background: #f1ebf5; color: var(--plum); }
 a.message-attachment:is(:hover, :focus-visible) { background: #fbf8fc; border-color: #b6a1c2; }
 a.message-attachment:focus-visible { outline: 2px solid var(--plum); outline-offset: 2px; }
 .copy-button { position: relative; display: inline-grid; place-items: center; width: 1.85rem; height: 1.85rem; color: #706775; border-radius: .4rem; font-size: .78rem; line-height: 1.3; }

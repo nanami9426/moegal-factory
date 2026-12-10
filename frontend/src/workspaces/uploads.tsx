@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from "react"
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from "react"
 import { createPortal } from "react-dom"
 import "./uploads.css"
 import { Download, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
@@ -93,33 +93,38 @@ export function numberedAttachments(files: UploadRef[]): UploadRef[] {
   return files.map(f => f.media_type ? { ...f, image_index: ++number } : f)
 }
 
+function useImagePreview(
+  request: typeof fetch, endpoint: string, fallback: string | undefined,
+  active: boolean, expanded: boolean, retry: number,
+) {
+  const [preview, setPreview] = useState({ url: "", failed: false })
+  useEffect(() => {
+    setPreview({ url: "", failed: false })
+    if (!active) return
+    const controller = new AbortController()
+    let objectUrl = ""
+    const suffix = expanded ? "?full=true" : ""
+    async function load() {
+      let response = await request(endpoint + suffix, { signal: controller.signal })
+      if (!response.ok && fallback) response = await request(fallback + suffix, { signal: controller.signal })
+      if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw new Error()
+      const blob = await response.blob()
+      if (controller.signal.aborted) return
+      objectUrl = URL.createObjectURL(blob)
+      setPreview({ url: objectUrl, failed: false })
+    }
+    void load().catch(() => { if (!controller.signal.aborted) setPreview({ url: "", failed: true }) })
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
+  }, [active, expanded, endpoint, fallback, request, retry])
+  return preview
+}
+
 export function ImageThumbnail({ file, endpoint, fallback }: { file: UploadRef; endpoint: string; fallback?: string }) {
   const { request } = useAccount()
   const [open, setOpen] = useState(false)
-  const [url, setUrl] = useState("")
-  const [full, setFull] = useState("")
-  const [failed, setFailed] = useState(false)
-  function usePreview(expanded: boolean, active: boolean, setImage: (url: string) => void) {
-    useEffect(() => {
-      if (!active || file.deleted) return
-      const controller = new AbortController()
-      let objectUrl = ""
-      const suffix = expanded ? "?full=true" : ""
-      async function load() {
-        let response = await request(endpoint + suffix, { signal: controller.signal })
-        if (!response.ok && fallback) response = await request(fallback + suffix, { signal: controller.signal })
-        if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw new Error()
-        const blob = await response.blob()
-        if (controller.signal.aborted) return
-        objectUrl = URL.createObjectURL(blob)
-        setImage(objectUrl)
-      }
-      void load().catch(() => { if (!controller.signal.aborted) setFailed(true) })
-      return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); setImage("") }
-    }, [active, expanded, endpoint, fallback, file.deleted, request])
-  }
-  usePreview(false, true, setUrl)
-  usePreview(true, open, setFull)
+  const [retry, setRetry] = useState(0)
+  const { url, failed } = useImagePreview(request, endpoint, fallback, !file.deleted, false, retry)
+  const full = useImagePreview(request, endpoint, fallback, open && !file.deleted, true, retry)
   useEffect(() => {
     if (!open) return
     function key(e: KeyboardEvent) { if (e.key === "Escape") setOpen(false) }
@@ -127,15 +132,17 @@ export function ImageThumbnail({ file, endpoint, fallback }: { file: UploadRef; 
     return () => window.removeEventListener("keydown", key)
   }, [open])
   const label = file.image_index ? "图" + file.image_index : "图片"
+  const ratio = file.width && file.height ? Math.min(2.3, Math.max(.8, file.width / file.height)) : 4 / 3
   return <>
-    <button type="button" className="image-thumbnail" aria-label={"查看" + label + " " + file.name}
-      disabled={!url} onClick={() => setOpen(true)}>
-      {url ? <img src={url} alt={label + " " + file.name} /> : <small>{failed ? "预览不可用" : "加载图片…"}</small>}
+    <button type="button" className="image-thumbnail" style={{ "--preview-ratio": ratio } as CSSProperties}
+      aria-label={(failed ? "重新加载" : "查看") + label + " " + file.name}
+      disabled={!url && !failed} onClick={() => failed ? setRetry(n => n + 1) : setOpen(true)}>
+      {url ? <img src={url} alt={label + " " + file.name} /> : <small>{failed ? "重试预览" : "加载图片…"}</small>}
     </button>
     {open && createPortal(<div className="image-preview-overlay" role="dialog" aria-modal="true" aria-label={label + " " + file.name}
       onClick={() => setOpen(false)}>
       <button type="button" className="image-preview-close" aria-label="关闭图片预览" onClick={() => setOpen(false)}>×</button>
-      <img src={full || url} alt={label + " " + file.name} onClick={e => e.stopPropagation()} />
+      <img src={full.url || url} alt={label + " " + file.name} onClick={e => e.stopPropagation()} />
     </div>, document.body)}
   </>
 }

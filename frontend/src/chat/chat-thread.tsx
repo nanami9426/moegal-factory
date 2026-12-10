@@ -20,6 +20,7 @@ const ReplyMarkdown = lazy(() => import("./reply-markdown"))
 interface ThreadProps {
   sessionId: string | null
   turns: Turn[]
+  provisionalTurnId?: string
   preview?: { from: ModelOption; to: ModelOption }
   unattachedTasks: BackgroundTask[]
   onShowTask: (id: string) => void
@@ -116,7 +117,7 @@ function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
   return <p className="model-change">模型已从 {from.name} 切换到 {to.name}</p>
 }
 
-function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: string | null }) {
+function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; sessionId: string | null; provisional: boolean }) {
   const dot = file.name.lastIndexOf(".")
   const type = (dot > 0 && file.name.slice(dot + 1).toUpperCase()) || "文件"
   const details = <>
@@ -129,13 +130,19 @@ function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: strin
   if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
   if (file.media_type) {
     const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
+    const draft = "/uploads/drafts/" + encodeURIComponent(file.id) + "/preview"
+    const label = file.image_index ? "图" + file.image_index + "：" : ""
     return <div className="message-attachment image-attachment">
-      <ImageThumbnail file={file} endpoint={endpoint + "/preview"} />
-      <span className="attachment-details">
-        <span className="attachment-name">{file.image_index ? "图" + file.image_index + "：" : ""}{file.name}</span>
-        <span className="attachment-meta">{file.width}×{file.height} · {fileSize(file.size)}</span>
-      </span>
-      <a href={endpoint} download={file.name} title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={15} /></a>
+      <ImageThumbnail file={file} endpoint={provisional ? draft : endpoint + "/preview"}
+        fallback={provisional ? endpoint + "/preview" : undefined} />
+      <div className="image-attachment-footer">
+        <span className="attachment-details">
+          <span className="attachment-name" title={label + file.name}>{label}{file.name}</span>
+          <span className="attachment-meta">{file.width}×{file.height} · {fileSize(file.size)}</span>
+        </span>
+        {!provisional && <a className="image-attachment-download" href={endpoint} download={file.name}
+          title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={15} /></a>}
+      </div>
     </div>
   }
   return <a className="message-attachment" href={sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)}
@@ -144,7 +151,7 @@ function AttachmentCard({ file, sessionId }: { file: UploadRef; sessionId: strin
   </a>
 }
 
-export function ChatThread({ sessionId, turns, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {
   const activeTaskIds = new Set([...unattachedTasks, ...turns.flatMap(turn => turn.tasks ?? [])]
     .filter(task => ["submitting", "queued", "starting", "running"].includes(task.state)).map(task => task.id))
   // 找不到原轮次的历史任务按创建时间放在下一条回复之前。
@@ -168,7 +175,9 @@ export function ChatThread({ sessionId, turns, preview, unattachedTasks, onShowT
                 {turn.switched_from && <ModelChange from={turn.switched_from} to={turn.model} />}
                 {!turn.task_update && <Message align="end" aria-label="你" className="user-message">
                   {!!turn.attachments?.length && <ul className="message-attachments" aria-label="本条消息的附件">
-                    {turn.attachments.map(file => <li key={file.id}><AttachmentCard file={file} sessionId={sessionId} /></li>)}
+                    {turn.attachments.map(file => <li className={file.media_type && !file.deleted ? "image-attachment-item" : undefined} key={file.id}>
+                      <AttachmentCard file={file} sessionId={sessionId} provisional={turn.id === provisionalTurnId} />
+                    </li>)}
                   </ul>}
                   {turn.user && <>
                     <Bubble variant="tinted" align="end" className="user-bubble">

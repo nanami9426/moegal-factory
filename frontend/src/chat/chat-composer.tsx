@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
-import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2 } from "lucide-react"
+import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2, X } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { fileSize, ImageThumbnail, numberedAttachments, useTransfers } from "@/workspaces/uploads"
@@ -128,15 +128,26 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
         </button>
       </div>}
       {uploads.status}
-      {attachments.length > 0 && <div className="upload-chips">{(uploads.busy
+      {attachments.length > 0 && <div className="upload-chips draft-attachments">{(uploads.busy
         ? attachments.map(f => ({ ...f, image_index: undefined }))
-        : numberedAttachments(attachments)).map(f => <span className="upload-chip" key={f.id}>
-        {f.media_type && <ImageThumbnail file={f} endpoint={"/uploads/drafts/" + f.id + "/preview"}
-          fallback={sessionId ? "/sessions/" + sessionId + "/uploads/" + f.id + "/preview" : undefined} />}
-        <span>{f.image_index ? "图" + f.image_index + "：" : ""}{f.name} · {fileSize(f.size)}</span><button type="button" aria-label={"移除 " + f.name} onClick={() => {
+        : numberedAttachments(attachments)).map(f => {
+        const remove = () => {
           setAttachments(items => items.filter(item => item.id !== f.id))
           void request("/uploads/drafts/" + f.id, { method: "DELETE" }).catch(() => {})
-        }}>×</button></span>)}</div>}
+        }
+        const label = (f.image_index ? "图" + f.image_index + "：" : "") + f.name
+        return f.media_type ? <div className="draft-image" key={f.id}>
+          <ImageThumbnail file={f} endpoint={"/uploads/drafts/" + f.id + "/preview"}
+            fallback={sessionId ? "/sessions/" + sessionId + "/uploads/" + f.id + "/preview" : undefined} />
+          <div className="draft-image-caption">
+            <span title={label}>{label}</span>
+            <small>{fileSize(f.size)}</small>
+          </div>
+          <button className="draft-image-remove" type="button" aria-label={"移除 " + f.name} onClick={remove}><X size={14} /></button>
+        </div> : <span className="upload-chip" key={f.id}>
+          <span>{f.name} · {fileSize(f.size)}</span><button type="button" aria-label={"移除 " + f.name} onClick={remove}>×</button>
+        </span>
+      })}</div>}
       <InputGroup className="composer">
         <InputGroupTextarea
           ref={inputRef}

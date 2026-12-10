@@ -69,7 +69,65 @@ test("numbers photos in selection order, previews them and blocks text-only mode
   const cards = page.getByRole("list", { name: "本条消息的附件" }).getByRole("listitem")
   await expect(cards.nth(0)).toContainText("图1：first.png")
   await expect(cards.nth(1)).toContainText("图2：second.png")
+  await expect(cards.nth(0).getByRole("button", { name: "查看图1 first.png" })).toBeEnabled()
+  await expect(cards.nth(1).getByRole("button", { name: "查看图2 second.png" })).toBeEnabled()
+  const first = (await cards.nth(0).boundingBox())!
+  const second = (await cards.nth(1).boundingBox())!
+  expect(first.y).toBeCloseTo(second.y, 0)
+  expect(first.x + first.width).toBeLessThan(second.x)
+  await page.setViewportSize({ width: 375, height: 800 })
+  await expect(cards.nth(1)).toBeVisible()
+  const mobile = (await cards.nth(1).boundingBox())!
+  expect(mobile.x + mobile.width).toBeLessThanOrEqual(375)
 })
+
+for (const draftAvailable of [true, false]) {
+  test(`recovers sent image preview after admission (draft available: ${draftAvailable})`, async ({ page, history }) => {
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII=", "base64")
+    const ref = { id: crypto.randomUUID(), name: "reference.png", size: bytes.length, media_type: "image/png", width: 640, height: 420 }
+    let sending = false
+    let confirmed = false
+    let release!: () => void
+    const admission = new Promise<void>(resolve => { release = resolve })
+    await page.route("**/uploads/drafts?**", route => route.fulfill({ status: 201, json: ref }))
+    await page.route(/\/uploads\/drafts\/.*\/preview(?:\?.*)?$/, route => {
+      if (confirmed || (sending && !draftAvailable)) return route.fulfill({ status: 404 })
+      return route.fulfill({ contentType: "image/png", body: bytes })
+    })
+    await page.route(/\/sessions\/.*\/uploads\/.*\/preview(?:\?.*)?$/, route => {
+      if (!confirmed) return route.fulfill({ status: 404 })
+      return route.fulfill({ contentType: "image/png", body: bytes })
+    })
+    await page.route(turnRoute, async route => {
+      await admission
+      const detail = history.save("查看图片", "收到图片", flash, sessionFrom(route), new URL(route.request().url()).pathname.split("/").pop()!)
+      detail.turns[0].attachments = [{ ...ref, image_index: 1 }]
+      confirmed = true
+      await route.fulfill({ status: 202, json: detail })
+    })
+    await page.goto("/")
+    await page.getByLabel("选择上传文件").setInputFiles({ name: ref.name, mimeType: ref.media_type, buffer: bytes })
+    await expect(page.getByRole("button", { name: "查看图1 reference.png" })).toBeEnabled()
+    await page.getByRole("textbox", { name: "消息" }).fill("查看图片")
+    sending = true
+    await page.getByRole("button", { name: "发送消息" }).click()
+    const card = page.getByRole("list", { name: "本条消息的附件" })
+    if (draftAvailable) {
+      await expect(card.getByRole("button", { name: "查看图1 reference.png" })).toBeEnabled()
+    } else {
+      await expect(card.getByRole("button", { name: "重新加载图1 reference.png" })).toBeEnabled()
+    }
+    release()
+    await expect(page.getByText("收到图片")).toBeVisible()
+    await expect(card.getByRole("button", { name: "查看图1 reference.png" })).toBeEnabled()
+    await expect(card.getByRole("link", { name: "下载 reference.png" })).toBeVisible()
+    await card.getByRole("button", { name: "查看图1 reference.png" }).click()
+    await expect(page.getByRole("dialog", { name: "图1 reference.png" })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await page.reload()
+    await expect(card.getByRole("button", { name: "查看图1 reference.png" })).toBeEnabled()
+  })
+}
 
 test("pastes an image and keeps its draft after reload", async ({ page }) => {
   const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII=", "base64")

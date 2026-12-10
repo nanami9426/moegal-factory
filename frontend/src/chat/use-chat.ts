@@ -292,10 +292,14 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
   const modelPreview = tab.modelPreview && tab.modelSessionId === id && lastReply && selectedModel && lastReply.id !== selectedModel.id
     ? { from: lastReply, to: selectedModel } : undefined
   const turns = [...(visible?.turns ?? [])]
+  let provisionalTurnId: string | undefined
   if (unconfirmed && !error && !unconfirmed.queueExpected) {
     const optimistic: Turn = { ...unconfirmed, created_at: unconfirmed.sentAt, status: "streaming", assistant: "" }
     const index = turns.findIndex(t => t.id === unconfirmed.id)
-    if (index < 0) turns.push(optimistic)
+    if (index < 0) {
+      turns.push(optimistic)
+      provisionalTurnId = optimistic.id
+    }
     else if ((turns[index].attempt ?? 1) < unconfirmed.attempt) turns[index] = { ...turns[index], ...optimistic, created_at: turns[index].created_at }
   }
   const stopping = visible?.last_stop?.outcome === "stopping"
@@ -434,7 +438,7 @@ export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed"
       save({ ...state, attachments: { ...state.attachments, [key]: change(state.attachments?.[key] ?? []) } })
     },
     sessionId: id, workspaceId, correctPath, verified: !!visible || !!unconfirmed?.create,
-    turns, draft, busy, error, contextUsage: visible?.context_usage, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
+    turns, provisionalTurnId, draft, busy, error, contextUsage: visible?.context_usage, detailStatus: unconfirmed?.create ? "ready" : detailStatus, storageUnavailable,
     submitting: !!unconfirmed && !error,
     needsDeliveryRetry: !!error && !!unconfirmed?.uncertain && draft.trim() !== unconfirmed.user,
     queuedMessages: visible?.queued_messages ?? [], cancelQueued, stopChat, lastStop: visible?.last_stop,

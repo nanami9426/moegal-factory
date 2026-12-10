@@ -119,7 +119,7 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
       onDelete={chat.deleteSession}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread sessionId={chat.sessionId} turns={chat.turns} preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}
+          <ChatThread sessionId={chat.sessionId} turns={chat.turns} provisionalTurnId={chat.provisionalTurnId} preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}
             onRetry={chat.retryTurn}
             canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
