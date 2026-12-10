@@ -101,7 +101,7 @@ class Runtime:
         def quota(command):
             answer = output("xfs_quota", "-x", "-c", command, self.config.root)
             return answer
-        quota(f"limit -p bhard=256m ihard=16384 {number}")
+        quota(f"limit -p bhard={self.config.project_mib}m ihard={self.config.project_inodes} {number}")
         # 原件与临时发布副本使用同一 XFS 项目号，宿主机目录不暴露在可写项目卷中。
         parent = self.config.root
         for component in (".uploads", "project", owner, project, "user_upload"):
@@ -115,7 +115,7 @@ class Runtime:
                 quota(f"project -s -p {tree} {number}")
             if f"fsxattr.projid = {number}\n" not in output("xfs_io", "-r", "-c", "stat", tree):
                 raise RuntimeError("Project quota assignment failed")
-        for option, hard in (("-b", 262144), ("-i", 16384)):
+        for option, hard in (("-b", self.config.project_mib * 1024), ("-i", self.config.project_inodes)):
             report = quota(f"quota -p -v -N {option} {number}").splitlines()
             if not any(len(fields := line.split()) >= 4 and fields[3] == str(hard) for line in report):
                 raise RuntimeError("Project quota limits are unavailable")
@@ -130,7 +130,11 @@ class Runtime:
         result = await self.service.create_sandbox(
             spec=SandboxImageSpec(image=self.config.image), entrypoint=["sleep", "infinity"],
             env={}, metadata={"moegal.turn": turn}, timeout=timedelta(seconds=lifetime),
-            resource={"cpu": "500m", "memory": "512Mi", "disk": "128Mi"},
+            resource={
+                "cpu": f"{self.config.cpu_millis}m",
+                "memory": f"{self.config.memory_mib}Mi",
+                "disk": f"{self.config.disk_mib}Mi",
+            },
             network_policy=None, extensions={}, volumes=mounts,
         )
         return result.id
@@ -159,8 +163,10 @@ class Runtime:
                 or set(data["NetworkSettings"]["Networks"]) != {self.config.network_mode}
                 or host["CapAdd"] or "ALL" not in host["CapDrop"]
                 or not any("no-new-privileges" in o for o in host["SecurityOpt"])
-                or host["NanoCpus"] != 500000000 or host["Memory"] != 512 * 1024**2
-                or host["PidsLimit"] != 128 or int(host["StorageOpt"]["size"]) != 128 * 1024**2
+                or host["NanoCpus"] != self.config.cpu_millis * 1_000_000
+                or host["Memory"] != self.config.memory_mib * 1024**2
+                or host["PidsLimit"] != 128
+                or int(host["StorageOpt"]["size"]) != self.config.disk_mib * 1024**2
                 or sorted(mounts) != sorted(expected)):
             raise RuntimeError("Sandbox failed runtime isolation checks")
         return ids[0]

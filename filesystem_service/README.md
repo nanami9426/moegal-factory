@@ -8,7 +8,7 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 ## 从新机部署
 
-以下命令在 Linux systemd 服务器上运行，预先安装 Git、Python 3.11+ 与 uv，确保 root 的 PATH 能找到 uv。将仓库放在服务账号可遍历的系统路径，当前 ECS 使用 `/opt/moegal_factory`。
+以下命令在 Linux systemd 服务器上运行，预先安装 Git、Python 3.11+ 与 uv，确保 root 的 PATH 能找到 uv。将仓库放在服务账号可遍历的系统路径，例如 `/opt/moegal_factory`。
 
 ```sh
 sudo git clone https://github.com/nanami9426/moegal-factory.git /opt/moegal_factory

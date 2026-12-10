@@ -21,9 +21,15 @@ class Settings:
     network_mode: str = "none"
     dns_servers: tuple[str, ...] = ()
     foreground_slots: int = 2
+    cpu_millis: int = 500
+    memory_mib: int = 512
+    disk_mib: int = 128
+    project_mib: int = 256
+    project_inodes: int = 16384
 
     @classmethod
-    def load(cls):
+    def load(cls) -> "Settings":
+        """读取节点 TOML，校验路径、身份凭证和资源配置。"""
         with (DIRECTORY / "sandbox.toml").open("rb") as stream:
             data = tomllib.load(stream)
         server, sandbox = data["server"], data["sandbox"]
@@ -46,6 +52,24 @@ class Settings:
         if not isinstance(servers, list) or len(servers) > 3 or not all(isinstance(s, str) for s in servers):
             raise ValueError("sandbox.dns_servers must list up to three DNS server addresses")
         dns_servers = tuple(str(ip_address(s)) for s in servers)
-        return cls(server["host"], server["port"], sandbox["control_port"], root,
-                   sandbox["image"], sandbox["filesystem_account"], sandbox["token"], slots, seconds,
-                   network_mode, dns_servers, foreground_slots)
+        resources = {}
+        for key in ("cpu_millis", "memory_mib", "disk_mib", "project_mib", "project_inodes"):
+            value = sandbox.get(key, getattr(cls, key))
+            if type(value) is not int or value < 1:
+                raise ValueError(f"sandbox.{key} must be a positive integer")
+            resources[key] = value
+        return cls(
+            host=server["host"],
+            port=server["port"],
+            control_port=sandbox["control_port"],
+            root=root,
+            image=sandbox["image"],
+            account=sandbox["filesystem_account"],
+            token=sandbox["token"],
+            background_slots=slots,
+            background_seconds=seconds,
+            network_mode=network_mode,
+            dns_servers=dns_servers,
+            foreground_slots=foreground_slots,
+            **resources,
+        )

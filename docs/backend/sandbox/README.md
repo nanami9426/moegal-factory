@@ -8,6 +8,8 @@ Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspa
 
 联网沙箱可以通过节点的 `sandbox.dns_servers` 指定域名解析服务器。运行时只读挂载生成的 DNS 配置，并在执行命令前核对挂载来源和权限。[运行时实现](../../../sandbox_service/runtime.py)
 
+节点的 CPU、内存、容器写层和项目硬配额可按主机容量配置，运行时会核验实际资源限制。[资源配置及验收](../../../sandbox_service/README.md#调整节点资源)。
+
 ## 前台命令与后台任务
 
 | | 前台 `run_command` | 后台 `submit_command` |

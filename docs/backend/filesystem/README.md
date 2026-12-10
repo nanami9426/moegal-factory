@@ -36,3 +36,5 @@
 项目所有者、会话绑定和待完成的创建或删除状态保存在 PostgreSQL。跨服务的操作中断后，Harness 会在服务恢复可用时重试。[项目恢复流程](../../../moegal_factory/app.py) · [工作区后端测试](../../../tests/test_workspaces.py)
 
 工作区配置、备份、迁移和独立网关的读写验收见 [Filesystem 运维说明](../../../filesystem_service/README.md)。
+
+启用项目沙箱时，每项目的 XFS 硬配额由节点的 `project_mib` 和 `project_inodes` 配置，与上传原件共用；应用层的单文件和附件目录限制不随之改变。[资源配置](../../../sandbox_service/README.md#调整节点资源)。

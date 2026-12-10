@@ -21,10 +21,10 @@ Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=ren
 
 ## 新机部署
 
-本版执行节点使用 Linux、systemd、Docker Engine、gVisor systrap 和开启项目配额的 XFS。Windows 可以运行 Harness 并通过 SSH 使用 ECS。也可在支持 systemd、loop、XFS 项目配额及 gVisor 的 WSL2 发行版内安装执行节点，项目数据放在 Linux 文件系统。具体发行版用下文的实机检查验收。持久化模式要求本机能看到 Filesystem 的同一个项目卷。当前的独占租约与 XFS 配额实现面向同机部署。
+执行节点使用 Linux、systemd、Docker Engine、gVisor systrap 和开启项目配额的 XFS。启用项目沙箱时，Sandbox 与 Filesystem 必须同机部署并共享项目卷，以保证独占租约和硬配额生效。Harness 可以直连或通过 SSH 转发访问执行节点。
 
-1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs 及 util-linux。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。项目工具可从 [gVisor 官方发布源](https://gvisor.dev/docs/user_guide/install/) 安装运行时并校验 SHA-512。镜像使用带 curl 和 CA 证书的 `python:3.11-bookworm` 和 `opensandbox/execd:v1.1.0`。
-2. 在新执行节点上准备存储。以下命令为新建的 Docker 数据和项目卷分别预留 6 GiB、4 GiB，并登记到 fstab。Docker 须使用传统 `overlay2`，写层配额依赖 XFS。确认主机有足够空间。已有 Docker 数据或工作区请先按下节迁移。
+1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs、util-linux 及 bzip2。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。项目工具可从 [gVisor 官方发布源](https://gvisor.dev/docs/user_guide/install/) 安装运行时并校验 SHA-512。镜像使用带 curl 和 CA 证书的 `python:3.11-bookworm` 和 `opensandbox/execd:v1.1.0`。
+2. 在新执行节点上准备存储。以下命令为新建的 Docker 数据和项目卷分别预留 6 GiB、4 GiB，并登记到 fstab。先准备卷再启动 Docker，避免初始化产生的数据占用挂载目录。Docker 须使用传统 `overlay2`，写层配额依赖 XFS。确认主机有足够空间。可在命令末尾添加 `--size-gib 32` 为**新卷**预留 32 GiB；此选项不扩容已有卷。已有 Docker 数据或工作区请先按下节迁移。
 
    ```sh
    sudo python3 -m sandbox_service.host volume docker /var/lib/docker
@@ -63,8 +63,38 @@ Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=ren
 | `sandbox_service/sandbox.toml` | 协调器的回环地址、服务令牌、私有控制面端口、运行镜像、Filesystem 账号、宿主项目卷的位置。模板见 [sandbox.example.toml](sandbox.example.toml)。 |
 | `sandbox_service/.local/` | 自动生成的 OpenSandbox 控制面配置、元数据和轮次/命令登记库。随项目私有配置一同备份。 |
 | `filesystem_service/filesystem.toml` | 文件根目录和服务令牌。`link-filesystem` 填入仅能设置配额的内部凭证及地址。 |
-| 外部 XFS 工作区 | 用户/项目目录、删除标记、租约和项目配额编号数据库。每个项目最多 256 MiB、16384 个 inode。备份整个卷。 |
+| 外部 XFS 工作区 | 用户/项目目录、删除标记、租约和项目配额编号数据库。每个项目默认最多 256 MiB、16384 个 inode，可调整硬配额。备份整个卷。 |
 | `/var/lib/moegal-sandbox/*.xfs` | 使用项目工具新建的固定大小卷镜像。Docker 镜像/可写层与用户工作区分卷。 |
+
+### 调整节点资源
+
+在 `sandbox.toml` 的现有 `[sandbox]` 段中，可按主机容量配置以下正整数。省略字段时保留表中的默认值。修改配置后等待当前任务结束，重启协调器；原件与项目文件仍共用项目硬配额。
+
+| 配置项 | 默认值 | 用途 |
+| --- | ---: | --- |
+| `cpu_millis` | 500 | 单容器 CPU 额度（1000 为 1 核）。 |
+| `memory_mib` | 512 | 单容器内存，单位 MiB。 |
+| `disk_mib` | 128 | 单容器可写层硬配额，单位 MiB。 |
+| `project_mib` | 256 | 每项目 XFS 硬配额，单位 MiB。 |
+| `project_inodes` | 16384 | 每项目 inode 硬配额（文件、目录等）。 |
+| `foreground_slots` / `background_slots` | 2 / 10 | 前台、后台的独立并发名额。 |
+
+这些额度由[节点配置](config.py)读取，[运行时](runtime.py)同时用于创建容器、核验实际限制及设置项目配额。[冒烟测试](smoke.py)按当前配置验证卷内能正常写入，并拒绝超额写入。上传、命令时长、输出和进程数限制保持不变。
+
+例如，需要给单个任务分配更多计算和存储资源时，可以使用以下配置。前后台合计最多 10 个容器，需为系统和其他服务预留足够资源，并根据实际存储需求选择新卷容量：
+
+```toml
+[sandbox]
+cpu_millis = 1000
+memory_mib = 1024
+disk_mib = 1024
+project_mib = 2048
+project_inodes = 65536
+foreground_slots = 4
+background_slots = 6
+```
+
+这是已有配置段的部分字段，请保留令牌、镜像、账号及工作区等配置。
 
 ## 让沙箱命令联网
 
@@ -102,4 +132,4 @@ sudo sandbox_service/.venv/bin/python -m sandbox_service.smoke
 
 运行上面的 `smoke` 会创建两个一次性项目，使用真实容器验证隔离、持久化、硬配额和退出码，最后清理测试目录。
 
-OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出。每次执行前会核验实际连接的网络、gVisor、非特权身份、无 capabilities、挂载源和资源限制（0.5 CPU、512 MiB、128 个 PID、128 MiB 写层）。控制面和协调器都只监听 ECS 回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。
+OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出。每次执行前会核验实际连接的网络、gVisor、非特权身份、无 capabilities、挂载源和配置的 CPU、内存、写层额度，以及固定的 128 个 PID 限制。控制面和协调器都只监听执行节点的回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。

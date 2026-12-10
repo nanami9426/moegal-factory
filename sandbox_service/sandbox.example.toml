@@ -13,3 +13,8 @@ network_mode = "moegal-egress" # 允许命令联网；改为 "none" 使用离线
 background_slots = 10
 foreground_slots = 2
 background_seconds = 3600
+cpu_millis = 500     # 1000 = 1 CPU
+memory_mib = 512
+disk_mib = 128      # 容器可写层
+project_mib = 256   # 每项目工作区及原件的共同硬配额
+project_inodes = 16384

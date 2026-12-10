@@ -102,7 +102,9 @@ def main():
             assert parallel.status_code == 409 and "Retry-After" in parallel.headers
         close(second)
         for target in ("/workspace", "/tmp"):
-            quota = execute(ephemeral, f"fallocate -l 160M {target}/over-limit").json()
+            fit = max(1, config.disk_mib // 2)
+            assert execute(ephemeral, f"fallocate -l {fit}M {target}/within-limit && rm {target}/within-limit").json()["exit_code"] == 0
+            quota = execute(ephemeral, f"fallocate -l {config.disk_mib + 1}M {target}/over-limit").json()
             assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
         close(ephemeral)
         fresh = new(other)
@@ -147,9 +149,9 @@ def main():
         assert network["exit_code"] == 0, network
         capped = execute(persistent, "python -c 'print(1_000_000 * chr(120))'", project).json()
         assert capped["truncated"] and len(capped["stdout"]) == 8192, capped["status"]
-        # Fallocate reserves blocks without writing 300 MiB onto the shared disk.
-        assert execute(persistent, "fallocate -l 240M over-limit", project).json()["exit_code"] == 0
-        quota = execute(persistent, "fallocate -l 300M over-limit", project).json()
+        # 使用独立测试项目验证配置的实际硬配额，fallocate 不需要写入同等大小的数据。
+        assert execute(persistent, f"fallocate -l {max(1, config.project_mib // 2)}M over-limit", project).json()["exit_code"] == 0
+        quota = execute(persistent, f"fallocate -l {config.project_mib + 1}M over-limit", project).json()
         assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
         close(persistent)
         assert execute(again, read_saved, project, next_call).json()["stdout"] == "saved\n"

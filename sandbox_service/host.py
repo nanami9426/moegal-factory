@@ -17,7 +17,16 @@ from .config import Settings
 VOLUMES = Path("/var/lib/moegal-sandbox")
 
 
-def volume(name, target, size):
+def volume(name: str, target: Path, size: int) -> None:
+    """创建并挂载专用 XFS 卷，不覆盖已有数据或调整已有卷大小。
+
+    Args:
+        name: 卷名称（docker 或 projects）。
+        target: 专用的绝对挂载路径。
+        size: 新建卷容量，单位 GiB。
+    """
+    if name not in ("docker", "projects") or type(size) is not int or size < 1:
+        raise ValueError("Provide a valid volume name and positive size in GiB")
     if not target.is_absolute() or not re.fullmatch(r"[/A-Za-z0-9_.-]+", str(target)) or target.resolve() != target:
         raise ValueError("Provide a dedicated absolute mount path")
     if target == Path("/") or (name == "docker" and target != Path("/var/lib/docker")):
@@ -139,11 +148,13 @@ if __name__ == "__main__":
     create = actions.add_parser("volume")
     create.add_argument("name", choices=("docker", "projects"))
     create.add_argument("target", type=Path)
+    create.add_argument("--size-gib", type=int, help="New volume size in GiB (default: docker 6, projects 4)")
     actions.add_parser("runtime")
     actions.add_parser("link-filesystem")
     args = parser.parse_args()
     if args.action == "volume":
-        volume(args.name, args.target, 6 if args.name == "docker" else 4)
+        size = args.size_gib if args.size_gib is not None else (6 if args.name == "docker" else 4)
+        volume(args.name, args.target, size)
     elif args.action == "runtime":
         configure_runtime()
     else:

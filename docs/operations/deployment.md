@@ -2,7 +2,7 @@
 
 [项目 Wiki](../README.md)
 
-第一次部署先准备 PostgreSQL 和 Filesystem，再启动 Harness。需要让 Agent 执行命令时再接入 Sandbox。Windows 或 Linux 都可运行 Harness，Linux 常驻服务使用 systemd。
+第一次部署先准备 PostgreSQL 和 Filesystem，再启动 Harness。需要让 Agent 执行命令时再接入 Sandbox。Harness 可以前台运行，Linux 常驻服务使用 systemd。
 
 ## 本地启动
 
@@ -34,7 +34,7 @@ python deploy.py harness init
 
 ## SSH 转发
 
-Harness 运行在 ECS 宿主机或能通过私网直连服务时，可设置 `ssh.enabled = false` 并填写直接可达的地址。从开发机访问仅监听远端回环地址的服务时，可使用以下转发配置。
+Harness 运行在 ECS 宿主机或其他能够直连服务的主机时，可设置 `ssh.enabled = false` 并填写直接可达的地址。访问仅监听远端回环地址的服务时，可使用以下转发配置。
 
 | 字段 | 示例 |
 | --- | --- |
