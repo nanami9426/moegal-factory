@@ -8,11 +8,12 @@ from tests.services import test_services
 from moegal_factory.app import app
 from moegal_factory.auth.routes import COOKIE
 from moegal_factory.auth.store import token_digest
+from moegal_factory.config import Model
 
 
 class Accounts(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await self.enterAsyncContext(test_services())
+        await self.enterAsyncContext(test_services(model=Model()))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"))
@@ -28,6 +29,7 @@ class Accounts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["username"], "Lark")
         self.assertEqual((await client.get("/auth/me")).json(), response.json())
         self.assertEqual((await client.get("/models")).status_code, 503)
+        self.assertEqual((await client.post("/chat", json={"message": "你好"})).status_code, 503)
         invalid = await client.post("/auth/register", json={**self.credentials, "password": "short"})
         self.assertEqual(invalid.status_code, 422)
         self.assertNotIn("short", invalid.text)

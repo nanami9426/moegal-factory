@@ -31,6 +31,10 @@ test("uploads a binary draft, restores it on reload and sends it without text", 
 })
 
 test("numbers photos in selection order, previews them and blocks text-only models", async ({ page, history }) => {
+  // 未提供视觉能力信息的模型默认允许发送图片；明确为 false 的模型仍然禁止。
+  await page.route("**/models", route => route.fulfill({ json: {
+    default_model: flash.id, models: [{ id: flash.id, name: flash.name }, pro],
+  } }))
   const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII=", "base64")
   const refs = ["first.png", "second.png"].map(name => ({ id: crypto.randomUUID(), name, size: bytes.length,
     media_type: "image/png", width: 1, height: 1 }))

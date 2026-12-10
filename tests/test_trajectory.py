@@ -51,8 +51,6 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("moegal_factory.app.create_async_httpx2_client",
                                 side_effect=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(self.upstream))))
         # Local fake provider; never contact a real upstream.
-        from moegal_factory.harness.agent import create_provider
-        self.enterContext(patch("moegal_factory.app.create_provider", side_effect=lambda key, client: create_provider("test-secret", client)))
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
             lambda m, info: ModelResponse(parts=[TextPart("测试")])))))
         self.server = await self.enterAsyncContext(AsyncExitStack())
@@ -69,7 +67,8 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         data = json.loads(request.content)
         self.bodies.append(data)
         base = {"model": data["model"], "created": 1, "id": "answer"}
-        if data["messages"][-1].get("content") == "重试 test-service" and len(self.bodies) == 1:
+        if (len(self.bodies) == 1 and any(m.get("role") == "user" and m.get("content") == "重试 test-service"
+                                          for m in data["messages"])):
             return httpx2.Response(429, headers={"Retry-After": "0.01"}, json={"error": {
                 "code": "rate_limit", "message": "try later test-service", "signature": "opaque-signature"}})
         if data.get("stream"):
@@ -239,7 +238,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
             detail_path = path + "/" + model["id"]
             self.assertTrue((await self.client.get(detail_path)).json()["body"]["redacted"])
             exported = (await self.client.get(detail_path + "/request.json")).raise_for_status().json()
-            self.assertEqual(exported["messages"][-1]["content"], "重试 [已隐藏]")
+            self.assertIn({"role": "user", "content": "重试 [已隐藏]"}, exported["messages"])
 
     async def test_interrupted_stream_keeps_received_events(self):
         sid = str(uuid4())

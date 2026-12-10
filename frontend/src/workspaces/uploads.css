@@ -27,7 +27,6 @@
 .image-preview-overlay { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; background: #120d16d9; padding: 2rem; }
 .image-preview-overlay img { max-width: 100%; max-height: calc(100dvh - 4rem); object-fit: contain; }
 .image-preview-close { position: absolute; top: 1rem; right: 1rem; color: white; background: #ffffff24; border: 0; border-radius: 50%; font-size: 1.5rem; width: 2.5rem; height: 2.5rem; }
-.vision-model-badge { margin-left: .5rem; color: #77546b; font-size: .7rem; }
 .file-preview-dialog {
   position: fixed; z-index: 61; inset: 0; margin: auto; display: flex; flex-direction: column;
   width: min(64rem, calc(100% - 1.5rem)); height: min(48rem, calc(100dvh - 2rem));

@@ -1,11 +1,11 @@
 # Moegal Factory Agent
 
-鸽酱是制作游戏资产时使用的中文 Agent。
+鸽酱是制作游戏资产时使用的中文 Agent。项目的 Agent Harness 基于 Pydantic AI，可同时连接多个 OpenAI Chat Completions 兼容上游，为 Agent 提供多轮对话、项目文件、工具执行和上下文管理。
 
 ## 启动本地 Harness
 
 1. 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。在仓库根目录运行 `python deploy.py harness init`。
-2. 编辑生成的 `harness.toml`，填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 服务地址与令牌，以及 DeepSeek 密钥。数据库账号需要建表权限。执行命令还需启用 Sandbox。让 Agent 用 curl 访问网页或 API，见[沙箱联网配置](sandbox_service/README.md#让沙箱命令联网)。首次部署和远程连接见[部署与开发验证](docs/operations/deployment.md)。
+2. 编辑生成的 `harness.toml`，填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 服务地址与令牌，以及[上游模型的 API 地址、Key 和默认模型](docs/operations/deployment.md#上游模型配置)。数据库账号需要建表权限。执行命令还需启用 Sandbox。让 Agent 用 curl 访问网页或 API，见[沙箱联网配置](sandbox_service/README.md#让沙箱命令联网)。首次部署和远程连接见[部署与开发验证](docs/operations/deployment.md)。
 3. 运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[聊天网页](http://127.0.0.1:5000/)创建账号，或查看[运行时 API 文档](http://127.0.0.1:5000/docs)。
 4. 在另一个终端运行 `python deploy.py harness status` 检查连接。
 

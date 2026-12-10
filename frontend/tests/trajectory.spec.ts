@@ -87,7 +87,7 @@ for (const project of [false, true]) {
     }
     const context = { id: "a", turn: chat.turns[0].id, attempt: 1, step: 1, purpose: "回复",
       kind: "context", label: "系统指令", status: "completed", revision: 1 }
-    const model = { ...context, id: "b", kind: "model", label: "deepseek-flash", status: "running",
+    const model = { ...context, id: "b", kind: "model", label: "test-vision", status: "running",
       source: "上游", contexts: [{ id: "a", label: "系统指令" }], revision: 2 }
     const base = "/sessions/" + sessionId + "/trajectory"
     await page.route(url => url.pathname === base, route => {
@@ -120,7 +120,7 @@ for (const project of [false, true]) {
     expect(pageReads).toBe(0)
     await trigger.click()
     const panel = page.getByRole("complementary", { name: "对话轨迹" })
-    const call = panel.getByRole("button", { name: /deepseek-flash/ })
+    const call = panel.getByRole("button", { name: /test-vision/ })
     const collapseAll = panel.getByRole("button", { name: "全部收起" })
     const close = panel.getByRole("button", { name: "关闭对话轨迹" })
     await expect(panel).toBeFocused()

@@ -1,7 +1,7 @@
 [project]
 name = "moegal-factory"
 version = "0.1.0"
-description = "基于 Pydantic AI 和 DeepSeek 的多轮对话服务"
+description = "基于 Pydantic AI、可配置上游模型的通用 Agent Harness"
 requires-python = ">=3.11"
 dependencies = [
     "asyncpg>=0.30,<1",

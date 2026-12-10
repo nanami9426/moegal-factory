@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, TypeVar
@@ -28,7 +28,7 @@ from ..harness.run import ChatRun
 from ..harness.policy import CacheMonitors, ExecutionPaused, ExecutionReminder, transient_model_error
 from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
-from ..models.catalog import DEFAULT_MODEL, ModelOption
+from ..models.catalog import ModelOption
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
 from ..workspaces.client import WorkspaceFiles
@@ -49,8 +49,21 @@ ModelResolver = Callable[[], Awaitable[tuple[ModelOption, OpenAIChatModel | None
 
 
 class Sessions:
-    def __init__(self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces, sandbox=None,
-                 *, trace_secrets=()):
+    """协调会话历史、模型轮次、后台任务与事件流。
+
+    Args:
+        store: 持久化会话与执行进度的存储。
+        title_agent: 自动生成会话标题的 Agent，未启用聊天时为 None。
+        workspaces: 项目工作区及文件服务。
+        sandbox: 可选的沙箱协调器客户端。
+        default_model_id: 未显式选模型时使用的 ID，用于重复提交校验。
+        trace_secrets: 轨迹采集时需要隐藏的密钥等敏感值。
+    """
+
+    def __init__(
+        self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces,
+        sandbox: httpx.AsyncClient | None = None, *, default_model_id: str, trace_secrets: Iterable[str] = (),
+    ) -> None:
         self.sandbox = sandbox
         self.workspaces = workspaces
         self.uploads = Uploads(workspaces.pool, workspaces.client)
@@ -60,6 +73,7 @@ class Sessions:
         self.cache_monitors = CacheMonitors()
         self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify, self._notice_position, self.traces.emit)
         self._title_agent = title_agent
+        self._default_model_id = default_model_id
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._edits: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._channels: WeakValueDictionary[str, SessionChanges] = WeakValueDictionary()
@@ -395,7 +409,7 @@ class Sessions:
             context = await self.store.compaction(key, choice)
             context.trace = RunTrace(self.traces.emit, key, operation["id"], purpose="会话维护")
             try:
-                model = agent.model if choice.id == DEFAULT_MODEL else OpenAIChatModel(choice.id, provider=catalog.provider)
+                model = catalog.model_override(choice) or agent.model
                 transcript = [entry.message for entry in await self.store.read_history(record.head_id)]
                 context.view = await context.reduce(context.project(transcript), model, "manual", transcript=transcript)
                 status = "completed" if context.stats else "unchanged"
@@ -531,7 +545,7 @@ class Sessions:
                 if queued := next((item for item in queue if item["id"] == tid), None):
                     if (body.attempt != 1 or queued["user"] != body.message
                             or [f["id"] for f in queued.get("attachments", [])] != upload_ids
-                            or queued["model"]["id"] != (body.model or DEFAULT_MODEL)):
+                            or queued["model"]["id"] != (body.model or self._default_model_id)):
                         raise ConversationConflict(key)
                     return await self._detail(record)
                 if wake_job:
@@ -546,7 +560,7 @@ class Sessions:
                 if existing and upload_ids != [f.id for f in existing.attachments]:
                     raise ConversationConflict(key)
                 if existing and body.attempt == existing.attempt:
-                    if existing.user == body.message and existing.model.id == (body.model or DEFAULT_MODEL):
+                    if existing.user == body.message and existing.model.id == (body.model or self._default_model_id):
                         return detail
                     raise ConversationConflict(key)
                 if selection is not None and not wake_job and epoch != before_lookup and not existing:
@@ -683,6 +697,11 @@ class Sessions:
                 await store.write_record(record, expected_revision=None)
             else:
                 record = await store.update(key, metadata=metadata)
+        if turn.status == "failed":
+            # 已移除供应商的待发提问仍要保存，不能阻塞队列或改用其他供应商。
+            self.queue_changed.set()
+            self._notify(key)
+            return await self._detail(record)
         self._live[key, turn.id] = turn
         self._start_reply(key, self._stream_reply(run, turn, record.title), run.owner, run.files.workspace_id if run.files else None, turn)
         self._notify(key)
@@ -939,11 +958,17 @@ class Sessions:
                         continue
                     detail = await self._detail(record)
                     message = detail.queued_messages[0]
-                    model = None if message.model.id == DEFAULT_MODEL else OpenAIChatModel(message.model.id, provider=catalog.provider)
                     files = await select_workspace(self.workspaces, owner, record, None, False)
                     turn = Turn(id=message.id, user=message.user, assistant="", model=message.model, attachments=message.attachments,
                                 status="streaming", timezone=message.timezone, sent_at=message.sent_at, created_at=datetime.now(UTC))
+                    try:
+                        model = catalog.model_override(message.model)
+                    except ModelNotFoundError:
+                        model = None
+                        turn.status, turn.error = "failed", "model_unavailable"
                     run = self._make_run(agent, owner, key, model, files, turn, record)
+                    if turn.status == "failed":
+                        turn.resumable = False
                     await self._start_turn(run, record, detail, turn)
             except Exception:
                 logger.exception("Could not dispatch queued message for %s", key)
@@ -988,8 +1013,14 @@ class Sessions:
                     continue
                 choice = (origin_turn.model if origin_turn and origin_turn.model.id == model_id
                           else ModelOption(id=model_id, name=model_id))
+                try:
+                    model = catalog.model_override(choice)
+                except ModelNotFoundError:
+                    # 原任务结果仍在，只停止无法路由的自动续答，不跨供应商 fallback。
+                    await self.jobs.pool.execute("UPDATE moegal_jobs SET wake_failed=GREATEST(wake_failed,$1) WHERE id=$2",
+                                                 stage, row["id"])
+                    continue
                 async def resolve():
-                    model = None if model_id == DEFAULT_MODEL else OpenAIChatModel(model_id, provider=catalog.provider)
                     return choice, model
                 prompt = "根据后台任务结果继续处理原来的请求。" if stage == 2 else "简短告知用户已从队列提交的任务。"
                 body = TurnInput(message=prompt, model=model_id, timezone=origin_turn.timezone if origin_turn else "UTC",

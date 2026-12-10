@@ -9,11 +9,15 @@ import asyncpg
 import httpx
 
 from filesystem_service.app import create_app
-from moegal_factory.config import Settings
+from moegal_factory.config import Model, Settings
+
+
+TEST_UPSTREAM_MODEL_ID = "deepseek-flash"
+TEST_MODEL_ID = "deepseek::" + TEST_UPSTREAM_MODEL_ID
 
 
 @asynccontextmanager
-async def test_services(root: Path | None = None):
+async def test_services(root: Path | None = None, *, model: Model | None = None):
     # Each test gets its own schema, including browser fixtures in concurrent processes.
     config = Settings.load()
     dsn = config.database.test_dsn.get_secret_value()
@@ -26,7 +30,12 @@ async def test_services(root: Path | None = None):
         url = urlsplit(dsn)
         query = dict(parse_qsl(url.query), search_path=schema)
         scoped = urlunsplit(url._replace(query=urlencode(query)))
-        settings = Settings(database={"dsn": scoped}, filesystem={"url": "http://files.test", "token": "test-service"})
+        settings = Settings(
+            database={"dsn": scoped}, filesystem={"url": "http://files.test", "token": "test-service"},
+            model=model if model is not None else Model(
+                default_model=TEST_MODEL_ID, DeepSeek={"base_url": "https://upstream.test/v1", "api_key": "test-secret"},
+            ),
+        )
         with TemporaryDirectory() as folder:
             fs = create_app(root or Path(folder), "test-service")
 

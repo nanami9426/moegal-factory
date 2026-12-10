@@ -388,7 +388,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         await client.put(other + "/turns/" + tid, json={"message": "另一个聊天", "create_session": True})
         await asyncio.gather(*manager._workers)
         owner = (await client.get("/auth/me")).json()["id"]
-        await manager.jobs.register(job, owner, key, tid, None, "deepseek-flash", "任务", "sleep 1", "已完成的等待")
+        await manager.jobs.register(job, owner, key, tid, None, "deepseek::deepseek-flash", "任务", "sleep 1", "已完成的等待")
         await manager.jobs.sync(job)
         states[job] = "completed"
         other_stop = other + "/stops/" + str(uuid4())

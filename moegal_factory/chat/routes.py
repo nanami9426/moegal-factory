@@ -25,7 +25,7 @@ async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatRe
     except AgentRunError as error:
         if body.model is not None and isinstance(error, ModelNotFoundError):
             raise unavailable_model() from None
-        raise HTTPException(status_code=502, detail="DeepSeek 调用失败，请稍后重试。") from None
+        raise HTTPException(status_code=502, detail="上游模型调用失败，请稍后重试。") from None
     if result is None:
         raise HTTPException(status_code=404, detail="会话不存在，请重新开始对话。")
     return result

@@ -11,8 +11,10 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 ## 提交与选择模型
 
 - **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。存在执行检查点时，恢复已确认的工具结果，允许继续调用新工具。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)
-- **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`。`GET /models` 列出可选模型和默认模型。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
-- **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后默认 Flash 模型按问答生成中文标题并推送。命名失败时保留临时标题。
+- **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`；未指定时使用部署配置的默认模型。`GET /models` 列出上游可选模型和网页默认选择。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
+- **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后由配置的默认模型按问答生成中文标题并推送。命名失败时保留临时标题。
+
+模型目录中的 `provider_id`、`provider_name` 用于菜单分组。所有模型都使用 `供应商ID::模型ID`；提交聊天时传目录返回的完整 `id`，不用自行拼接显示名称。部分目录获取失败时仍返回其他可用模型，并通过 `unavailable_providers` 提示失败的供应商。[多供应商配置](../operations/deployment.md#同时接入多个供应商)
 
 ## 详情与流式恢复
 

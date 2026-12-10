@@ -50,14 +50,14 @@ T6  跳跃  失败，Missing bone: Root
 
 ## 上游模型收到的消息
 
-假设正在排查导出失败。用户说「只查原因，别重新导出」，任务报错 `Missing bone: Root`，Agent 已开始读取 `rig.json`。假设早期摘要只写了「正在排查女主待机动作导出失败」。下面用项目的 DeepSeek 适配器和本地模拟上游构造同一请求，两段 JSON 都截取 `messages` 中**摘要之后、`read_file` 结果之前**的部分。
+假设正在排查导出失败。用户说「只查原因，别重新导出」，任务报错 `Missing bone: Root`，Agent 已开始读取 `rig.json`。假设早期摘要只写了「正在排查女主待机动作导出失败」。下面以 Chat Completions 消息格式展示本地模拟上游的请求，两段 JSON 都截取 `messages` 中**摘要之后、`read_file` 结果之前**的部分。为突出共同结构，省略部分上游用于思考回传的 `reasoning_content` 等专用字段。
 
 跳过回填时，这段只剩下读取配置的工具调用。
 
 ```json
 [
   {
-    "role": "assistant", "content": null, "reasoning_content": "",
+    "role": "assistant", "content": null,
     "tool_calls": [{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"rig.json\"}"}}]
   }
 ]
@@ -77,7 +77,7 @@ T6  跳跃  失败，Missing bone: Root
     ]
   },
   {
-    "role": "assistant", "content": null, "reasoning_content": "",
+    "role": "assistant", "content": null,
     "tool_calls": [{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"rig.json\"}"}}]
   }
 ]

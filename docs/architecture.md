@@ -18,7 +18,7 @@ flowchart LR
     Sessions -->|"快照与 SSE 增量"| UI
     Sessions --> DB[("PostgreSQL")]
     Jobs --> DB
-    Agent -->|"模型请求"| Model["DeepSeek"]
+    Agent -->|"Chat Completions"| Model["一个或多个上游模型服务"]
     Files --> FS["Filesystem 网关"]
     Agent -->|"前台命令"| SB["Sandbox 节点"]
     Jobs -->|"提交与轮询"| SB
@@ -27,6 +27,8 @@ flowchart LR
     SB -->|"挂载"| Volume
     SB --> Queue[("SQLite 队列与日志")]
 ```
+
+模型适配器、地址与默认模型由部署配置指定，模型选择器汇集各上游可用模型，Harness 按当前模型 ID 路由到对应供应商。[上游模型配置](operations/deployment.md#上游模型配置)
 
 ## 从点击发送到收到回复
 

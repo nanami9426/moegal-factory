@@ -3,6 +3,45 @@ import { test, chooseModel, flash, pro, turnRoute } from "./chat-fixture"
 
 test.use({ timezoneId: "Asia/Shanghai" })
 
+test("groups models by supplier in OpenAI, DeepSeek, other order", async ({ page, history }) => {
+  const deepseek = { id: "deepseek::shared", name: "DeepSeek · Shared", provider_id: "deepseek", provider_name: "DeepSeek" }
+  const openai = { id: "openai::shared", name: "OpenAI · Shared", provider_id: "openai", provider_name: "OpenAI", supports_images: true }
+  const other = { id: "other::model", name: "Other · Model", provider_id: "other", provider_name: "Other" }
+  let models = [deepseek, other, openai]
+  let unavailable: string[] = []
+  await page.route("**/models", route => route.fulfill({ json: {
+    default_model: deepseek.id, models, unavailable_providers: unavailable,
+  } }))
+  await page.route(turnRoute, route => {
+    const body = route.request().postDataJSON()
+    expect(body.model).toBe(openai.id)
+    const ids = new URL(route.request().url()).pathname.split("/")
+    const detail = history.save(body.message, "OpenAI reply", openai, ids[2], ids.at(-1))
+    return route.fulfill({ status: 202, json: detail })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: `选择模型，当前为 ${deepseek.name}` }).click()
+  const groups = page.locator(".model-menu [data-slot=dropdown-menu-group]")
+  await expect(page.locator(".model-menu .model-provider-label")).toHaveText(["OpenAI", "DeepSeek", "Other"])
+  await expect(page.locator(".model-menu").getByText("视觉", { exact: true })).toHaveCount(0)
+  await expect(groups.nth(0).getByRole("menuitemradio", { name: "Shared", exact: true })).toBeVisible()
+  await expect(groups.nth(1).getByRole("menuitemradio", { name: "Shared", exact: true })).toHaveAttribute("aria-checked", "true")
+  await groups.nth(0).getByRole("menuitemradio", { name: "Shared", exact: true }).click()
+  await expect(page.getByRole("button", { name: `选择模型，当前为 ${openai.name}` })).toBeVisible()
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("切换到 OpenAI")
+  await input.press("Enter")
+  await expect(page.locator(".reply-model")).toHaveText(openai.name)
+
+  models = [deepseek, other]
+  unavailable = ["OpenAI"]
+  await page.getByRole("button", { name: `选择模型，当前为 ${openai.name}` }).click()
+  await expect(page.getByRole("alert")).toContainText("部分供应商暂时不可用：OpenAI")
+  await expect(page.locator(".model-menu .model-provider-label")).toHaveText(["DeepSeek", "Other"])
+  await page.getByRole("menuitemradio", { name: "Shared", exact: true }).click()
+  await expect(page.getByRole("button", { name: `选择模型，当前为 ${deepseek.name}` })).toBeVisible()
+})
+
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
   const requests: unknown[] = []
   let acceptSwitch!: () => void

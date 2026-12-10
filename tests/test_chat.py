@@ -5,20 +5,56 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
+from pydantic import ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ThinkingPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from moegal_factory.harness.agent import create_provider
+from moegal_factory.config import Model, Upstream
 from tests.services import test_services
 from moegal_factory.app import app
 
 
 class AgentConfigTests(unittest.TestCase):
     def test_missing_key(self):
-        with self.assertRaisesRegex(RuntimeError, "model.api_key"):
-            create_provider("")
+        with self.assertRaisesRegex(RuntimeError, "api_key"):
+            create_provider("Gateway", Upstream())
+
+    def test_explicit_upstream_configuration_and_secret_redaction(self):
+        with self.assertRaises(ValidationError) as error:
+            Model(default_model="Gateway::test-model", Gateway={"api_key": "private-key"})
+        self.assertIn("base_url", str(error.exception))
+        self.assertNotIn("private-key", str(error.exception))
+        for url in ("ftp://example.test", "https://user:password@example.test/v1",
+                    "https://example.test/v1/chat/completions", "https://example.test/v1/models",
+                    "https://example.test/v1?key=value", "https://example.test/a b"):
+            with self.subTest(url=url), self.assertRaises(ValidationError):
+                Model(default_model="Gateway::test-model", Gateway={"api_key": "mock", "base_url": url})
+        with self.assertRaises(ValidationError):
+            Model(models=[{"id": "same"}, {"id": "same"}])
+        with self.assertRaises(ValidationError):
+            Model(default_model="test-model", provider="openai-compatible", api_key="mock", base_url="https://example.test/v1")
+        settings = Model(default_model=" Gateway::test-model ", Gateway={
+            "api_key": "mock", "base_url": "https://example.test/v1/",
+        })
+        self.assertEqual((settings.providers["Gateway"].base_url, settings.default_model),
+                         ("https://example.test/v1", "gateway::test-model"))
+
+    def test_multiple_provider_configuration(self):
+        extra = {"base_url": "https://openai.test/v1", "api_key": "test"}
+        with self.assertRaises(ValidationError):
+            Model(OpenAI=extra, openai=extra, default_model="openai::model")
+        with self.assertRaises(ValidationError):
+            Model(OpenAI=extra, default_model="model")
+        with self.assertRaises(ValidationError):
+            Model(providers=[extra], default_model="openai::model")
+        model = Model(OpenAI=extra, default_model="OpenAI::model")
+        self.assertEqual(model.default_model, "openai::model")
+        self.assertTrue(model.providers["OpenAI"].enabled)
+        model = Model(OpenAI={**extra, "api_key": ""})
+        self.assertFalse(model.providers["OpenAI"].enabled)
 
 
 class RestartTests(unittest.IsolatedAsyncioTestCase):

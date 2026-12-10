@@ -1,9 +1,10 @@
 import { expect, test as base, type Page, type Route } from "@playwright/test"
 import type { SessionSummary, Turn } from "../src/chat/session"
+import type { ModelOption } from "../src/models/use-model-catalog"
 
 export const sessionId = "362b3f62-52cd-4716-a76d-b1c8185f17ea"
-export const flash = { id: "deepseek-flash", name: "DeepSeek Flash" }
-export const pro = { id: "deepseek-v4-pro", name: "DeepSeek Pro" }
+export const flash: ModelOption = { id: "test-vision", name: "Vision Model", supports_images: true }
+export const pro: ModelOption = { id: "test-text", name: "Text Model", supports_images: false }
 const catalog = { default_model: flash.id, models: [flash, pro] }
 export const turnRoute = "**/sessions/*/turns/*"
 

@@ -90,7 +90,7 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_finishes_from_saved_output_without_running_the_command_twice(self):
         intro = "我先查看工作区里的内容。"
         answer = "工作区里有 README.md。"
-        notice = "模型已从 模型 A 切换到 deepseek-flash。"
+        notice = "模型已从 模型 A 切换到 DeepSeek · deepseek-flash。"
         def check_inputs(messages):
             prompts = [part.content for message in messages for part in message.parts if isinstance(part, UserPromptPart) and isinstance(part.content, str) and not part.content.startswith("<system>")]
             self.assertEqual(prompts, ["你好", "列出文件", notice])

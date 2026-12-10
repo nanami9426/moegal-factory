@@ -13,6 +13,14 @@ url = "http://127.0.0.1:5001"
 token = "CHANGE_ME"
 
 [model]
+default_model = ""
+
+[model.DeepSeek]
+base_url = "https://api.deepseek.com"
+api_key = ""
+
+[model.OpenAI]
+base_url = "https://api.openai.com/v1"
 api_key = ""
 
 [ssh]

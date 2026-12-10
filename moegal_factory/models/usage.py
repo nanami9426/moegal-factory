@@ -33,7 +33,7 @@ class ContextUsage(BaseModel):
 
 
 def _estimate(text: str) -> int:
-    # DeepSeek's approximate rates for Chinese and English. Only the category split is estimated.
+    # 中英文按字符数粗略估算分类占比，并非某个供应商的分词器计数。
     chinese = len(re.findall(r"[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff01-\uff60]", text))
     return round(0.3 * (len(text) - chinese) + 0.6 * chinese)
 

@@ -7,7 +7,7 @@
 | 模块 | 职责 | 调用关系 |
 | --- | --- | --- |
 | [账号与会话](sessions.md) | 校验登录和会话归属，保存提问、排队、推送快照和增量 | 从 PostgreSQL 恢复会话，校验项目绑定后启动本轮 Agent。 |
-| [Agent](agent/README.md) | 选择模型、装配工具，准备上游请求并处理工具结果 | 调用 DeepSeek，按需使用文件网关与沙箱。会话服务将后台任务结果送回 Agent。[上下文](agent/context.md) · [任务回查](agent/tasks.md) · [轨迹](agent/trajectory.md) |
+| [Agent](agent/README.md) | 选择模型、装配工具，准备上游请求并处理工具结果 | 调用可配置的上游模型服务，按需使用文件网关与沙箱。会话服务将后台任务结果送回 Agent。[上下文](agent/context.md) · [任务回查](agent/tasks.md) · [轨迹](agent/trajectory.md) |
 | [文件系统](filesystem/README.md) | 管理项目目录、文本版本和[上传原件](filesystem/uploads.md) | 网页面板与 Agent 文件工具共用 Harness 的文件客户端。启用项目配额时，网关调用沙箱协调器设置配额。 |
 | [沙箱](sandbox/README.md) | 执行前台命令、调度后台任务、保存近期日志、回收容器 | 挂载文件系统的项目卷和只读原件目录，向 Harness 提供状态、日志和结果。 |
 

@@ -394,7 +394,7 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
             yield "本轮完成"
         agent = Agent(FunctionModel(respond, stream_function=stream))
         self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
-        choice = ModelOption(id="deepseek-flash", name="测试模型", context_window=1000)
+        choice = ModelOption(id="deepseek::deepseek-flash", name="测试模型", context_window=1000)
         self.enterContext(patch("moegal_factory.chat.routes.select_model", return_value=(choice, None)))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         client = self.client

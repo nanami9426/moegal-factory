@@ -1,4 +1,4 @@
-"""Run the real chat API with a gated, offline DeepSeek transport for Playwright."""
+"""Run the real chat API with a gated, offline compatible upstream for Playwright."""
 
 import asyncio
 import json
@@ -9,11 +9,10 @@ from unittest.mock import patch
 import httpx
 import uvicorn
 from openai import AsyncOpenAI
-from pydantic_ai.providers.deepseek import DeepSeekProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
-from moegal_factory.models.catalog import DEFAULT_MODEL
 from moegal_factory.app import app
-from tests.services import test_services
+from tests.services import TEST_UPSTREAM_MODEL_ID, test_services
 
 gates = {name: asyncio.Event() for name in ("thinking", "thinking_more", "first", "code", "more", "reading", "resume", "last", "title")}
 calls = 0
@@ -41,7 +40,7 @@ class Reply(httpx.AsyncByteStream):
             ("last", {"content": lines(135, 145) + "```\n\n第二段。\n\n```js\n" + lines(145, 180) + "```"}),
         ):
             await gates[gate].wait()
-            chunk = {"id": "test", "object": "chat.completion.chunk", "created": 1, "model": DEFAULT_MODEL,
+            chunk = {"id": "test", "object": "chat.completion.chunk", "created": 1, "model": TEST_UPSTREAM_MODEL_ID,
                      "choices": [{"index": 0, "delta": delta, "finish_reason": "stop" if gate == "last" else None}]}
             yield ("data: " + json.dumps(chunk) + "\n\n").encode()
         yield b"data: [DONE]\n\n"
@@ -51,7 +50,7 @@ async def upstream(request: httpx.Request):
     global calls
     if request.url.path == "/models":
         return httpx.Response(200, json={"object": "list", "data": [
-            {"id": DEFAULT_MODEL, "created": 1, "object": "model", "owned_by": "test"}]})
+            {"id": TEST_UPSTREAM_MODEL_ID, "created": 1, "object": "model", "owned_by": "test"}]})
     body = json.loads(request.content)
     # 普通聊天也始终声明附件和视觉工具；仅项目聊天才有 write_file。
     has_project_write = any(tool.get("function", {}).get("name") == "write_file" for tool in body.get("tools", []))
@@ -63,7 +62,7 @@ async def upstream(request: httpx.Request):
             delta = {"tool_calls": [{"index": 0, "id": "write1", "type": "function",
                                      "function": {"name": "write_file", "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
-        chunk = {"id": "project", "object": "chat.completion.chunk", "created": 1, "model": DEFAULT_MODEL,
+        chunk = {"id": "project", "object": "chat.completion.chunk", "created": 1, "model": TEST_UPSTREAM_MODEL_ID,
                  "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
                               content=("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode())
@@ -71,14 +70,14 @@ async def upstream(request: httpx.Request):
         calls += 1
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Reply())
     await gates["title"].wait()
-    return httpx.Response(200, json={"id": "title", "object": "chat.completion", "created": 1, "model": DEFAULT_MODEL,
+    return httpx.Response(200, json={"id": "title", "object": "chat.completion", "created": 1, "model": TEST_UPSTREAM_MODEL_ID,
         "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "海边的夏天"}}]})
 
 
 async def main():
     async with test_services(), AsyncOpenAI(api_key="offline", base_url="https://offline.test", max_retries=0,
                            http_client=httpx.AsyncClient(transport=httpx.MockTransport(upstream))) as client:
-        provider = DeepSeekProvider(openai_client=client)
+        provider = OpenAICompatibleProvider("offline-test", openai_client=client)
         with (
             patch("moegal_factory.app.create_provider", return_value=provider),
             socket.socket() as sock,

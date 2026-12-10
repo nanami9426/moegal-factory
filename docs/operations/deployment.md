@@ -14,7 +14,7 @@ cd moegal-factory
 python deploy.py harness init
 ```
 
-1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 的 URL 和服务令牌，以及用于聊天的 DeepSeek 密钥。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
+1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 的 URL 和服务令牌，以及[上游模型配置](#上游模型配置)。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
 2. 在根目录运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[默认网页](http://127.0.0.1:5000/) 或 [FastAPI 接口文档](http://127.0.0.1:5000/docs)。Linux 可将命令里的 `python` 换成 `python3`。
 3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，登录后打开项目，写入并预览一个项目文件。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
 
@@ -27,10 +27,44 @@ python deploy.py harness init
 | `harness.toml` 的 `[server]` | 网页与 API 的监听主机和端口、对外站点来源 `public_origin`、HTTPS Cookie 开关 `secure_cookie`。 |
 | `[database]` | `dsn` 连接正式库，`test_dsn` 用于独立测试库。连接串中的密码按 URL 规则编码。 |
 | `[filesystem]` | `url` 为 Harness 可达的网关地址，`token` 与文件服务的服务端令牌一致。 |
-| `[model]`、`[sandbox]` | `model.api_key` 用于 DeepSeek 聊天和模型目录。`sandbox.enabled` 开启命令工具，`url` 和 `token` 指向内部沙箱协调器。 |
+| `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
+| `[sandbox]` | `enabled` 开启命令工具，`url` 和 `token` 指向内部沙箱协调器。 |
 | `[ssh]`、`.local/ssh/` | SSH 主机、账号、各服务的远端端口、转发私钥和可信主机公钥。 |
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
+
+## 上游模型配置
+
+Harness 可以同时连接多个上游服务。上游须支持 OpenAI Chat Completions；网页模型选择需要 `/models` 接口，使用 Agent 工具及流式聊天还需支持函数调用与流式回复。是否支持视觉、思考和缓存等能力取决于实际模型。部分上游目录也会返回非聊天模型，选择时应以该服务实际支持的 Chat Completions 模型为准。
+
+在 `harness.toml` 为每个供应商写一个命名表，只填地址和 Key。默认模型用于缺省聊天和生成会话标题：
+
+```toml
+[model]
+default_model = "DeepSeek::deepseek-flash"
+
+[model.DeepSeek]
+base_url = "https://api.deepseek.com"
+api_key = "YOUR_DEEPSEEK_KEY"
+
+[model.OpenAI]
+base_url = "https://api.openai.com/v1"
+api_key = ""
+```
+
+`base_url` 保留服务要求的 `/v1` 等前缀，不附加 `/models` 或 `/chat/completions`。`api_key` 只保存在服务端，留空时不启用该供应商；全部留空时其他服务仍可启动。`default_model` 格式为 `供应商名称::模型ID`，指向已启用的供应商。配置的模型不在目录中时，网页选择首个可用模型；未指定模型的直接 API 调用仍尝试配置的默认模型。
+
+### 同时接入多个供应商
+
+所有供应商同级。新增通用兼容服务只需追加另一个表（例如 `[model.Gateway]`），填写地址和 Key。表名使用字母、数字、下划线和连字符，不区分大小写；`OpenAI`、`DeepSeek` 自动选择对应专用适配器，其他表名使用通用 OpenAI 兼容适配器。重启后网页按 OpenAI、DeepSeek、其他供应商分组展示模型。
+
+模型目录直接从各上游读取，无需维护模型清单。视觉能力优先使用上游声明的 `supports_images` 或 `input_modalities`，缺失时查 SDK 明确的能力；仍无法确认则默认允许图片输入，实际能否处理取决于上游。窗口未提供时，压缩逻辑使用 SDK 可解析的窗口或保守估算。
+
+API 中每个模型都使用 `供应商名称的小写形式::模型ID`，例如 `openai::your-model-id`，调用上游时去掉前缀。表的排列顺序不影响路由，请勿重命名已用于会话的供应商。
+
+一个供应商的目录暂时不可用，不会阻止其他供应商的模型使用。历史、排队和后台任务仍关联原供应商，不会自动换到同名模型。删除或禁用供应商后，尚未执行的提问会标记模型不可用，需要重新选择模型；该供应商的后台任务结果仍可查看，不再自动续答。
+
+旧配置格式不再支持，须按上述命名表填写。已有历史回复仍可查看，旧的不带供应商前缀的模型 ID 不再用于执行，需要重新选择模型。配置修改后重启 Harness，登录网页，打开模型选择器并发送一条消息；也可在接口文档中验证 `GET /models`。 [配置校验](../../moegal_factory/config.py) · [模型目录](../../moegal_factory/models/catalog.py) · [能力信息](../../moegal_factory/models/capabilities.py) · [模型回归测试](../../tests/test_models.py)
 
 ## SSH 转发
 

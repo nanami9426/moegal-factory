@@ -1,7 +1,9 @@
+import re
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,8 +25,76 @@ class Server(BaseModel):
     secure_cookie: bool = False
 
 
-class Model(BaseModel):
+class Upstream(BaseModel):
+    """一个上游模型服务的连接设置。
+
+    Args:
+        base_url: 上游 API 根地址。
+        api_key: 服务端认证密钥，留空时不启用该供应商。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    base_url: str = ""
     api_key: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def validate_upstream(self) -> "Upstream":
+        self.base_url = self.base_url.strip().rstrip("/")
+        if self.enabled and not self.base_url:
+            raise ValueError("请配置该供应商的 base_url（上游 API 根地址）")
+        if self.base_url:
+            try:
+                url = urlsplit(self.base_url)
+                valid = (url.scheme in {"http", "https"} and bool(url.hostname)
+                         and not any(char.isspace() for char in self.base_url)
+                         and url.username is None and not url.query and not url.fragment
+                         and not url.path.endswith(("/models", "/chat/completions")))
+                _ = url.port
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("base_url 必须是 HTTP(S) API 根地址，不含凭据、查询参数或具体接口路径")
+        return self
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key.get_secret_value().strip())
+
+
+class Model(BaseModel):
+    """全局默认模型与同级的供应商命名表，例如 [model.OpenAI]。
+
+    Args:
+        default_model: 缺省聊天及标题生成使用的供应商::模型 ID。
+        **providers: 以供应商名称为键、地址和密钥为值的命名表。
+    """
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+    __pydantic_extra__: dict[str, Upstream] = Field(init=False)
+    default_model: str = ""
+
+    @property
+    def providers(self) -> dict[str, Upstream]:
+        return self.__pydantic_extra__ or {}
+
+    @model_validator(mode="after")
+    def validate_providers(self) -> "Model":
+        self.default_model = self.default_model.strip()
+        providers: dict[str, Upstream] = {}
+        for name, config in self.providers.items():
+            key = name.casefold()
+            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
+                    or key in {"models", "providers", "provider", "api_key", "base_url", "name", "default_model"}):
+                raise ValueError("请使用 [model.供应商名称] 命名表，供应商名称仅允许字母、数字、下划线和连字符")
+            if key in providers:
+                raise ValueError("供应商名称不能重复（不区分大小写）")
+            providers[key] = config
+        if any(item.enabled for item in providers.values()):
+            prefix, separator, upstream_id = self.default_model.partition("::")
+            if not separator or not upstream_id or prefix.casefold() not in providers or not providers[prefix.casefold()].enabled:
+                raise ValueError("model.default_model 必须采用 已启用的供应商名称::模型ID 格式")
+            self.default_model = f"{prefix.casefold()}::{upstream_id}"
+        return self
 
 
 class Tunnel(BaseModel):

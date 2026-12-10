@@ -4,6 +4,14 @@
 
 会话服务在处理一轮提问时创建 `ChatRun`，把选定模型、会话历史、项目文件客户端和工具一起交给 Pydantic AI。同步请求走 `ChatRun.reply`，网页流式回复走 `ChatRun.stream`，两条路径共用 `prepare_tools`。[会话服务](../../../moegal_factory/chat/service.py) · [每轮运行入口](../../../moegal_factory/harness/run.py)
 
+## 上游模型与能力
+
+Harness 支持同时接入多个 OpenAI Chat Completions 兼容上游。启动时由 [Agent 工厂](../../../moegal_factory/harness/agent.py) 为每个已配置密钥的供应商创建适配器，各用独立 HTTP 客户端和密钥，沿用统一的轨迹钩子与 Harness 重试策略。上游地址和默认模型等由 [部署配置](../../operations/deployment.md#上游模型配置) 决定。
+
+`GET /models` 并行刷新各上游目录，未能取得的部分供应商会单独提示。普通聊天短时间内复用所选供应商的目录缓存，模型名称、窗口和视觉能力直接读取上游；视觉能力缺失时使用 SDK 的明确信息，仍未知时默认支持图片输入。[视觉能力判断](../../../moegal_factory/models/capabilities.py) · [模型目录测试](../../../tests/test_models.py)。所有模型使用 `供应商ID::模型ID` 区分同名模型，路由时将原始模型 ID 交给相应上游。未指定模型的 API 请求直接使用配置的默认模型，标题生成也使用该模型。排队、恢复及后台任务续答沿用各自保存的模型，压缩使用该次操作选定的模型。
+
+[模型目录](../../../moegal_factory/models/catalog.py) · [模型选择](../../../moegal_factory/models/selection.py) · [通用上游离线测试](../../../tests/test_models.py)
+
 ## 模型如何看到当前提问
 
 固定系统指令标明模型显示名，缺省时用模型 ID。本轮的当地日期及时区作为历史尾部的独立标记传递，不改写过去的系统指令。排队消息保留提交时选的模型，开始执行时才和上次成功回复的模型比较。有切换时，Harness 在用户提问之后放入一条独立的切换记录。随消息发送的附件也以 ID、逻辑路径、大小和删除标记进入请求。支持视觉的模型还会收到带图号的实际像素。[模型身份与指令](../../../moegal_factory/models/context.py) · [模型目录与默认选择](../../../moegal_factory/models/catalog.py) · [图片输入](context.md#图片输入与历史图片)

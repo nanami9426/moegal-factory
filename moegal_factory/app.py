@@ -8,7 +8,9 @@ import asyncpg
 import httpx
 from filesystem_service.contracts import WorkspaceError
 from fastapi import FastAPI
+from openai import AsyncOpenAI
 from pydantic_ai.models import create_async_httpx2_client
+from pydantic_ai.providers import Provider
 
 from .auth.http import install_auth
 from .auth.routes import router as auth_router
@@ -16,10 +18,10 @@ from .auth.store import AuthStore
 from .chat.routes import router as chat_router
 from .chat.service import Sessions
 from .chat.store import ChatStore
-from .config import ROOT, Settings
+from .config import ROOT, Settings, Upstream
 from .tunnel import open_tunnel
 from .database import initialize
-from .harness.agent import MissingProviderKey, create_agent, create_provider, create_title_agent
+from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
 from .http import install_http_handlers
 from .models.catalog import ModelCatalog
@@ -108,22 +110,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         client = await stack.enter_async_context(filesystem_client(settings.filesystem))
         app.state.auth = AuthStore(pool)
         app.state.workspaces = Workspaces(pool, client)
-        try:
+        async def connect_upstream(name: str, config: Upstream) -> Provider[AsyncOpenAI] | None:
+            if not config.enabled:
+                return None
             upstream = await stack.enter_async_context(create_async_httpx2_client())
             upstream.event_hooks["request"].append(upstream_request)
             upstream.event_hooks["response"].append(upstream_response)
-            provider = create_provider(settings.model.api_key.get_secret_value(), upstream)
-        except MissingProviderKey:
+            return create_provider(name, config, upstream)
+
+        providers = {}
+        for name, config in settings.model.providers.items():
+            if (connected := await connect_upstream(name, config)) is not None:
+                providers[name] = connected
+        if not providers:
             app.state.agent = app.state.catalog = title_agent = None
         else:
-            app.state.agent = await stack.enter_async_context(create_agent(provider))
-            title_agent = await stack.enter_async_context(create_title_agent(provider))
-            app.state.catalog = ModelCatalog(provider)
+            app.state.catalog = ModelCatalog(settings.model, providers)
+            app.state.agent = await stack.enter_async_context(create_agent(app.state.catalog))
+            title_agent = await stack.enter_async_context(create_title_agent(app.state.catalog))
         store = ChatStore(pool)
         await store.install_guard()
         sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox)) if settings.sandbox.enabled else None
-        secrets = (settings.model.api_key, settings.filesystem.token, settings.sandbox.token, settings.database.dsn)
-        sessions = Sessions(store, title_agent, app.state.workspaces, sandbox,
+        secrets = (*(item.api_key for item in settings.model.providers.values()),
+                   settings.filesystem.token, settings.sandbox.token, settings.database.dsn)
+        sessions = Sessions(store, title_agent, app.state.workspaces, sandbox, default_model_id=settings.model.default_model,
                             trace_secrets=[value.get_secret_value() for value in secrets])
         await sessions.traces.install()
         app.state.sessions = sessions
