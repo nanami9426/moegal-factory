@@ -16,3 +16,5 @@ data/workspaces/
 
 /sandbox_service/sandbox.toml
 /sandbox_service/.local/
+
+temp
