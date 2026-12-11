@@ -15,12 +15,13 @@ createRoot(document.getElementById("root")!).render(
     <BrowserRouter useTransitions={false}>
       <Routes>
         <Route element={<AuthGate>
-          <Suspense fallback={<main className="auth-page" role="status">正在加载聊天…</main>}><Outlet /></Suspense>
+          <Suspense fallback={<main className="auth-page" role="status">正在加载页面…</main>}><Outlet /></Suspense>
         </AuthGate>}>
           <Route index element={<ChatPage />} />
           <Route path="c/:sessionId" element={<ChatPage />} />
           <Route path="g/:workspaceId" element={<ChatPage />} />
           <Route path="g/:workspaceId/c/:sessionId" element={<ChatPage />} />
+          <Route path="profile" element={<ChatPage profile />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>

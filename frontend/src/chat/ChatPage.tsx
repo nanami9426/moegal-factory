@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ListTree, MessageCircle, RotateCcw } from "lucide-react"
-import { useParams } from "react-router"
+import { useLocation, useNavigate, useParams } from "react-router"
 import { NotFound } from "@/not-found"
+import { ProfilePage } from "@/auth/ProfilePage"
+import { useAccount } from "@/auth/session"
 
 import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
 import { ContextUsageIndicator } from "@/chat/context-usage"
@@ -21,17 +23,31 @@ import { useChat } from "@/chat/use-chat"
 import { ProjectPicker } from "@/workspaces/projects"
 import { useProjects } from "@/workspaces/use-projects"
 
-export function ChatPage() {
+export function ChatPage({ profile = false }: { profile?: boolean }) {
   const { workspaceId, sessionId } = useParams()
   if (sessionId && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessionId)) {
     return <NotFound message="找不到这段聊天" />
   }
-  return <ChatView workspaceId={workspaceId?.toLowerCase() ?? null} sessionId={sessionId?.toLowerCase() ?? null} />
+  return <ChatView workspaceId={workspaceId?.toLowerCase() ?? null} sessionId={sessionId?.toLowerCase() ?? null}
+    profile={profile} />
 }
 
-function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sessionId: string | null }) {
+/**
+ * 共享聊天导航及标签页状态，切换到资料页时不卸载正在处理提交的聊天 Hook。
+ * @param props.workspaceId 当前项目 ID。
+ * @param props.sessionId 当前聊天 ID。
+ * @param props.profile 是否展示资料而非聊天正文。
+ */
+function ChatView({ workspaceId, sessionId, profile }: {
+  workspaceId: string | null
+  sessionId: string | null
+  profile: boolean
+}) {
+  const { user } = useAccount()
+  const location = useLocation()
+  const navigate = useNavigate()
   const projects = useProjects()
-  const chat = useChat(projects, workspaceId, sessionId)
+  const chat = useChat(projects, workspaceId, sessionId, profile)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const taskTrigger = useRef<HTMLButtonElement>(null)
   const traceTrigger = useRef<HTMLButtonElement>(null)
@@ -83,6 +99,16 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
     inputRef.current?.focus()
   }
 
+  function openProfile(): void {
+    if (!profile) void navigate("/profile", { state: { profileFromAccount: user.id } })
+  }
+
+  function returnToChat(): void {
+    // 只对当前账号从聊天菜单进入的资料页执行历史后退，直接访问或换号后回首页。
+    if (location.state?.profileFromAccount === user.id) void navigate(-1)
+    else void navigate("/", { replace: true })
+  }
+
   function projectCreated(id: string) {
     if (showWelcome) chat.selectWorkspace(id)
     else chat.newChat(id)
@@ -94,6 +120,17 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   const actionTask = tasks.find(t => t.id === action?.id)
   const taskStates = tasks.map(task => task.id + task.state)
   const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
+  const shellProps = {
+    workspaceId: !chat.sessionId || chat.verified ? chat.workspaceId : null, projects, composerRef: inputRef,
+    onCreated: projectCreated, fileRevision, history: chat.history, activeId: chat.sessionId, onHome: returnHome,
+    onNew: startOver, onDelete: chat.deleteSession, onProfile: openProfile,
+  }
+
+  if (profile) return (
+    <ChatShell {...shellProps} onReturnToChat={returnToChat} traceButton={null} taskPanel={null}>
+      <ProfilePage />
+    </ChatShell>
+  )
 
   if (chat.detailStatus === "missing") return <NotFound message="找不到这段聊天" />
   if (chat.detailStatus === "deleted") return <NotFound message="这段聊天已删除" />
@@ -109,14 +146,12 @@ function ChatView({ workspaceId, sessionId }: { workspaceId: string | null; sess
   }
 
   return (
-    <ChatShell workspaceId={!chat.sessionId || chat.verified ? chat.workspaceId : null} projects={projects} composerRef={inputRef} onCreated={projectCreated}
-      fileRevision={fileRevision} history={chat.history} activeId={chat.sessionId} onHome={returnHome} onNew={startOver}
+    <ChatShell {...shellProps}
       traceButton={chat.sessionId && chat.verified && <button type="button" className="rail-icon" ref={traceTrigger}
         aria-label="对话轨迹" title="对话轨迹" aria-expanded={traceSession === chat.sessionId}
         onClick={() => { setSelectedId(null); setTraceSession(traceSession === chat.sessionId ? null : chat.sessionId) }}><ListTree /></button>}
       taskPanel={chat.sessionId && chat.verified && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
-        onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}
-      onDelete={chat.deleteSession}>
+        onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
           <ChatThread sessionId={chat.sessionId} turns={chat.turns} provisionalTurnId={chat.provisionalTurnId} preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}

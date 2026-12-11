@@ -23,7 +23,7 @@ class WebUI(StaticFiles):
             if parts[0] in {"auth", "chat", "models", "sessions", "workspaces", "uploads", "assets", "fonts"}:
                 raise
             match parts:
-                case ["c", _] | ["g", _] | ["g", _, "c", _]:
+                case ["profile"] | ["c", _] | ["g", _] | ["g", _, "c", _]:
                     return FileResponse(self.index)
             if "text/html" in Headers(scope=scope).get("accept", "") and "." not in parts[-1]:
                 return FileResponse(self.index, status_code=404)

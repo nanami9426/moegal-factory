@@ -18,17 +18,31 @@ function firstTitle(user: string) {
   return chars.slice(0, 24).join("") + (chars.length > 24 ? "…" : "")
 }
 
-export function useChat(projects: Pick<ReturnType<typeof useProjects>, "removed">, workspaceId: string | null, id: string | null) {
+/**
+ * 管理当前聊天、历史列表和本标签页的草稿及待确认提交。
+ * @param projects 项目删除状态，用于清理已被删除项目的聊天。
+ * @param workspaceId 当前项目 ID，普通聊天为 null。
+ * @param id 当前聊天 ID，没有选中聊天时为 null。
+ * @param profile 是否处于个人资料页；此时没有选中聊天，但仍处理待确认提交。
+ * @returns 当前聊天状态、历史列表和聊天相关操作。
+ */
+export function useChat(
+  projects: Pick<ReturnType<typeof useProjects>, "removed">,
+  workspaceId: string | null,
+  id: string | null,
+  profile: boolean,
+) {
   const { user, request: accountFetch } = useAccount()
   const { tab, current, save, storageUnavailable } = useTabState(user.id)
   const navigate = useNavigate()
   // 异步回执和跨标签页事件需要读取此刻的地址，不能使用发起请求时的路由。
-  const route = useRef({ id, workspaceId, navigate })
-  useLayoutEffect(() => { route.current = { id, workspaceId, navigate } }, [id, workspaceId, navigate])
+  const route = useRef({ id, workspaceId, profile, navigate })
+  useLayoutEffect(() => { route.current = { id, workspaceId, profile, navigate } }, [id, workspaceId, profile, navigate])
   const goTo = useCallback((project: string | null, session: string | null, replace = false) => {
     const from = route.current
-    if (from.id === session && from.workspaceId === project) return
-    route.current = { ...from, id: session, workspaceId: project }
+    // 资料页和普通聊天首页的两个 ID 都为 null，但仍须离开资料页。
+    if (!from.profile && from.id === session && from.workspaceId === project) return
+    route.current = { ...from, id: session, workspaceId: project, profile: false }
     void from.navigate(chatPath(project, session), { replace })
   }, [])
   const [detail, setDetail] = useState<SessionDetail | null>(null)

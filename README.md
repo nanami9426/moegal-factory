@@ -13,3 +13,4 @@
 
 
 - [项目 Wiki](docs/README.md) 。
+- [查看个人资料](docs/frontend/chat.md#个人资料)：登录后点击左下角头像，查看当前账号的用户名与头像。

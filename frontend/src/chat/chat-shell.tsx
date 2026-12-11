@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronRight, Folder, FolderOpen, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
+import { ArrowLeft, ChevronRight, Folder, FolderOpen, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { SessionSummary } from "./session"
 import type { useSessions } from "./use-sessions"
 import { AccountMenu } from "@/auth/account-menu"
@@ -22,6 +22,8 @@ interface ShellProps {
   onNew: (workspaceId: string | null) => void
   onCreated: (id: string) => void
   onDelete: (id: string) => Promise<void>
+  onProfile: () => void
+  onReturnToChat?: () => void
   workspaceId: string | null
   projects: ReturnType<typeof useProjects>
   composerRef: RefObject<HTMLTextAreaElement | null>
@@ -44,13 +46,13 @@ function HomeLink({ onHome }: { onHome: () => void }) {
   )
 }
 
-interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision" | "taskPanel" | "traceButton"> {
+interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision" | "taskPanel" | "traceButton" | "onReturnToChat"> {
   onCloseDrawer?: () => void
   expanded: Set<string>
   onToggleProject: (id: string) => void
 }
 
-function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, projects, expanded,
+function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onProfile, projects, expanded,
   onToggleProject, onCreated, composerRef }: SidebarProps) {
   const navId = useId()
   const groups = new Map<string | null, SessionSummary[]>()
@@ -115,13 +117,14 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, pr
           {historyRows(groups.get(null))}
         </section>
       </div>
-      {onCloseDrawer && <AccountMenu side="top" />}
+      {onCloseDrawer && <AccountMenu side="top" onProfile={() => { onCloseDrawer(); onProfile() }} />}
     </nav>
   )
 }
 
-export function ChatShell({ history, activeId, onHome, onNew, onDelete, children, workspaceId, projects,
-  composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
+export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfile, onReturnToChat, children,
+  workspaceId, projects, composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
+  const profile = !!onReturnToChat
   const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
   const [collapsed, setCollapsed] = useState(false)
   const sidebarId = useId()
@@ -131,7 +134,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
   const [expanded, setExpanded] = useState(new Set<string>())
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
-  const title = history.sessions.find(session => session.session_id === activeId)?.title
+  const title = profile ? "个人资料" : history.sessions.find(session => session.session_id === activeId)?.title
 
   useEffect(() => {
     if (workspaceId) setExpanded(previous => previous.has(workspaceId) ? previous : new Set(previous).add(workspaceId))
@@ -147,8 +150,8 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
   }
 
   useEffect(() => {
-    if (!activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
-  }, [activeId, workspaceId, drawerOpen, composerRef])
+    if (!profile && !activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
+  }, [profile, activeId, workspaceId, drawerOpen, composerRef])
 
   function startChat(id: string | null) {
     if (id) setExpanded(previous => new Set(previous).add(id))
@@ -186,7 +189,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
     return () => desktop.removeEventListener("change", onResize)
   }, [])
 
-  const sidebarProps = { history, activeId, expanded, projects, composerRef, onToggleProject: toggleProject,
+  const sidebarProps = { history, activeId, expanded, projects, composerRef, onProfile, onToggleProject: toggleProject,
     onCreated: projectCreated, onNew: startChat, onDelete: deleteSession }
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {
@@ -199,7 +202,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
             aria-label={toggleLabel} title={toggleLabel} onClick={() => setCollapsed(value => !value)}>
             {collapsed ? <PanelLeft /> : <PanelLeftClose />}
           </button>
-          {isDesktop && <AccountMenu side="right" />}
+          {isDesktop && <AccountMenu side="right" onProfile={onProfile} />}
         </div>
         <aside className="desktop-sidebar" id={sidebarId} hidden={collapsed}>
           <Sidebar {...sidebarProps} onHome={onHome} />
@@ -209,9 +212,13 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, children
             <Dialog.Trigger aria-label="打开历史侧栏" className="rail-icon mobile-only"><PanelLeft /></Dialog.Trigger>
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
             <div className="chat-toolbar">
-              {traceButton}
-              {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)} workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? projectName : title || "本对话"} revision={fileRevision} />}
-              {taskPanel}
+              {onReturnToChat ? <button type="button" className="profile-back" onClick={onReturnToChat}>
+                <ArrowLeft aria-hidden="true" />返回聊天
+              </button> : <>
+                {traceButton}
+                {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)} workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? projectName : title || "本对话"} revision={fileRevision} />}
+                {taskPanel}
+              </>}
             </div>
           </header>
           <div className="chat-workarea">{children}</div>

@@ -398,7 +398,7 @@ test("opens the account menu from the rail and the mobile drawer", async ({ page
   await expect(avatar.locator("img")).toHaveAttribute("src", "/avatars/default.svg")
   const position = await avatar.boundingBox()
   await avatar.click()
-  await expect(page.getByRole("menuitem")).toHaveCount(1)
+  await expect(page.getByRole("menuitem")).toHaveText(["个人资料", "退出登录"])
   await expect(logout).toBeVisible()
   await page.locator(".thread-title").click()
   await expect(logout).toBeHidden()
