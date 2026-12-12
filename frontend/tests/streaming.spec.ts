@@ -87,6 +87,54 @@ const test = base.extend<{ live: { ui: string; api: string } }>({
   },
 })
 
+test("syncs a cropped avatar across tabs without remounting chat and restores the default", async ({
+  page, request, live: { ui, api },
+}) => {
+  const credentials = { username: "avatar-user", password: "test-password" }
+  const registered = await page.request.post(ui + "/auth/register", { data: credentials })
+  expect(registered.ok()).toBe(true)
+  await page.goto(ui)
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("写一个故事")
+  await page.getByRole("button", { name: "发送消息" }).click()
+  await expect(page.getByText("正在回复")).toBeVisible()
+  await input.fill("留在原来的聊天里")
+  const originalInput = await input.elementHandle()
+  const profile = await page.context().newPage()
+  await profile.goto(ui + "/profile")
+  const picture = profile.getByRole("img", { name: "用户头像" })
+  const rail = page.locator(".account-avatar img")
+  await expect(picture).toHaveAttribute("src", "/avatars/default.svg")
+  const file = await readFile(fileURLToPath(new URL("../public/favicon.png", import.meta.url)))
+  const chooser = profile.waitForEvent("filechooser")
+  await profile.getByRole("button", { name: "更换头像" }).click()
+  await (await chooser).setFiles({ name: "头像.png", mimeType: "image/png", buffer: file })
+  await profile.getByRole("button", { name: "保存", exact: true }).click()
+  await expect(picture).toHaveAttribute("src", /^\/auth\/avatar\?v=.+/)
+  const src = (await picture.getAttribute("src"))!
+  await expect(rail).toHaveAttribute("src", src)
+  await expect(profile.locator(".account-avatar img")).toHaveAttribute("src", src)
+  await expect.poll(() => rail.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(256)
+  expect(await originalInput.evaluate(el => el.isConnected)).toBe(true)
+  await expect(input).toHaveValue("留在原来的聊天里")
+  await profile.reload()
+  await expect(picture).toHaveAttribute("src", src)
+  await profile.getByRole("button", { name: "恢复默认" }).click()
+  const confirmation = profile.getByRole("dialog", { name: "恢复默认头像？" })
+  await confirmation.getByRole("button", { name: "取消" }).click()
+  await expect(picture).toHaveAttribute("src", src)
+  await profile.getByRole("button", { name: "恢复默认" }).click()
+  await confirmation.getByRole("button", { name: "恢复默认" }).click()
+  await expect(picture).toHaveAttribute("src", "/avatars/default.svg")
+  await expect(rail).toHaveAttribute("src", "/avatars/default.svg")
+  await expect(profile.getByRole("button", { name: "恢复默认" })).toHaveCount(0)
+  expect((await profile.request.get(ui + src)).status()).toBe(404)
+  for (const gate of ["thinking", "thinking_more", "first"]) await request.post(api + "/_test/release/" + gate)
+  await expect(page.locator(".markdown")).toHaveText("第一段")
+  await expect(input).toHaveValue("留在原来的聊天里")
+  await profile.close()
+})
+
 test("previews a sent attachment after reload and downloads its original bytes only on request", async ({ page, live: { ui } }) => {
   const filename = "场景设定.txt"
   const original = Buffer.from("地点：海边车站\r\n时间：黄昏\r\n")

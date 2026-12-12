@@ -13,4 +13,4 @@
 
 
 - [项目 Wiki](docs/README.md) 。
-- [查看个人资料](docs/frontend/chat.md#个人资料)：登录后点击左下角头像，查看当前账号的用户名与头像。
+- 登录后点击左下角头像，进入[个人资料](docs/frontend/chat.md#个人资料)查看用户名、[更换头像](docs/frontend/chat.md#更换头像)或恢复默认头像。

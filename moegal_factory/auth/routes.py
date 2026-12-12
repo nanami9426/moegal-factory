@@ -1,8 +1,10 @@
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
+from .avatar import MAX_AVATAR_BYTES, normalize_avatar
 from .store import SESSION_SECONDS, AuthStore, DuplicateUsername, TooManyAttempts, User
 
 COOKIE = "moegal_login"
@@ -68,6 +70,46 @@ async def login(body: Credentials, request: Request, response: Response) -> User
 @router.get("/me")
 def me(user: CurrentUser) -> User:
     return user
+
+
+@router.get("/avatar", response_class=Response, responses={200: {"content": {"image/png": {}}}})
+async def get_avatar(request: Request, user: CurrentUser, v: str | None = None) -> Response:
+    store: AuthStore = request.app.state.auth
+    png = await store.get_avatar(user.id, v)
+    if png is None:
+        raise HTTPException(404, "未找到该头像。")
+    return Response(png, media_type="image/png", headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/avatar", openapi_extra={
+    "requestBody": {"required": True, "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}},
+})
+async def put_avatar(request: Request, user: CurrentUser) -> User:
+    """接收浏览器裁剪出的 256 × 256 PNG，校验成功后替换账号头像。
+
+    Args:
+        request: 以图片字节为正文的请求，最多 512 KiB。
+        user: 当前登录账号。
+    """
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "image/png":
+        raise HTTPException(415, "请上传 PNG 格式的头像。")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_AVATAR_BYTES:
+            raise HTTPException(413, "裁剪后的头像不能超过 512 KiB。")
+        body.extend(chunk)
+    try:
+        png = await asyncio.to_thread(normalize_avatar, bytes(body))
+    except ValueError:
+        raise HTTPException(422, "请上传有效的 256 × 256 静态 PNG 图片。") from None
+    store: AuthStore = request.app.state.auth
+    return await store.set_avatar(user, png)
+
+
+@router.delete("/avatar")
+async def reset_avatar(request: Request, user: CurrentUser) -> User:
+    store: AuthStore = request.app.state.auth
+    return await store.set_avatar(user, None)
 
 
 @router.post("/logout", status_code=204)

@@ -32,6 +32,38 @@
   background: var(--color-accent);
   object-fit: contain;
 }
+.avatar-controls, .avatar-actions, .avatar-change, .avatar-zoom {
+  display: flex; align-items: center;
+}
+.avatar-controls { gap: clamp(.7rem, 2vw, 1.4rem); }
+.avatar-picture { flex: none; border-radius: 50%; }
+.avatar-picture:hover { box-shadow: 0 0 0 3px #e5dce9; }
+.avatar-actions { flex-wrap: wrap; gap: .25rem .7rem; }
+.avatar-actions button {
+  min-height: 2.2rem; padding: .4rem .7rem; border-radius: .6rem; white-space: nowrap;
+  font-size: .85rem; font-weight: 500;
+}
+.avatar-controls button:disabled { opacity: .65; }
+.avatar-change { gap: .4rem; color: var(--plum); background: var(--color-accent); }
+.avatar-change:hover { background: #e7dfea; }
+.avatar-change svg, .avatar-zoom svg { flex: none; width: 1rem; height: 1rem; stroke-width: 1.7; }
+.avatar-reset { color: var(--color-muted-foreground); }
+.avatar-reset:hover { background: var(--color-muted); color: var(--ink); }
+.avatar-error { margin-top: .6rem; font-size: .85rem; color: var(--color-destructive); }
+.avatar-dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; overscroll-behavior: contain; }
+.avatar-crop {
+  display: block; width: min(100%, 16rem, 44dvh); height: auto; aspect-ratio: 1; margin: 1.35rem auto .9rem;
+  border-radius: 50%; outline: 1px solid #e3dce5; background: var(--color-accent);
+  touch-action: none; cursor: grab;
+}
+.avatar-crop:active { cursor: grabbing; }
+.avatar-crop:focus-visible { outline: 2px solid var(--plum); outline-offset: 3px; }
+.avatar-zoom {
+  width: min(100%, 18rem); margin: 0 auto; gap: .8rem; color: var(--color-muted-foreground);
+}
+.avatar-zoom input { flex: 1; min-width: 0; height: 2rem; accent-color: var(--plum); cursor: pointer; }
+.modal-actions .avatar-save { color: white; background: var(--plum); }
+.modal-actions .avatar-save:hover:not(:disabled) { background: #5e4476; }
 .profile-username { overflow-wrap: anywhere; font-size: .95rem; font-weight: 550; }
 .profile-back {
   display: inline-flex; align-items: center; gap: .4rem; flex: none;
@@ -44,4 +76,7 @@
 @media (width < 768px) {
   .profile-main { padding-top: 1.6rem; }
   .profile-back { min-height: 2.75rem; padding-inline: .4rem; }
+  .avatar-actions button, .avatar-dialog .modal-actions button { min-height: 2.75rem; }
+  .avatar-actions { gap: 0; }
+  .avatar-zoom input { height: 2.75rem; }
 }

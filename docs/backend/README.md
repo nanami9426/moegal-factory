@@ -11,6 +11,6 @@
 | [文件系统](filesystem/README.md) | 管理项目目录、文本版本和[上传原件](filesystem/uploads.md) | 网页面板与 Agent 文件工具共用 Harness 的文件客户端。启用项目配额时，网关调用沙箱协调器设置配额。 |
 | [沙箱](sandbox/README.md) | 执行前台命令、调度后台任务、保存近期日志、回收容器 | 挂载文件系统的项目卷和只读原件目录，向 Harness 提供状态、日志和结果。 |
 
-PostgreSQL 保存账号、项目归属、会话历史、压缩检查点、轨迹和任务结果快照。文件内容由网关落盘，节点队列和近期任务日志保存在沙箱的 SQLite 中。[数据库初始化](../../moegal_factory/database.py) · [文件网关](../../filesystem_service/app.py) · [节点任务队列](../../sandbox_service/jobs.py)
+PostgreSQL 保存账号、[自定义头像](sessions.md#账号头像)、项目归属、会话历史、压缩检查点、轨迹和任务结果快照。聊天附件与项目文件由网关落盘，节点队列和近期任务日志保存在沙箱的 SQLite 中。[数据库初始化](../../moegal_factory/database.py) · [文件网关](../../filesystem_service/app.py) · [节点任务队列](../../sandbox_service/jobs.py)
 
 各模块的测试入口列在专题里，测试库配置和命令见[开发验证](../operations/deployment.md#开发验证)。

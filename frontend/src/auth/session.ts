@@ -5,11 +5,13 @@ export const DEFAULT_AVATAR_URL = "/avatars/default.svg"
 export interface Account {
   id: string
   username: string
+  avatar_version?: string | null
 }
 
 export const Session = createContext<{
   user: Account
   request: typeof fetch
+  updateAvatar: (png: Blob | null) => Promise<void>
   logout: () => Promise<void>
 } | null>(null)
 

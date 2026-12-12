@@ -8,6 +8,20 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 向 `POST /auth/register` 或 `POST /auth/login` 发送 `{"username":"用户名","password":"示例密码12345678"}`。注册密码至少 8 个字符。成功后返回用户 ID 和用户名，后续请求携带返回的 Cookie。登录默认七天有效，`GET /auth/me` 查询当前用户，`POST /auth/logout` 撤销这次登录。模型、会话和项目接口都校验登录身份。[认证路由](../../moegal_factory/auth/routes.py) · [登录会话存储](../../moegal_factory/auth/store.py) · [认证测试](../../tests/test_auth.py)
 
+## 账号头像
+
+注册、登录和 `GET /auth/me` 的响应包含 `avatar_version`。该字段为 `null` 时，网页使用[默认头像](../../frontend/public/avatars/default.svg)。每次上传成功都会生成新版本，方便网页立即切换图片。以下接口都只访问当前登录账号。
+
+| 操作 | 请求和响应 |
+| --- | --- |
+| 上传 | `PUT /auth/avatar` 使用 `Content-Type: image/png`，请求体为裁剪好的 256 × 256 静态 PNG，最多 512 KiB。成功返回更新后的账号信息。 |
+| 查看 | `GET /auth/avatar` 返回 PNG。可用 `?v=版本号` 指定当前版本。未设置头像或版本已过期时返回 404。 |
+| 恢复默认 | `DELETE /auth/avatar` 删除自定义图片，返回 `avatar_version` 为 `null` 的账号信息。 |
+
+Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保留当前版本。服务端解码并重新编码图片，去除原有元数据。超出大小上限返回 413，媒体类型不符返回 415，图片损坏或尺寸不符返回 422，原头像保持不变。
+
+运行 `uv run --locked python -m unittest tests.test_auth` 验证替换、重新登录、账号隔离及恢复默认。[认证路由](../../moegal_factory/auth/routes.py) · [图片校验](../../moegal_factory/auth/avatar.py) · [头像存储](../../moegal_factory/auth/store.py) · [网页裁剪](../frontend/chat.md#更换头像)
+
 ## 提交与选择模型
 
 - **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。存在执行检查点时，恢复已确认的工具结果，允许继续调用新工具。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)

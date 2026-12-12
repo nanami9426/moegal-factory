@@ -9,6 +9,10 @@ async def initialize(pool: asyncpg.Pool):
             CREATE TABLE IF NOT EXISTS users (
                 id text PRIMARY KEY, username text NOT NULL, name_key text NOT NULL UNIQUE, password_hash text NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS user_avatars (
+                user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                version text NOT NULL, png bytea NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS login_sessions (
                 digest text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id), expires bigint NOT NULL
             );

@@ -1,6 +1,7 @@
 import { LogOut, UserRound } from "lucide-react"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { DEFAULT_AVATAR_URL, useAccount } from "./session"
+import { useAccount } from "./session"
+import { UserAvatar } from "./user-avatar"
 
 export function AccountMenu({ side, onProfile }: { side: "right" | "top"; onProfile: () => void }) {
   const { user, logout } = useAccount()
@@ -8,7 +9,7 @@ export function AccountMenu({ side, onProfile }: { side: "right" | "top"; onProf
 
   return <DropdownMenu modal={false}>
     <DropdownMenuTrigger className="rail-icon account-avatar" aria-label={label} title={label}>
-      <img src={DEFAULT_AVATAR_URL} width={28} height={28} alt="" />
+      <UserAvatar size={28} alt="" />
     </DropdownMenuTrigger>
     <DropdownMenuContent side={side} align={side === "right" ? "end" : "start"}>
       <DropdownMenuItem onClick={onProfile}><UserRound aria-hidden="true" />个人资料</DropdownMenuItem>

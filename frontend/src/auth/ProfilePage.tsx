@@ -1,4 +1,5 @@
-import { DEFAULT_AVATAR_URL, useAccount } from "./session"
+import { useAccount } from "./session"
+import { AvatarEditor } from "./avatar-editor"
 import "./profile.css"
 
 export function ProfilePage() {
@@ -11,7 +12,7 @@ export function ProfilePage() {
         <dl className="profile-fields">
           <div className="profile-field">
             <dt>头像</dt>
-            <dd><img className="profile-avatar" src={DEFAULT_AVATAR_URL} width={60} height={60} alt="用户头像" /></dd>
+            <dd><AvatarEditor /></dd>
           </div>
           <div className="profile-field">
             <dt>用户名</dt>

@@ -7,15 +7,26 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Account | null | undefined>(undefined)
   const [error, setError] = useState("")
   const revision = useRef(0)
+  const avatarRevision = useRef(0)
   const channel = useRef<BroadcastChannel | null>(null)
+
+  const applyAvatar = useCallback((id: string, avatarVersion: string | null) => {
+    avatarRevision.current++
+    setUser(current => current?.id === id ? { ...current, avatar_version: avatarVersion } : current)
+  }, [])
 
   const refresh = useCallback(async () => {
     const version = ++revision.current
+    const avatarAtStart = avatarRevision.current
     try {
       const res = await fetch("/auth/me", { cache: "no-store" })
       if (!res.ok && res.status !== 401) throw new Error()
       const next: Account | null = res.ok ? await res.json() : null
-      if (revision.current === version) { setUser(next); setError("") }
+      if (revision.current !== version) return
+      // 选择图片后窗口会重新获得焦点，较早发出的账号查询可能晚于保存回执到达。
+      const avatarChanged = avatarAtStart !== avatarRevision.current
+      setUser(current => avatarChanged && current && current.id === next?.id ? current : next)
+      setError("")
     } catch {
       if (revision.current === version) {
         setUser(undefined)
@@ -28,7 +39,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const recheck = () => { void refresh() }
     const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("moegal.auth")
     channel.current = broadcast
-    if (broadcast) broadcast.onmessage = () => { setUser(undefined); recheck() }
+    if (broadcast) broadcast.onmessage = event => {
+      // 仅同步同一账号的头像版本，不卸载其他标签页中的聊天。
+      const message = event.data
+      if (message?.type === "avatar") applyAvatar(message.id, message.version)
+      else { setUser(undefined); recheck() }
+    }
     window.addEventListener("focus", recheck)
     window.addEventListener("pageshow", recheck)
     recheck()
@@ -39,7 +55,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", recheck)
       window.removeEventListener("pageshow", recheck)
     }
-  }, [refresh])
+  }, [applyAvatar, refresh])
 
   function changeUser(next: Account | null) {
     revision.current++
@@ -57,6 +73,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return response
   }, [refresh, userId])
 
+  async function updateAvatar(png: Blob | null): Promise<void> {
+    const response = await request("/auth/avatar", png
+      ? { method: "PUT", body: png, headers: { "Content-Type": "image/png" } }
+      : { method: "DELETE" })
+    if (!response.ok) throw new Error("头像更新失败")
+    const updated: Account = await response.json()
+    const version = updated.avatar_version ?? null
+    applyAvatar(updated.id, version)
+    channel.current?.postMessage({ type: "avatar", id: updated.id, version })
+  }
+
   async function logout() {
     try {
       const result = await request("/auth/logout", { method: "POST" })
@@ -71,7 +98,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (user === undefined) return <main className="auth-page" role="status">{error
     ? <div>{error} <button onClick={refresh}>重试</button></div> : "正在确认登录状态…"}</main>
   if (!user) return <AuthForm onLogin={changeUser} />
-  return <Session.Provider key={user.id} value={{ user, request, logout }}>
+  return <Session.Provider key={user.id} value={{ user, request, logout, updateAvatar }}>
     {error && <div className="auth-error" role="alert">{error}</div>}
     {children}
   </Session.Provider>

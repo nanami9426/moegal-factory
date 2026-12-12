@@ -16,6 +16,7 @@ hasher = PasswordHasher()
 class User(BaseModel):
     id: str
     username: str
+    avatar_version: str | None = None
 
 
 class DuplicateUsername(Exception):
@@ -64,7 +65,10 @@ class AuthStore:
                 WHERE login_attempts.attempts < 10 RETURNING expires""", source, now + 300)
             if deadline is None:
                 raise TooManyAttempts
-            row = await db.fetchrow("SELECT id, username, password_hash FROM users WHERE name_key=$1", name.casefold())
+            row = await db.fetchrow("""
+                SELECT u.id, u.username, u.password_hash, a.version AS avatar_version
+                FROM users u LEFT JOIN user_avatars a ON a.user_id=u.id WHERE u.name_key=$1
+            """, name.casefold())
         try:
             async with self.hash_slots:
                 await asyncio.to_thread(hasher.verify, row["password_hash"] if row else self.dummy_hash, password)
@@ -75,12 +79,40 @@ class AuthStore:
         async with self.pool.acquire() as db, db.transaction():
             await db.execute("UPDATE login_attempts SET attempts=attempts-1 WHERE source=$1 AND expires=$2",
                              source, deadline)
-            return await self._issue(db, User(id=row["id"], username=row["username"]))
+            user = User(id=row["id"], username=row["username"], avatar_version=row["avatar_version"])
+            return await self._issue(db, user)
 
     async def resolve(self, token: str) -> User | None:
-        row = await self.pool.fetchrow("""SELECT u.id,u.username FROM login_sessions s JOIN users u ON u.id=s.user_id
-                                        WHERE s.digest=$1 AND s.expires>$2""", token_digest(token), int(time.time()))
+        row = await self.pool.fetchrow("""
+            SELECT u.id, u.username, a.version AS avatar_version
+            FROM login_sessions s JOIN users u ON u.id=s.user_id
+            LEFT JOIN user_avatars a ON a.user_id=u.id
+            WHERE s.digest=$1 AND s.expires>$2
+        """, token_digest(token), int(time.time()))
         return User(**row) if row else None
+
+    async def get_avatar(self, user_id: str, version: str | None) -> bytes | None:
+        return await self.pool.fetchval("""
+            SELECT png FROM user_avatars WHERE user_id=$1 AND ($2::text IS NULL OR version=$2)
+        """, user_id, version)
+
+    async def set_avatar(self, user: User, png: bytes | None) -> User:
+        """替换当前账号的头像，返回带有最新头像版本的账号信息。
+
+        Args:
+            user: 已通过登录校验的账号。
+            png: 已校验并重新编码的图片，传入 None 时恢复默认头像。
+        """
+        if png is None:
+            await self.pool.execute("DELETE FROM user_avatars WHERE user_id=$1", user.id)
+            version = None
+        else:
+            version = uuid4().hex
+            await self.pool.execute("""
+                INSERT INTO user_avatars (user_id, version, png) VALUES ($1, $2, $3)
+                ON CONFLICT (user_id) DO UPDATE SET version=EXCLUDED.version, png=EXCLUDED.png
+            """, user.id, version, png)
+        return user.model_copy(update={"avatar_version": version})
 
     async def revoke(self, token: str):
         await self.pool.execute("DELETE FROM login_sessions WHERE digest=$1", token_digest(token))

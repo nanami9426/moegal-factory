@@ -30,6 +30,8 @@ flowchart LR
 
 模型适配器、地址与默认模型由部署配置指定，模型选择器汇集各上游可用模型，Harness 按当前模型 ID 路由到对应供应商。[上游模型配置](operations/deployment.md#上游模型配置)
 
+账号头像由浏览器在本地[裁剪](frontend/chat.md#更换头像)。Harness 通过[账号头像接口](backend/sessions.md#账号头像)校验并保存到 PostgreSQL。头像独立于项目和聊天附件，删除项目或聊天不会影响头像。
+
 ## 从点击发送到收到回复
 
 1. `ChatComposer` 将输入交给 `useChat.send`。前端把轮次 ID 和待发送内容记到当前标签页，调用 `PUT /sessions/{id}/turns/{turn_id}`。同一提交重送时沿用 ID，页面可将回执与本地提交匹配。[提交与匹配](../frontend/src/chat/submissions.ts) · [标签页恢复](../frontend/src/chat/tab-state.ts) · [聊天协调](../frontend/src/chat/use-chat.ts)
