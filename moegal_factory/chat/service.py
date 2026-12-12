@@ -19,16 +19,17 @@ from pydantic_ai.messages import (
     TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta, UserPromptPart,
 )
 from pydantic_ai_harness.detect_loops import LoopDetectedError
-from pydantic_ai.models.openai import OpenAIChatModel
 
 from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextWindowFull
 from ..harness.images import ImageContext
 from ..harness.run import ChatRun
-from ..harness.policy import CacheMonitors, ExecutionPaused, ExecutionReminder, model_quota_error, transient_model_error
+from ..harness.policy import (
+    CacheMonitors, ExecutionPaused, ExecutionReminder, model_quota_error, model_request_rejected, transient_model_error,
+)
 from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
-from ..models.catalog import ModelOption
+from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
 from ..workspaces.client import WorkspaceFiles
@@ -45,7 +46,7 @@ from .trajectory import Trajectories
 
 logger = logging.getLogger(__name__)
 ReplyT = TypeVar("ReplyT")
-ModelResolver = Callable[[], Awaitable[tuple[ModelOption, OpenAIChatModel | None]]]
+ModelResolver = Callable[[], Awaitable[tuple[ModelOption, UpstreamModel | None]]]
 
 
 class Sessions:
@@ -621,7 +622,7 @@ class Sessions:
         agent: Agent[None, str],
         owner: str,
         key: str,
-        model: OpenAIChatModel | None,
+        model: UpstreamModel | None,
         files: WorkspaceFiles | None,
         turn: Turn,
         record: ConversationRecord | None,
@@ -871,6 +872,7 @@ class Sessions:
             turn.error = turn.error or (
                 "model_unavailable" if isinstance(exc, ModelNotFoundError) else
                 "upstream_quota_exceeded" if model_quota_error(exc) else
+                "model_request_rejected" if model_request_rejected(exc) else
                 "upstream_retry_exhausted" if transient_model_error(exc) and (
                     run.policy.failed_model_step or run.policy.model_in_flight) else "generation_failed"
             )

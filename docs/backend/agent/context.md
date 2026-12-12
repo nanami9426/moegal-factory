@@ -38,7 +38,7 @@ T6  跳跃  失败，Missing bone: Root
 
 ## 图片输入与历史图片
 
-图片的图号随轮次和附件 ID 保存，持久化历史及恢复检查点只保留引用。每一次模型请求由 `ImageContext` 在压缩之后解析引用，给模型发送实际 `image_url` 内容块；普通附件仍仅传递元数据。图号标签紧邻对应的图片，图片与原始提问分开记录，避免影响历史恢复。
+图片的图号随轮次和附件 ID 保存，持久化历史及恢复检查点只保留图片引用。每次请求由 `ImageContext` 在压缩后解析引用。Responses 在用户输入和工具结果中发送 `input_image` 块，Chat Completions 使用 `image_url` 块。图号标签紧邻图片，普通附件仅传递元数据。
 
 优先保留本轮用户图片和本轮工具刚读取的图片，再按从近到远的顺序选择历史图片。每次请求最多 24 张、编码前合计 24 MiB；单图最长边 2048 px、最多 2 MiB。符合预算的静态图片直接传递，超限图等比缩小，GIF 使用首帧。图片原件仍保持原尺寸及格式。尚无上游用量时为新图按 1024 token 保守估算，已有上游用量不重复计费。
 
@@ -49,6 +49,28 @@ T6  跳跃  失败，Missing bone: Root
 要核对某次压缩后模型究竟看到了哪几张图，打开该次上游请求的「输入」。轨迹会按发送顺序展示图片块，也能定位 `read_image` 的结果首次进入了哪次请求。[排查一次读图调用](../../frontend/trajectory.md#排查一次-read_image)
 
 ## 上游模型收到的消息
+
+### OpenAI 的工具续答
+
+OpenAI 使用 Responses API，保持模型默认推理强度。Harness 设置 `store: false`，从本地历史和检查点构造每次请求，不使用 `previous_response_id`。工具续答时 SDK 会回传同一上游提供的加密推理项。只有本地执行所需的历史保留这些字段，轨迹和下载的 JSON 都会隐藏密文。
+
+例如模型调用 `list_uploads` 后，第二次请求里用 `call_id` 将调用和结果配对。下面节选[离线模拟](../../../tests/test_responses.py)的请求，省略了指令、工具定义和其他输入项，示例 ID 已缩短。
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "store": false,
+  "stream": true,
+  "input": [
+    {"role": "user", "content": "查看附件"},
+    {"type": "reasoning", "id": "rs_1", "summary": []},
+    {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "list_uploads", "arguments": "{}"},
+    {"type": "function_call_output", "call_id": "call_1", "output": ""}
+  ]
+}
+```
+
+### Chat Completions 的压缩示例
 
 假设正在排查导出失败。用户说「只查原因，别重新导出」，任务报错 `Missing bone: Root`，Agent 已开始读取 `rig.json`。假设早期摘要只写了「正在排查女主待机动作导出失败」。下面以 Chat Completions 消息格式展示本地模拟上游的请求，两段 JSON 都截取 `messages` 中**摘要之后、`read_file` 结果之前**的部分。为突出共同结构，省略部分上游用于思考回传的 `reasoning_content` 等专用字段。
 

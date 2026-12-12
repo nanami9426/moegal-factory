@@ -6,7 +6,7 @@
 
 ## 上游模型与能力
 
-Harness 支持同时接入多个 OpenAI Chat Completions 兼容上游。启动时由 [Agent 工厂](../../../moegal_factory/harness/agent.py) 为每个已配置密钥的供应商创建适配器，各用独立 HTTP 客户端和密钥，沿用统一的轨迹钩子与 Harness 重试策略。上游地址和默认模型等由 [部署配置](../../operations/deployment.md#上游模型配置) 决定。
+启动时，[Agent 工厂](../../../moegal_factory/harness/agent.py) 为每个已配置密钥的供应商创建独立 HTTP 客户端。[模型目录](../../../moegal_factory/models/catalog.py) 为 OpenAI 创建 `OpenAIResponsesModel`，为 DeepSeek 和其他兼容服务创建 `OpenAIChatModel`。两类模型共用工具、轨迹钩子与重试策略。选择接口只看[供应商名称](../../operations/deployment.md#上游模型配置)，即使模型同名也能分别路由。
 
 `GET /models` 并行刷新各上游目录，未能取得的部分供应商会单独提示。普通聊天短时间内复用所选供应商的目录缓存，模型名称、窗口和视觉能力直接读取上游；视觉能力缺失时使用 SDK 的明确信息，仍未知时默认支持图片输入。[视觉能力判断](../../../moegal_factory/models/capabilities.py) · [模型目录测试](../../../tests/test_models.py)。所有模型使用 `供应商ID::模型ID` 区分同名模型，路由时将原始模型 ID 交给相应上游。未指定模型的 API 请求直接使用配置的默认模型，标题生成也使用该模型。排队、恢复及后台任务续答沿用各自保存的模型，压缩使用该次操作选定的模型。
 
@@ -31,7 +31,7 @@ Harness 支持同时接入多个 OpenAI Chat Completions 兼容上游。启动�
 
 工具定义和启用条件都在[工具装配](../../../moegal_factory/harness/tools.py)。[工作区测试](../../../tests/test_workspaces.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。
 
-在对话轨迹里展开一次上游请求，可以对照 `messages` 和 `tools`。例如，启用后台任务时，系统消息告诉模型把预计超过 60 秒的命令交给后台，等待超时就结束本轮。`get_task_result` 的工具描述说明怎样传 `wait=true`。图片的系统消息约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。按轮次查图、按 ID 或路径取图的用法见对应工具定义。[查看上游请求](../../frontend/trajectory.md)
+在[对话轨迹](../../frontend/trajectory.md)里展开一次上游请求，可以对照 `tools` 和模型输入。Responses 的指令可见于 `instructions` 或 `input`，Chat Completions 的指令位于 `messages`。例如启用后台任务时，指令告诉模型把预计超过 60 秒的命令交给后台，`get_task_result` 的工具描述说明怎样传 `wait=true`。图片指令约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。
 
 例如模型运行命令保存 `render.png` 后，可调用 `read_image(path="render.png")`，Harness 将该版本保存为会话内快照并把像素送入下一次模型请求。后来渲染图被覆盖，旧快照仍可以用返回的 ID 重看。会话级快照按内容去重，上限 64 MiB，删除会话时清理。用户上传图片不需要另存快照。[视觉工具与快照](../../../moegal_factory/harness/images.py) · [离线模型测试](../../../tests/test_images.py)
 

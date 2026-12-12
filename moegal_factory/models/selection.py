@@ -1,8 +1,7 @@
 from fastapi import HTTPException, Request
 from openai import OpenAIError
-from pydantic_ai.models.openai import OpenAIChatModel
 
-from .catalog import ModelCatalog, ModelList, ModelOption
+from .catalog import ModelCatalog, ModelList, ModelOption, UpstreamModel
 
 
 async def available_models(catalog: ModelCatalog, *, refresh: bool) -> ModelList:
@@ -25,7 +24,7 @@ def unavailable_model() -> HTTPException:
     )
 
 
-async def select_model(catalog: ModelCatalog, model_id: str | None) -> tuple[ModelOption, OpenAIChatModel | None]:
+async def select_model(catalog: ModelCatalog, model_id: str | None) -> tuple[ModelOption, UpstreamModel | None]:
     if model_id is None:
         option = catalog.default_option
         return option, catalog.model_override(option)

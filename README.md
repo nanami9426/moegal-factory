@@ -1,6 +1,6 @@
 # Moegal Factory Agent
 
-鸽酱是制作游戏资产时使用的中文 Agent。项目的 Agent Harness 基于 Pydantic AI，可同时连接多个 OpenAI Chat Completions 兼容上游，为 Agent 提供多轮对话、项目文件、工具执行和上下文管理。
+鸽酱是制作游戏资产时使用的中文 Agent。基于 Pydantic AI 的 Harness 可同时接入 OpenAI Responses、DeepSeek 和其他 Chat Completions 兼容服务，提供多轮对话、项目文件、工具执行和上下文管理。
 
 ## 启动本地 Harness
 

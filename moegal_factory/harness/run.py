@@ -16,11 +16,10 @@ from pydantic_ai.messages import (
     TextPart, ToolCallPart, ToolReturnPart, UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestContext
-from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 
-from ..models.catalog import ModelOption
+from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import model_instructions
 from ..models.usage import ContextBreakdown
 from ..workspaces.client import WorkspaceFiles
@@ -81,7 +80,7 @@ class ChatRun:
     agent: Agent[None, str]
     owner: str
     session_id: str
-    model: OpenAIChatModel | None
+    model: UpstreamModel | None
     choice: ModelOption
     files: WorkspaceFiles | None
     tools: AbstractAsyncContextManager[list[FunctionToolset]]

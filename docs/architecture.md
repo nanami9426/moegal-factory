@@ -18,7 +18,7 @@ flowchart LR
     Sessions -->|"快照与 SSE 增量"| UI
     Sessions --> DB[("PostgreSQL")]
     Jobs --> DB
-    Agent -->|"Chat Completions"| Model["一个或多个上游模型服务"]
+    Agent -->|"Responses 或 Chat Completions"| Model["一个或多个上游模型服务"]
     Files --> FS["Filesystem 网关"]
     Agent -->|"前台命令"| SB["Sandbox 节点"]
     Jobs -->|"提交与轮询"| SB
@@ -28,7 +28,7 @@ flowchart LR
     SB --> Queue[("SQLite 队列与日志")]
 ```
 
-模型适配器、地址与默认模型由部署配置指定，模型选择器汇集各上游可用模型，Harness 按当前模型 ID 路由到对应供应商。[上游模型配置](operations/deployment.md#上游模型配置)
+Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 `/responses`，DeepSeek 和其他供应商的请求发往 `/chat/completions`。两条链路共用本地历史、工具、压缩和轨迹，网页通过同一套会话接口收发消息。[上游模型配置](operations/deployment.md#上游模型配置)
 
 账号头像由浏览器在本地[裁剪](frontend/chat.md#更换头像)。Harness 通过[账号头像接口](backend/sessions.md#账号头像)校验并保存到 PostgreSQL。头像独立于项目和聊天附件，删除项目或聊天不会影响头像。
 

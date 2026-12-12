@@ -13,7 +13,8 @@ interface Entry {
   source?: string; checkpoint?: string; job?: string; job_state?: string; call_id?: string
   contexts?: { id: string; label: string }[]
   retry_reason?: FailureReason; reason?: FailureReason; http_status?: number
-  usage?: { input_tokens?: number; output_tokens?: number }
+  protocol?: "responses" | "chat_completions"
+  usage?: { input_tokens?: number; output_tokens?: number; cache_read_tokens?: number }
   wire_version?: number; image_count?: number; media_revision?: number
   requested_by?: string; consumed_by?: string
   executions?: { id: string; name: string }[]
@@ -54,7 +55,8 @@ function failureSummary(row: Entry) {
 
 function streamText(chunks: unknown) {
   if (!Array.isArray(chunks)) return ""
-  return chunks.map(chunk => chunk?.choices?.[0]?.delta?.content ?? "").join("")
+  return chunks.map(chunk => chunk?.type === "response.output_text.delta"
+    ? chunk.delta : chunk?.choices?.[0]?.delta?.content ?? "").join("")
 }
 
 function Inspector({ path, entry, onTask, onNavigate, navigation }: {
@@ -107,8 +109,10 @@ function Inspector({ path, entry, onTask, onNavigate, navigation }: {
   const partial = streamText(body?.chunks)
   const links = (body?.links || entry) as Pick<Entry, "executions" | "requested_by" | "consumed_by">
   return <div className="trace-inspector">
-    {entry.kind === "model" && <p>{entry.source === "上游" ? "上游请求" : entry.source} · {entry.usage
-      ? `输入 ${entry.usage.input_tokens ?? "—"} / 输出 ${entry.usage.output_tokens ?? "—"} token` : "用量未记录"}</p>}
+    {entry.kind === "model" && <p>{entry.source === "上游" ? "上游请求" : entry.source}
+      {entry.protocol && (entry.protocol === "responses" ? " · Responses" : " · Chat Completions")} · {entry.usage
+        ? `输入 ${entry.usage.input_tokens ?? "—"} / 输出 ${entry.usage.output_tokens ?? "—"} token` : "用量未记录"}
+      {entry.usage?.cache_read_tokens != null && ` · 缓存读取 ${entry.usage.cache_read_tokens} token`}</p>}
     {entry.checkpoint && <p>{checkpoints[entry.checkpoint]}</p>}
     {entry.retry_reason && <Payload label="重试原因" value={entry.retry_reason} open />}
     {!!entry.contexts?.length && <div className="trace-contexts">本次请求使用的上下文

@@ -16,10 +16,16 @@ interface WireImage {
   state: "available" | "deleted" | "unknown"
 }
 
+type Content = string | { type?: string; text?: string; image_url?: unknown }[]
+
 interface Message {
+  type?: string
   role?: string
   name?: string
-  content?: string | { type?: string; text?: string; image_url?: { url: unknown } }[]
+  content?: Content
+  output?: Content
+  arguments?: string
+  call_id?: string
   tool_calls?: unknown[]
   tool_call_id?: string
 }
@@ -99,7 +105,8 @@ function ModelOutput({ body, partial, failed }: { body: Record<string, unknown>;
   const parts = output?.parts ?? []
   const hasText = parts.some(part => part.part_kind === "text")
   // 旧轨迹可能只保留了流式错误事件，没有提取出单独的错误原因。
-  const upstreamErrors = Array.isArray(body.chunks) ? body.chunks.filter(chunk => chunk?.error) : []
+  const upstreamErrors = Array.isArray(body.chunks) ? body.chunks.filter(chunk =>
+    chunk?.error || chunk?.type === "error" || chunk?.type === "response.failed") : []
   return <>
     {!!upstreamErrors.length && <Payload label="上游错误事件" value={upstreamErrors} open />}
     {parts.map((part, index) => {
@@ -127,10 +134,17 @@ export function ModelDetails({ endpoint, body, source, version, partial, navigat
   const [tab, setTab] = useState<"输入" | "输出" | "请求 JSON">(navigation?.tab ?? (failed || status === "interrupted" ? "输出" : "输入"))
   useEffect(() => { if (navigation) setTab(navigation.tab) }, [navigation])
   const inputs = useRef<HTMLDivElement>(null)
-  const input = body.input as { messages?: Message[]; tools?: unknown[] } | null
+  const input = body.input as {
+    messages?: Message[]; input?: Message[] | string; instructions?: string; tools?: unknown[]
+  } | null
   const images = (body.wire_images ?? []) as WireImage[]
-  const messages = input?.messages ?? []
-  const count = messages.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.filter(p => p.type === "image_url").length : 0), 0)
+  // 保留 input 项下标，图片定位和下载都使用实际请求里的位置。
+  const messages: Message[] = input?.messages ?? (typeof input?.input === "string"
+    ? [{ role: "user", content: input.input }] : input?.input ?? [])
+  const count = messages.reduce((n, m) => {
+    const content = m.type === "function_call_output" ? m.output : m.content
+    return n + (Array.isArray(content) ? content.filter(p => p.type === "image_url" || p.type === "input_image").length : 0)
+  }, 0)
   return <>
     <div className="trace-tabs" role="group" aria-label="模型调用详情">
       {(["输入", "输出", "请求 JSON"] as const).map(t => <button key={t} type="button" aria-pressed={tab === t}
@@ -141,26 +155,38 @@ export function ModelDetails({ endpoint, body, source, version, partial, navigat
         {images.length > 0 && <div className="trace-actions">{images.map((_, slot) => <button key={slot} type="button"
           onClick={() => inputs.current?.querySelector<HTMLElement>(`[data-slot="${slot}"]`)?.focus()}>
           定位图片块 {slot + 1}</button>)}</div>}</div>
+      {input.instructions && <Payload label="请求指令" value={input.instructions} />}
       {messages.map((m, mi) => {
+        if (m.type === "function_call") return <div key={mi} className="trace-message">
+          <strong>调用 {m.name}</strong><small>调用 ID {m.call_id}</small>
+          <Payload label="调用参数" value={m.arguments} open />
+        </div>
+        const result = m.type === "function_call_output"
+        if (!result && !m.role) return <Payload key={mi} label={m.type === "reasoning" ? "推理项" : m.type || "输入项"} value={m} />
+        const content = result ? m.output : m.content
+        const callId = m.call_id ?? m.tool_call_id
         if ((m.role === "system" || m.role === "developer") && typeof m.content === "string") {
           return <div className="trace-message" key={mi}><Payload label={roles[m.role] + "指令"} value={m.content} /></div>
         }
         return <div key={mi} className="trace-message">
-          <strong>{roles[m.role || ""] || m.role} {m.name}</strong>
-          {m.tool_call_id && <small>调用 ID {m.tool_call_id}</small>}
-          {typeof m.content === "string" && <pre>{m.content}</pre>}
-          {Array.isArray(m.content) && m.content.map((block, pi) => {
-            if (block.type === "text") return <pre key={pi}>{block.text}</pre>
-            if (block.type !== "image_url") return <Payload key={pi} label={block.type || "内容块"} value={block} />
+          <strong>{result ? "工具结果" : roles[m.role || ""] || m.role} {m.name}</strong>
+          {callId && <small>调用 ID {callId}</small>}
+          {typeof content === "string" && <pre>{content}</pre>}
+          {Array.isArray(content) && content.map((block, pi) => {
+            if (block.type === "text" || block.type === "input_text" || block.type === "output_text")
+              return <pre key={pi}>{block.text}</pre>
+            if (block.type !== "image_url" && block.type !== "input_image")
+              return <Payload key={pi} label={block.type || "内容块"} value={block} />
+            const url = block.type === "input_image" ? block.image_url : (block.image_url as { url?: unknown })?.url
             const slot = images.findIndex(image => image.message === mi && image.part === pi)
             return <div key={pi} data-slot={slot} tabIndex={-1}><ImageBlock slot={slot} image={images[slot]}
-              url={block.image_url?.url} endpoint={endpoint + "/images/" + slot} /></div>
+              url={url} endpoint={endpoint + "/images/" + slot} /></div>
           })}
           {!!m.tool_calls?.length && <Payload label="请求的工具调用" value={m.tool_calls} open />}
         </div>
       })}
       {input.tools && <Payload label={`工具定义（${input.tools.length}）`} value={input.tools} />}
-    </div> : source === "SDK" ? <Payload label="SDK 记录" value={input} open /> : <p>尚未采集到上游请求。</p>)}
+    </div> : source === "SDK" && input ? <Payload label="SDK 记录" value={input} open /> : <p>尚未采集到上游请求。</p>)}
     {tab === "输出" && <ModelOutput body={body} partial={partial} failed={failed} />}
     {tab === "请求 JSON" && <>
       {!wire ? <p>{source === "SDK" ? "仅有 SDK 记录。" : "尚未采集到上游请求。"}</p> : !version ? <p>旧轨迹未记录完整请求。</p>

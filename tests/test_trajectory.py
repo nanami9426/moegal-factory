@@ -112,6 +112,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["kind"] for r in rows], ["user", "model", "tool", "model"])
         first, tool, second = [(await self.client.get(path + "/" + r["id"])).json() for r in rows[1:]]
         self.assertEqual(first["source"], "上游")
+        self.assertEqual(first["protocol"], "chat_completions")
         self.assertEqual(first["executions"], [{"id": tool["id"], "name": "read_file"}])
         self.assertEqual(tool["requested_by"], first["id"])
         self.assertEqual(tool["consumed_by"], second["id"])

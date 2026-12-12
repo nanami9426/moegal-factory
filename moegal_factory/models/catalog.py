@@ -4,12 +4,14 @@ from time import monotonic
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from pydantic_ai.exceptions import ModelNotFoundError
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.profiles import ModelProfile
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers import Provider
 
 from ..config import Model
 from .capabilities import image_input_supported
+
+UpstreamModel = OpenAIChatModel | OpenAIResponsesModel
 
 
 class ModelOption(BaseModel):
@@ -129,19 +131,26 @@ class ModelCatalog:
         options = await source.load(refresh=False)
         return next((option for option in options if option.id == model_id), None)
 
-    def create_model(self, option: ModelOption) -> OpenAIChatModel:
+    def create_model(self, option: ModelOption) -> UpstreamModel:
         """从持久化模型 ID 选定供应商，将原始模型 ID 发送给该上游。
 
         Args:
             option: 当前轮次的模型及能力快照。
         """
         source, upstream_id = self._require_source(option.id)
-        profile = ModelProfile(supports_image_input=option.supports_images)
+        profile = OpenAIModelProfile(supports_image_input=option.supports_images)
         if option.context_window is not None:
             profile["context_window"] = option.context_window
+        if source.key == "openai":
+            # SDK 2.77 尚未识别 Astra 6.3。无状态工具续答需要连同结果回传加密推理项。
+            if upstream_id == "gpt-6.3-astra" or upstream_id.startswith("gpt-6.3-astra-"):
+                profile["openai_supports_encrypted_reasoning_content"] = True
+            return OpenAIResponsesModel(
+                upstream_id, provider=source.provider, profile=profile, settings={"openai_store": False},
+            )
         return OpenAIChatModel(upstream_id, provider=source.provider, profile=profile)
 
-    def model_override(self, option: ModelOption) -> OpenAIChatModel | None:
+    def model_override(self, option: ModelOption) -> UpstreamModel | None:
         """复用默认 Agent 模型，其他模型或能力不同的快照单独创建适配器。
 
         Args:

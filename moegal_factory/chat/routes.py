@@ -7,6 +7,7 @@ from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 from ..auth.http import authenticated_stream
 from ..auth.routes import CurrentUser
 from ..harness.compaction import ContextWindowFull
+from ..harness.policy import model_request_rejected
 from ..models.selection import chat_catalog, select_model, unavailable_model
 from .schemas import ChatRequest, ChatResponse, CompactRequest, SessionDetail, SessionList, StopReceipt, TurnInput
 from .service import Sessions
@@ -25,6 +26,10 @@ async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatRe
     except AgentRunError as error:
         if body.model is not None and isinstance(error, ModelNotFoundError):
             raise unavailable_model() from None
+        if model_request_rejected(error):
+            raise HTTPException(422, detail={
+                "code": "model_request_rejected", "message": "模型请求被拒绝，请检查请求参数或切换模型。",
+            }) from None
         raise HTTPException(status_code=502, detail="上游模型调用失败，请稍后重试。") from None
     if result is None:
         raise HTTPException(status_code=404, detail="会话不存在，请重新开始对话。")

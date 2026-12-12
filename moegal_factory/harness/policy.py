@@ -7,7 +7,8 @@ from dataclasses import dataclass, replace
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import (
-    ModelConnectionError, ModelHTTPError, ModelQuotaExceededError, ModelRequestTimeout, ModelRetry,
+    ModelAPIError, ModelAuthenticationError, ModelConnectionError, ModelContextWindowExceededError, ModelHTTPError,
+    ModelNotFoundError, ModelQuotaExceededError, ModelRequestRejectedError, ModelRequestTimeout, ModelRetry,
     RetryModelRequest, UnexpectedModelBehavior,
 )
 from pydantic_ai.messages import DataCapabilityPart, InstructionCapabilityPart, ModelMessage, ModelRequest, OperatorSource, OperatorText
@@ -65,6 +66,23 @@ def model_quota_error(error: BaseException) -> bool:
     """仅在上游明确报告欠费或额度耗尽时归类为计费问题。"""
     return isinstance(error, ModelQuotaExceededError) or (
         isinstance(error, ModelHTTPError) and error.status_code == 402)
+
+
+def model_request_rejected(error: BaseException) -> bool:
+    """识别请求本身不被接受的错误，将鉴权、模型下线和超窗交给各自的处理路径。
+
+    Args:
+        error: SDK 校验或上游请求抛出的异常。
+    """
+    if model_quota_error(error) or isinstance(
+        error, (ModelAuthenticationError, ModelNotFoundError, ModelContextWindowExceededError)
+    ):
+        return False
+    # Responses 在 HTTP 200 的失败事件中可能只提供错误码，SDK 没有对应的 HTTP 状态。
+    return isinstance(error, ModelRequestRejectedError) or (
+        isinstance(error, ModelAPIError) and not isinstance(error, ModelHTTPError)
+        and "invalid_request_error" in (error.provider_error_code, error.provider_error_type)
+    )
 
 
 def transient_model_error(error: BaseException) -> bool:

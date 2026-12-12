@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart
 from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models.openai import OpenAIResponsesModel
 
 from .catalog import ModelOption
 
@@ -49,11 +50,14 @@ class ContextBreakdown(AbstractCapability):
             if isinstance(message, ModelRequest):
                 instructions.extend(part.content for part in message.parts if isinstance(part, SystemPromptPart))
         system = _estimate("\n".join(instructions))
-        definitions = [
-            {"type": "function", "function": {"name": tool.name, "description": tool.description or "",
-                                              "parameters": tool.parameters_json_schema}}
-            for tool in params.declared_tool_defs.values()
-        ]
+        definitions = []
+        for tool in params.declared_tool_defs.values():
+            function = {"name": tool.name, "description": tool.description or "",
+                        "parameters": tool.parameters_json_schema}
+            if isinstance(request_context.model, OpenAIResponsesModel):
+                definitions.append({"type": "function", **function, "strict": bool(tool.strict)})
+            else:
+                definitions.append({"type": "function", "function": function})
         tools = _estimate(json.dumps(definitions, ensure_ascii=False, separators=(",", ":"))) if definitions else 0
         # Keep both estimates within the measured input, even for tiny requests.
         if system + tools > response.usage.input_tokens:

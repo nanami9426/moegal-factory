@@ -79,7 +79,8 @@ class Turn(BaseModel):
     sent_at: datetime | None = None
     thinking_started_at: datetime | None = None
     error: Literal[
-        "generation_failed", "model_unavailable", "context_window_full", "interrupted", "user_stopped",
+        "generation_failed", "model_unavailable", "model_request_rejected", "context_window_full",
+        "interrupted", "user_stopped",
         "loop_detected", "upstream_retry_exhausted", "upstream_quota_exceeded", "execution_paused",
     ] | None = None
 

@@ -18,6 +18,7 @@ from moegal_factory.config import Model
 from moegal_factory.models.context import last_user_model, model_instructions, switched_from
 from moegal_factory.models.usage import ContextBreakdown, ContextUsage
 from tests.services import test_services
+from tests.responses import response_reply
 from moegal_factory.app import app
 
 TEST_MODEL_ID = "test::test-vision"
@@ -91,10 +92,14 @@ class ModelCatalogTests(unittest.IsolatedAsyncioTestCase):
                 calls = []
 
                 async def upstream(request: httpx2.Request) -> httpx2.Response:
-                    self.assertEqual(str(request.url), "https://gateway.test/v1/chat/completions")
+                    path = "responses" if adapter == "OpenAI" else "chat/completions"
+                    self.assertEqual(str(request.url), "https://gateway.test/v1/" + path)
                     self.assertEqual(request.headers["Authorization"], "Bearer mock-key")
                     body = json.loads(request.content)
                     calls.append(body["model"])
+                    if adapter == "OpenAI":
+                        self.assertFalse(body["store"])
+                        return response_reply(body)
                     return httpx2.Response(200, json={
                         "id": "response", "object": "chat.completion", "created": 1, "model": body["model"],
                         "choices": [{"index": 0, "finish_reason": "stop", "message": {
@@ -138,10 +143,15 @@ class MultipleProvidersTests(unittest.IsolatedAsyncioTestCase):
                     {"id": "shared-chat", "name": "Shared", "object": "model", "created": 1, "owned_by": host,
                      "supports_images": host == "openai.test"}
                 ]})
-            self.assertEqual(request.url.path, "/v1/chat/completions")
             body = json.loads(request.content)
             self.assertEqual(body["model"], "shared-chat")
             calls.append((host, body))
+            if host == "openai.test":
+                self.assertEqual(request.url.path, "/v1/responses")
+                self.assertIn("input", body)
+                self.assertNotIn("messages", body)
+                return response_reply(body, host)
+            self.assertEqual(request.url.path, "/v1/chat/completions")
             base = {"id": "answer", "created": 1, "model": body["model"]}
             if body.get("stream"):
                 if any(m.get("content") == "slow" for m in body["messages"]) and not slow_started.is_set():
@@ -242,10 +252,8 @@ class MultipleProvidersTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer mock-key")
             body = json.loads(request.content)
             self.assertEqual(body["model"], "custom-model")
-            return httpx2.Response(200, json={
-                "id": "answer", "created": 1, "model": body["model"], "object": "chat.completion",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
-            })
+            self.assertEqual(request.url.path, "/v1/responses")
+            return response_reply(body, "OK")
 
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(upstream)) as client:
             catalog = ModelCatalog(settings, {"OpenAI": create_provider("OpenAI", settings.providers["OpenAI"], client)})

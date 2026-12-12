@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
@@ -16,11 +17,12 @@ import httpx2
 from PIL import Image
 from pydantic import BaseModel
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import ModelAPIError, ModelRetry
+from pydantic_ai.exceptions import ModelAPIError, ModelRequestRejectedError, ModelRetry
 from pydantic_ai.messages import (
     BinaryContent, CompactionPart, DataCapabilityPart, ModelMessage, ModelRequest,
     ToolCallPart, ToolReturnPart, UserPromptPart,
 )
+from pydantic_ai.models.openai import OpenAIResponsesModel
 
 from .policy import ExecutionReminder, LocalDatePart, TaskWaitPart
 
@@ -72,11 +74,16 @@ def image_metadata(data: bytes) -> dict:
         return {}
 
 
-def projected_images(messages: list[ModelMessage]) -> list[tuple[str, str, str | None]]:
-    """按 Chat Completions 适配器的顺序记录图片标识和指纹。
+def projected_images(
+    messages: list[ModelMessage],
+    *,
+    responses: bool = False,
+) -> list[tuple[str, str, str | None]]:
+    """按适配器发送顺序记录图片标识和指纹。
 
     Args:
-        messages: 图片引用已经展开的 SDK 消息。工具图片在每条请求的用户内容之后发送。
+        messages: 图片引用已经展开的 SDK 消息。
+        responses: Responses 在工具结果原位发送图片，Chat 将工具图片放在当前请求的用户内容之后。
     """
     result = []
     for message in messages:
@@ -86,13 +93,35 @@ def projected_images(messages: list[ModelMessage]) -> list[tuple[str, str, str |
         for part in message.parts:
             if not isinstance(part, (UserPromptPart, ToolReturnPart)):
                 continue
-            target = tool_images if isinstance(part, ToolReturnPart) else result
+            target = tool_images if not responses and isinstance(part, ToolReturnPart) else result
             call_id = part.tool_call_id if isinstance(part, ToolReturnPart) else None
             for item in part.content if isinstance(part.content, (list, tuple)) else [part.content]:
                 if isinstance(item, BinaryContent) and item.is_image:
                     target.append((item.identifier, hashlib.sha256(item.data).hexdigest(), call_id))
         result.extend(tool_images)
     return result
+
+
+def wire_image_slots(payload: dict) -> Iterator[tuple[int, int, dict, str]]:
+    """枚举图片在原始请求中的位置和可原位读写 URL 的字典、字段名。
+
+    Args:
+        payload: 采集或导出时的上游请求副本。消息下标对应 messages 或 input 的原始位置。
+    """
+    items = payload.get("messages", payload.get("input"))
+    if not isinstance(items, list):
+        return
+    for m, item in enumerate(items):
+        content = item.get("output" if item.get("type") == "function_call_output" else "content")
+        if not isinstance(content, list):
+            continue
+        for p, block in enumerate(content):
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "input_image":
+                yield m, p, block, "image_url"
+            elif block.get("type") == "image_url" and isinstance(block.get("image_url"), dict):
+                yield m, p, block["image_url"], "url"
 
 
 def capture_images(
@@ -108,29 +137,22 @@ def capture_images(
     images = []
     decoded = []
     count = 0
-    for m, message in enumerate(payload.get("messages", [])):
-        content = message.get("content")
-        if not isinstance(content, list):
+    for m, p, parent, key in wire_image_slots(payload):
+        count += 1
+        url = parent.get(key)
+        if not isinstance(url, str) or not url.startswith("data:image/") or ";base64," not in url:
             continue
-        for p, block in enumerate(content):
-            if not isinstance(block, dict) or block.get("type") != "image_url":
-                continue
-            count += 1
-            image_url = block.get("image_url")
-            url = image_url.get("url") if isinstance(image_url, dict) else None
-            if not isinstance(url, str) or not url.startswith("data:image/") or ";base64," not in url:
-                continue
-            mime, encoded = url[5:].split(";base64,", 1)
-            summary = {"type": "image", "media_type": mime, "encoded_bytes": len(encoded), "omitted": True}
-            try:
-                data = base64.b64decode(encoded, validate=True)
-            except ValueError:
-                data = None
-            else:
-                summary.update(image_metadata(data), bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
-            block["image_url"]["url"] = summary
-            images.append({"message": m, "part": p, **summary})
-            decoded.append(data)
+        mime, encoded = url[5:].split(";base64,", 1)
+        summary = {"type": "image", "media_type": mime, "encoded_bytes": len(encoded), "omitted": True}
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            data = None
+        else:
+            summary.update(image_metadata(data), bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        parent[key] = summary
+        images.append({"message": m, "part": p, **summary})
+        decoded.append(data)
     assets = {}
     if [s[1] for s in sources] == [image.get("sha256") for image in images]:
         for image, data, (source, digest, call_id) in zip(images, decoded, sources):
@@ -147,6 +169,7 @@ def now():
 class TraceRecord:
     def __init__(self, run, kind, label, **fields):
         self.run = run
+        self.wire_error: dict[str, str | int] = {}
         self.header = dict(id=f"1{time.time_ns():020d}-{uuid4().hex}", kind=kind, label=label,
                            turn=run.turn, attempt=run.attempt, step=run.step, purpose=run.purpose,
                            started=now(), ended=None, status="running", **fields)
@@ -163,6 +186,10 @@ class TraceRecord:
         ):
             self.header.update(status=status, ended=now())
             if self.header["kind"] == "model" and body.get("error"):
+                if self.header.get("source") == "准备中":
+                    self.header["source"] = "SDK"
+                # Responses 的失败事件可能有完整错误正文，而 SDK 只传出错误码。
+                body["error"] = {**self.wire_error, **body["error"]}
                 self.header["reason"] = {
                     k: v for k, v in body["error"].items()
                     if k in ("type", "code", "status_code", "provider_type", "message") and v is not None
@@ -215,6 +242,13 @@ def error_info(exc: BaseException) -> dict[str, object]:
             info["provider_type"] = exc.provider_error_type
         if body is not None:
             info["body"] = body
+        elif (isinstance(exc, ModelRequestRejectedError) and info["status_code"] is None
+              and not exc.in_stream and not exc.provider_error_code and not exc.provider_error_type):
+            # 本地校验错误没有结构化正文。只翻译已知原因，避免把请求或凭证从异常文本带入轨迹。
+            if "OpenAI rejects tools" in exc.message and "Chat Completions" in exc.message:
+                info["message"] = "SDK 拒绝在 Chat Completions 中同时使用推理和工具，请改用 Responses API。"
+            else:
+                info["message"] = "SDK 在发送前拒绝了模型请求，请检查模型能力和请求参数。"
         if exc.in_stream:
             info["in_stream"] = True
     return info
@@ -306,7 +340,9 @@ class RunTrace(AbstractCapability):
             self.link_context(("instructions", json.dumps(instructions, sort_keys=True)), "系统指令", instructions)
         model = request_context.model
         if getattr(model.provider, "moegal_wire_trace", False) is True:
-            self.image_sources = projected_images(request_context.messages)
+            self.image_sources = projected_images(
+                request_context.messages, responses=isinstance(model, OpenAIResponsesModel),
+            )
             self.new_model_call(model.model_name, None, "准备中")
         else:
             self.new_model_call(model.model_name, {
@@ -385,10 +421,33 @@ class RunTrace(AbstractCapability):
         return result
 
 
+def returned_calls(payload: dict) -> set[str]:
+    """找到同一调用 ID 最近一次请求之后的结果，排除历史中已被复用的 ID。
+
+    Args:
+        payload: Chat Completions 或 Responses 的实际请求。
+    """
+    returned: set[str] = set()
+    items = payload.get("messages", payload.get("input"))
+    if not isinstance(items, list):
+        return returned
+    for item in items:
+        if item.get("type") == "function_call":
+            returned.discard(item["call_id"])
+        elif item.get("type") == "function_call_output":
+            returned.add(item["call_id"])
+        elif item.get("role") == "assistant":
+            returned.difference_update(call["id"] for call in item.get("tool_calls") or [])
+        elif item.get("role") == "tool":
+            returned.add(item["tool_call_id"])
+    return returned
+
+
 async def upstream_request(request: httpx.Request | httpx2.Request) -> None:
     run = active_model.get()
-    if run is None or not request.url.path.endswith("/chat/completions"):
+    if run is None or not request.url.path.endswith(("/chat/completions", "/responses")):
         return
+    protocol = "responses" if request.url.path.endswith("/responses") else "chat_completions"
     parsed = json.loads(request.content)
     images, assets, count = capture_images(parsed, run.image_sources)
     data = clean(parsed)
@@ -397,17 +456,10 @@ async def upstream_request(request: httpx.Request | httpx2.Request) -> None:
         if record:
             record.finish("failed", error={"type": "上游传输重试"})
         record = run.new_model_call(data.get("model", "模型"), None, "上游")
-    record.header.update(source="上游", wire_version=1, image_count=count,
+    record.header.update(source="上游", protocol=protocol, wire_version=1, image_count=count,
                          image_source_ids=list(dict.fromkeys(source for source, _ in assets)))
     if run.pending_tools:
-        returned = set()
-        for message in data.get("messages", []):
-            if message.get("role") == "assistant":
-                # 历史中可能重复使用调用 ID。只关联最近一次同 ID 调用之后出现的结果。
-                returned.difference_update(call.get("id") for call in message.get("tool_calls") or [])
-            elif message.get("role") == "tool":
-                returned.add(message.get("tool_call_id"))
-        run.link_results(returned)
+        run.link_results(returned_calls(data))
     # 稳定指纹方便从轨迹区分工具定义变化，与上游实际返回的缓存使用量对照。
     record.header["tool_schema_hash"] = hashlib.sha256(
         json.dumps(data.get("tools", []), ensure_ascii=False, separators=(",", ":")).encode()
@@ -438,6 +490,8 @@ async def upstream_response(response: httpx.Response | httpx2.Response) -> None:
                 else:
                     data["body_omitted"] = "非 JSON 错误正文超过 4096 字符"
         record.write(wire_response=data)
+        if isinstance(data, dict) and data.get("error"):
+            record.wire_error = provider_error_info(data)
         if response.is_error:
             record.finish("failed", error={"type": "UpstreamHTTPError", "status_code": response.status_code,
                                           **provider_error_info(data)})
@@ -458,7 +512,13 @@ async def upstream_response(response: httpx.Response | httpx2.Response) -> None:
                     del buffer[:end + 1]
                     if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
                         try:
-                            batch.append(clean(json.loads(line[5:])))
+                            event = clean(json.loads(line[5:]))
+                            batch.append(event)
+                            if isinstance(event, dict):
+                                if event.get("type") == "response.failed":
+                                    record.wire_error = provider_error_info(event.get("response"))
+                                elif event.get("type") == "error" or event.get("error"):
+                                    record.wire_error = provider_error_info(event)
                         except (ValueError, UnicodeError):
                             pass
                 if batch and time.monotonic() - last_write >= .25:

@@ -48,7 +48,7 @@ class Upstream(BaseModel):
                 valid = (url.scheme in {"http", "https"} and bool(url.hostname)
                          and not any(char.isspace() for char in self.base_url)
                          and url.username is None and not url.query and not url.fragment
-                         and not url.path.endswith(("/models", "/chat/completions")))
+                         and not url.path.endswith(("/models", "/chat/completions", "/responses")))
                 _ = url.port
             except ValueError:
                 valid = False

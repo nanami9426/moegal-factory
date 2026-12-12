@@ -11,6 +11,8 @@ from weakref import WeakValueDictionary
 
 import asyncpg
 
+from ..harness.trajectory import wire_image_slots
+
 log = logging.getLogger(__name__)
 SCHEMA = """
 CREATE SEQUENCE IF NOT EXISTS moegal_trace_revision;
@@ -76,7 +78,8 @@ def pack(value, key, blobs):
         blobs[key, digest] = content
         return digest
     if isinstance(value, dict):
-        fields = {k: [ref(item) for item in v] for k, v in value.items() if k in ("messages", "tools") and isinstance(v, list)}
+        fields = {k: [ref(item) for item in v] for k, v in value.items()
+                  if k in ("messages", "input", "tools") and isinstance(v, list)}
         return {"value": ref({k: v for k, v in value.items() if k not in fields}), "fields": fields}
     return {"value": ref(value)}
 
@@ -348,15 +351,19 @@ class Trajectories:
             if "wire_images" not in body or body.get("input") is None:
                 return None
             images = body["wire_images"]
+            slots = {(m, p): (parent, field) for m, p, parent, field in wire_image_slots(body["input"])}
             assets = {r["digest"]: r for r in await db.fetch("""SELECT digest,origins,data FROM moegal_trace_images
                 WHERE session_id=$1 AND digest=ANY($2::text[])""", key, [i["sha256"] for i in images if "sha256" in i])}
             for image in images:
                 asset = assets.get(image.get("sha256"))
                 if not asset or image.get("source_id") not in asset["origins"]:
                     return None
-                block = body["input"]["messages"][image["message"]]["content"][image["part"]]
+                slot = slots.get((image["message"], image["part"]))
+                if slot is None:
+                    return None
+                parent, field = slot
                 encoded = base64.b64encode(asset["data"]).decode("ascii")
-                block["image_url"]["url"] = f"data:{image['media_type']};base64,{encoded}"
+                parent[field] = f"data:{image['media_type']};base64,{encoded}"
             return body["input"]
 
     async def events(self, key, after):

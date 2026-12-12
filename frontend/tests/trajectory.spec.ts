@@ -1,6 +1,46 @@
 import { expect } from "@playwright/test"
 import { test, sessionId } from "./chat-fixture"
 
+test("shows a rejected Responses stream and its tool inputs", async ({ page, history }) => {
+  const chat = history.save("查看文件", "")
+  const turn = chat.turns[0]
+  Object.assign(turn, { status: "failed", resumable: true, error: "model_request_rejected" })
+  const base = "/sessions/" + sessionId + "/trajectory"
+  const error = { code: "invalid_request_error", message: "工具参数有误" }
+  const row = { id: "model", label: "gpt-6.3-astra", kind: "model", turn: turn.id, purpose: "回复",
+    attempt: 1, step: 2, revision: 1, status: "failed", source: "上游", protocol: "responses", http_status: 200,
+    reason: error, wire_version: 1, image_count: 1, usage: { input_tokens: 80, output_tokens: 5, cache_read_tokens: 40 } }
+  const body = {
+    input: { instructions: "请用中文回答", input: [
+      { role: "user", content: [{ type: "input_text", text: "查看文件" }] },
+      { type: "reasoning", summary: [] },
+      { type: "function_call", name: "read_image", arguments: "{}", call_id: "call_1" },
+      { type: "function_call_output", call_id: "call_1", output: [
+        { type: "input_text", text: "附件内容" }, { type: "input_image", image_url: { omitted: true } },
+      ] },
+    ] },
+    wire_images: [{ message: 3, part: 1, state: "deleted", call_id: "call_1", media_type: "image/png" }],
+    chunks: [{ type: "response.output_text.delta", delta: "部分回复" }, { type: "response.failed", response: { error } }],
+  }
+  await page.route(url => url.pathname === base, route => route.fulfill({ json: { items: [row], before: null, cursor: 1 } }))
+  await page.route(url => url.pathname === base + "/events", route => route.fulfill({ contentType: "text/event-stream", body: "" }))
+  await page.route(url => url.pathname === base + "/model", route => route.fulfill({ json: { ...row, body } }))
+  await page.goto("/c/" + sessionId)
+  await expect(page.getByRole("alert")).toContainText("模型请求被拒绝")
+  await page.getByRole("button", { name: "对话轨迹", exact: true }).click()
+  const model = page.locator('[data-entry="model"]')
+  await model.getByRole("button", { name: /gpt-6.3-astra/ }).click()
+  await expect(model.getByText(/Responses.*缓存读取 40 token/)).toBeVisible()
+  await expect(model.getByText("部分回复", { exact: true })).toBeVisible()
+  await expect(model.getByText("上游错误事件", { exact: true })).toBeVisible()
+  await model.getByRole("button", { name: "输入", exact: true }).click()
+  await model.getByText("请求指令", { exact: true }).click()
+  for (const text of ["请用中文回答", "查看文件", "调用 read_image", "工具结果", "附件内容", "图片已删除"])
+    await expect(model.getByText(text, { exact: true })).toBeVisible()
+  await model.getByRole("button", { name: "定位图片块 1" }).click()
+  await expect(model.locator("[data-slot]")).toBeFocused()
+})
+
 test("shows the upstream billing error on a failed reply and opens the response by default", async ({ page, history }) => {
   const chat = history.save("你好", "")
   const turn = chat.turns[0]

@@ -29,6 +29,7 @@ class AgentConfigTests(unittest.TestCase):
         self.assertNotIn("private-key", str(error.exception))
         for url in ("ftp://example.test", "https://user:password@example.test/v1",
                     "https://example.test/v1/chat/completions", "https://example.test/v1/models",
+                    "https://example.test/v1/responses/",
                     "https://example.test/v1?key=value", "https://example.test/a b"):
             with self.subTest(url=url), self.assertRaises(ValidationError):
                 Model(default_model="Gateway::test-model", Gateway={"api_key": "mock", "base_url": url})

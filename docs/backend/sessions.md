@@ -34,7 +34,7 @@ Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保
 
 `GET /sessions/{id}` 返回按时间排列的 `turns`、`queued_messages`、`last_reply_model` 和最近一次成功回复的 `context_usage`。轮次含提问、思考、正文、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。切换模型时含 `switched_from`。`resumable` 表示已接纳的轮次可继续，`waiting_for_tasks` 表示该回复主动让出执行轮次等待后台任务，`waiting_task_ids` 保存相应任务 ID。失败原因区分模型重试耗尽、循环和其他暂停。[会话字段](../../moegal_factory/chat/schemas.py) · [历史组装](../../moegal_factory/chat/history.py) · [上下文用量](agent/context.md#保存恢复与用量)
 
-若上游明确报告欠费或额度耗尽，当前轮次为 `{"status":"failed","error":"upstream_quota_exceeded","resumable":true}`（其余轮次字段照常返回）。解决计费问题后，沿用原轮次 ID 和递增的 `attempt` 继续；实际错误返回可从[对话轨迹接口](agent/trajectory.md)读取。
+SDK 或上游拒绝模型请求参数时，网页轮次返回 `status: "failed"` 和 `error: "model_request_rejected"`，不自动重试。同步 `POST /chat` 返回 HTTP 422，`detail.code` 同为 `model_request_rejected`。明确欠费或额度耗尽的轮次仍返回 `upstream_quota_exceeded`。处理原因或更换模型后，沿用原轮次 ID 和递增的 `attempt` 继续。可在[对话轨迹](agent/trajectory.md)核对原因。[拒绝与恢复测试](../../tests/test_responses.py)
 
 订阅 `GET /sessions/{id}/events` 首先收到 `snapshot`。随后 `thinking_delta` 和 `delta` 分别携带 `turn_id` 和新增的思考或正文 `text`。开始思考的快照含 `thinking_started_at`，完成、失败和标题更新也会产生快照。客户端重连后可从快照恢复已生成的部分。服务进程重启导致生成中断时，已保存的提问支持原处重试。[SSE 输出](../../moegal_factory/chat/events.py) · [流式测试](../../tests/test_streaming.py)
 

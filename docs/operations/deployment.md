@@ -35,7 +35,15 @@ python deploy.py harness init
 
 ## 上游模型配置
 
-Harness 可以同时连接多个上游服务。上游须支持 OpenAI Chat Completions；网页模型选择需要 `/models` 接口，使用 Agent 工具及流式聊天还需支持函数调用与流式回复。是否支持视觉、思考和缓存等能力取决于实际模型。部分上游目录也会返回非聊天模型，选择时应以该服务实际支持的 Chat Completions 模型为准。
+Harness 按配置表名称选择上游接口，名称不区分大小写。网页模型选择还需要各上游提供 `/models`。目录可能包含非聊天模型，使用 Agent 时请选择支持对应接口、流式回复和函数调用的模型。
+
+| 配置表 | 请求路径 | 示例 |
+| --- | --- | --- |
+| `[model.OpenAI]` | `/responses` | `openai::gpt-6.3-astra`、`openai::gpt-6.1-sol` |
+| `[model.DeepSeek]` | `/chat/completions` | `deepseek::deepseek-flash` |
+| 其他名称，如 `[model.Gateway]` | `/chat/completions` | `gateway::your-model-id` |
+
+已有 OpenAI 配置会直接使用 Responses API，失败时不会回退到 Chat Completions。若 `[model.OpenAI]` 指向只提供 Chat Completions 的第三方网关，请为网关使用独立的供应商名称，并同步调整默认模型。已有会话中的供应商 ID 不会自动改写。
 
 在 `harness.toml` 为每个供应商写一个命名表，只填地址和 Key。默认模型用于缺省聊天和生成会话标题：
 
@@ -52,7 +60,7 @@ base_url = "https://api.openai.com/v1"
 api_key = ""
 ```
 
-`base_url` 保留服务要求的 `/v1` 等前缀，不附加 `/models` 或 `/chat/completions`。`api_key` 只保存在服务端，留空时不启用该供应商；全部留空时其他服务仍可启动。`default_model` 格式为 `供应商名称::模型ID`，指向已启用的供应商。配置的模型不在目录中时，网页选择首个可用模型；未指定模型的直接 API 调用仍尝试配置的默认模型。
+`base_url` 保留服务要求的 `/v1` 等前缀，不附加 `/models`、`/responses` 或 `/chat/completions`。`api_key` 只保存在服务端，留空时不启用该供应商。全部留空时其他服务仍可启动。`default_model` 格式为 `供应商名称::模型ID`，指向已启用的供应商。配置的模型不在目录中时，网页选择首个可用模型。未指定模型的直接 API 调用仍尝试配置的默认模型。
 
 ### 同时接入多个供应商
 
@@ -60,7 +68,7 @@ api_key = ""
 
 模型目录直接从各上游读取，无需维护模型清单。视觉能力优先使用上游声明的 `supports_images` 或 `input_modalities`，缺失时查 SDK 明确的能力；仍无法确认则默认允许图片输入，实际能否处理取决于上游。窗口未提供时，压缩逻辑使用 SDK 可解析的窗口或保守估算。
 
-API 中每个模型都使用 `供应商名称的小写形式::模型ID`，例如 `openai::your-model-id`，调用上游时去掉前缀。表的排列顺序不影响路由，请勿重命名已用于会话的供应商。
+API 中每个模型都使用 `供应商名称的小写形式::模型ID`，调用上游时去掉前缀。表的排列顺序不影响路由。重启后选择 OpenAI 模型，发送「请用 list_uploads 查看附件」，在[对话轨迹](../frontend/trajectory.md)确认两次模型调用均使用 Responses，且工具结果可跳转到第二次请求。[模型工厂](../../moegal_factory/models/catalog.py) · [离线验证](../../tests/test_responses.py)
 
 一个供应商的目录暂时不可用，不会阻止其他供应商的模型使用。历史、排队和后台任务仍关联原供应商，不会自动换到同名模型。删除或禁用供应商后，尚未执行的提问会标记模型不可用，需要重新选择模型；该供应商的后台任务结果仍可查看，不再自动续答。
 
