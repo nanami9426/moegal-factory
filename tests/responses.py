@@ -13,6 +13,7 @@ def response_reply(
     tool: str | None = None,
     args: dict | None = None,
     error: dict | None = None,
+    usage: dict | None = None,
 ) -> httpx2.Response:
     """模拟一轮 Responses 请求，可返回 JSON 或按顺序发送 SSE。
 
@@ -22,6 +23,7 @@ def response_reply(
         tool: 需要模型发起的函数调用名，调用前带一个加密推理项。
         args: 函数参数。
         error: 模拟上游在 HTTP 200 内报告失败。
+        usage: 覆盖默认的 Responses 用量明细。
     """
     key = uuid4().hex
     if tool:
@@ -36,9 +38,10 @@ def response_reply(
     base = {"id": "resp_" + key, "object": "response", "model": request["model"], "created_at": 1,
             "tools": [], "tool_choice": "auto", "parallel_tool_calls": True, "store": False}
     status = "failed" if error else "completed"
-    final = {**base, "output": output, "status": status, "error": error,
-             "usage": {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60},
-                       "output_tokens": 8, "output_tokens_details": {"reasoning_tokens": 3}, "total_tokens": 108}}
+    if usage is None:
+        usage = {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60},
+                 "output_tokens": 8, "output_tokens_details": {"reasoning_tokens": 3}, "total_tokens": 108}
+    final = {**base, "output": output, "status": status, "error": error, "usage": usage}
     if not request.get("stream"):
         return httpx2.Response(200, json=final)
     events = [{"type": "response.created", "response": {**base, "status": "in_progress", "output": []}}]

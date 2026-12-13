@@ -22,6 +22,10 @@ class SessionSummary(BaseModel):
     title_pending: bool
 
 
+class RenameSession(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80, pattern=r"^[^\r\n\x00]+$")]
+
+
 class SessionList(BaseModel):
     sessions: list[SessionSummary]
 

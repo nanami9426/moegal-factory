@@ -150,6 +150,27 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             body["session_id"] = session_id
         return await self.client.post("/chat", json=body)
 
+    async def test_rename_session_validation_ownership_and_activity(self) -> None:
+        project = (await self.client.post("/workspaces", json={"name": "项目"})).json()["id"]
+        chat = await self.client.post("/chat", json={"message": "第一问", "workspace_id": project})
+        key = chat.raise_for_status().json()["session_id"]
+        await self.send("第二问")
+        before = await self.settled_history()
+        path = f"/sessions/{key}"
+        for title in ("  ", "夏" * 81, "a\nb", "a\x00b", None):
+            self.assertEqual((await self.client.patch(path, json={"title": title})).status_code, 422)
+        for row in before:
+            result = await self.client.patch("/sessions/" + row["session_id"], json={"title": "  同名  "})
+            self.assertEqual(result.raise_for_status().json(), {**row, "title": "同名"})
+        self.assertEqual(await self.settled_history(), [{**row, "title": "同名"} for row in before])
+        detail = (await self.client.get(path)).json()
+        self.assertEqual((detail["title"], detail["workspace_id"], detail["turns"][0]["user"]), ("同名", project, "第一问"))
+        self.assertEqual((await self.client.patch(f"/sessions/{uuid4()}", json={"title": "无效"})).status_code, 404)
+        self.client.cookies.clear()
+        self.assertEqual((await self.client.patch(path, json={"title": "无效"})).status_code, 401)
+        (await self.client.post("/auth/register", json={"username": "other", "password": "test-password"})).raise_for_status()
+        self.assertEqual((await self.client.patch(path, json={"title": "无效"})).status_code, 404)
+
     async def test_history_and_isolation(self):
         first = await self.send("小夏")
         self.assertEqual(first.status_code, 200)

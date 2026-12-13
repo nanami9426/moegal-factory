@@ -1,6 +1,6 @@
 import { useRef, useState } from "react"
 import { AlertDialog } from "@base-ui/react/alert-dialog"
-import { Ellipsis, Trash2 } from "lucide-react"
+import { Ellipsis, Pencil, Trash2 } from "lucide-react"
 import { Link } from "react-router"
 
 import type { SessionSummary } from "./session"
@@ -14,10 +14,16 @@ interface HistoryRowProps {
   session: SessionSummary
   active: boolean
   onSelect?: () => void
+  onRename?: (id: string, title: string) => Promise<void>
   onDelete: (id: string) => Promise<void>
 }
 
-export function HistoryRow({ session, active, onSelect, onDelete }: HistoryRowProps) {
+export function HistoryRow({ session, active, onSelect, onDelete, onRename }: HistoryRowProps) {
+  const [original, setOriginal] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const finished = useRef(false)
+  const renameRequested = useRef(false)
   const [phase, setPhase] = useState<"closed" | "confirm" | "deleting" | "error">("closed")
   const trigger = useRef<HTMLButtonElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -34,6 +40,43 @@ export function HistoryRow({ session, active, onSelect, onDelete }: HistoryRowPr
     }
   }
 
+  async function finishRename(value: string, cancel = false): Promise<void> {
+    // 回车或 Esc 移除输入框时也可能触发失焦，同一次编辑只提交一次。
+    if (finished.current) return
+    finished.current = true
+    const title = value.trim()
+    if (cancel || !title || title === original || title === session.title || !onRename) {
+      setOriginal(null)
+      return
+    }
+    setSaving(true)
+    try {
+      await onRename(session.session_id, title)
+      setOriginal(null)
+    } catch {
+      finished.current = false
+      setFailed(true)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (original !== null) {
+    return <div className="history-entry" role="group" aria-label={session.title}>
+      <input className="history-row history-rename" aria-label="对话名称" defaultValue={original}
+        autoFocus onFocus={event => event.currentTarget.select()} maxLength={80} readOnly={saving}
+        onBlur={event => void finishRename(event.currentTarget.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          if (event.key !== "Escape" && event.key !== "Enter") return
+          event.preventDefault()
+          event.stopPropagation()
+          void finishRename(event.currentTarget.value, event.key === "Escape")
+        }} />
+      {failed && !saving && <p className="history-status" role="alert">重命名失败，请按回车重试。</p>}
+    </div>
+  }
+
   return (
     <div className="history-entry" role="group" aria-label={session.title}>
       <Link to={chatPath(session.workspace_id ?? null, session.session_id)} className="history-row"
@@ -41,11 +84,21 @@ export function HistoryRow({ session, active, onSelect, onDelete }: HistoryRowPr
         onClick={event => { if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) onSelect?.() }}>
         <span>{session.title}</span><time dateTime={session.updated_at}>{formatted}</time>
       </Link>
-      <DropdownMenu>
+      <DropdownMenu onOpenChangeComplete={open => {
+        // 等菜单关闭后再替换触发按钮，避免移动端抽屉恢复焦点导致输入框立即失焦。
+        if (open || !renameRequested.current) return
+        renameRequested.current = false
+        finished.current = false
+        setFailed(false)
+        requestAnimationFrame(() => setOriginal(session.title))
+      }}>
         <DropdownMenuTrigger ref={trigger} className="history-more" aria-label="对话选项" title="对话选项">
           <Ellipsis aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem disabled={!onRename} onClick={() => { renameRequested.current = true }}>
+            <Pencil aria-hidden="true" />重命名
+          </DropdownMenuItem>
           <DropdownMenuItem variant="destructive" onClick={() => setPhase("confirm")}>
             <Trash2 aria-hidden="true" />删除对话
           </DropdownMenuItem>

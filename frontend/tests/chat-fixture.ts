@@ -54,6 +54,12 @@ export const test = base.extend<{ history: History }>({
         return route.fulfill({ status: 204 })
       }
       const session = history.sessions.get(id)
+      if (session && route.request().method() === "PATCH") {
+        session.title = route.request().postDataJSON().title
+        session.title_pending = false
+        const { turns, ...summary } = session
+        return route.fulfill({ json: summary })
+      }
       return session ? route.fulfill({ json: session })
         : route.fulfill({ status: 404, json: { detail: "会话不存在" } })
     })

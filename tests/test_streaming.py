@@ -101,6 +101,36 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
 
             yield next_event
 
+    async def test_rename_during_first_reply_keeps_stream_and_skips_auto_title(self) -> None:
+        (await self.client.put(self.submit, json=self.body)).raise_for_status()
+        async with self.events() as event:
+            await event()
+            result = await self.client.patch(self.session, json={"title": "手动标题"})
+            self.assertFalse(result.raise_for_status().json()["title_pending"])
+            snapshot = (await event())["session"]
+            self.assertEqual((snapshot["title"], snapshot["turns"][0]["status"]), ("手动标题", "streaming"))
+            self.assertFalse((await self.client.get("/sessions")).json()["sessions"][0]["title_pending"])
+            self.first_chunk.set()
+            self.last_chunk.set()
+            self.release_title.set()
+            while True:
+                message = await event()
+                if message["type"] == "snapshot" and message["session"]["turns"][0]["status"] == "completed":
+                    break
+        detail = (await self.client.get(self.session)).json()
+        self.assertEqual((detail["title"], detail["turns"][0]["assistant"]), ("手动标题", "第一段，第二段。"))
+        self.assertFalse(self.title_started.is_set())
+
+    async def test_rename_cancels_pending_auto_title(self) -> None:
+        self.first_chunk.set()
+        self.last_chunk.set()
+        (await self.client.put(self.submit, json=self.body)).raise_for_status()
+        await asyncio.wait_for(self.title_started.wait(), 5)
+        (await self.client.patch(self.session, json={"title": "新标题"})).raise_for_status()
+        await asyncio.wait_for(self.title_cancelled.wait(), 5)
+        detail = (await self.client.get(self.session)).json()
+        self.assertEqual((detail["title"], detail["title_pending"]), ("新标题", False))
+
     async def test_reconnect_before_and_after_first_chunk_and_receive_title(self):
         self.more_thinking.clear()
         self.start_answer.clear()

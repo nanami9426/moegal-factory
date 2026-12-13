@@ -30,6 +30,12 @@ Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保
 
 模型目录中的 `provider_id`、`provider_name` 用于菜单分组。所有模型都使用 `供应商ID::模型ID`；提交聊天时传目录返回的完整 `id`，不用自行拼接显示名称。部分目录获取失败时仍返回其他可用模型，并通过 `unavailable_providers` 提示失败的供应商。[多供应商配置](../operations/deployment.md#同时接入多个供应商)
 
+## 重命名会话
+
+向 `PATCH /sessions/{id}` 发送 `{"title":"角色动作导出"}`。标题去除首尾空白后应为 1 到 80 个字符的单行文本，允许重名。成功返回更新后的 `SessionSummary`，其中 `title_pending` 为 `false`。标题无效返回 422，会话不存在或属于其他账号返回 404。
+
+[会话服务](../../moegal_factory/chat/service.py) 同时保存标题和元数据标记 `moegal_manual_title`，停止该会话的自动命名，并向活跃订阅推送快照。改名保留最近活动时间、历史消息和项目归属。可在首轮回复期间改名，等回复完成后通过 `GET /sessions/{id}` 核对手动标题。[权限与排序测试](../../tests/test_chat.py) · [流式与自动命名测试](../../tests/test_streaming.py)
+
 ## 详情与流式恢复
 
 `GET /sessions/{id}` 返回按时间排列的 `turns`、`queued_messages`、`last_reply_model` 和最近一次成功回复的 `context_usage`。轮次含提问、思考、正文、模型、尝试次数及 `streaming`、`completed` 或 `failed` 状态。切换模型时含 `switched_from`。`resumable` 表示已接纳的轮次可继续，`waiting_for_tasks` 表示该回复主动让出执行轮次等待后台任务，`waiting_task_ids` 保存相应任务 ID。失败原因区分模型重试耗尽、循环和其他暂停。[会话字段](../../moegal_factory/chat/schemas.py) · [历史组装](../../moegal_factory/chat/history.py) · [上下文用量](agent/context.md#保存恢复与用量)

@@ -37,6 +37,7 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
         self.answer = "完成"
         self.tool: tuple[str, dict] | None = None
         self.error: dict | None = None
+        self.usage: dict | None = None
         self.enterContext(patch("moegal_factory.app.create_async_httpx2_client", side_effect=lambda:
                                httpx2.AsyncClient(transport=httpx2.MockTransport(self.upstream))))
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
@@ -65,7 +66,7 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
             return response_reply(data, tool=tool, args=args)
         if self.error and not data.get("stream"):
             return httpx2.Response(400, json={"error": self.error})
-        return response_reply(data, self.answer, error=self.error)
+        return response_reply(data, self.answer, error=self.error, usage=self.usage)
 
     async def submit(self, model: str, **extra: object) -> tuple[str, dict]:
         """提交首轮网页请求，等候流结束并读取持久化的会话。
@@ -84,6 +85,27 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
     async def trace(self, path: str) -> list[dict]:
         rows = (await self.client.get(path + "/trajectory")).raise_for_status().json()["items"]
         return [r for r in rows if r["purpose"] == "回复" and r["kind"] in ("model", "tool")]
+
+    async def test_cache_reads_distinguish_zero_from_missing_after_reload(self) -> None:
+        for details, expected in (
+            ({"cached_tokens": 0, "cache_write_tokens": 0}, 0),
+            ({"cached_tokens": 0, "cache_write_tokens": 1169}, 0),
+            ({"cached_tokens": 1169, "cache_write_tokens": 0}, 1169),
+            ({}, None),
+        ):
+            with self.subTest(details=details):
+                self.usage = {
+                    "input_tokens": 1353, "input_tokens_details": details,
+                    "output_tokens": 81, "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 1434,
+                }
+                path, detail = await self.submit(ASTRA)
+                self.assertEqual(detail["context_usage"]["cache_read_tokens"], expected)
+                (await self.client.post("/chat", json={
+                    "session_id": detail["session_id"], "message": "继续",
+                })).raise_for_status()
+                reloaded = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual(reloaded["context_usage"]["cache_read_tokens"], expected)
 
     async def test_greeting_and_streamed_tool_replay(self) -> None:
         for model in (ASTRA, SOL):

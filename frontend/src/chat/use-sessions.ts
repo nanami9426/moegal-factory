@@ -1,9 +1,10 @@
 import { useAccount } from "@/auth/session"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { byActivity, isSummary, type SessionSummary } from "./session"
+import { byActivity, isSummary, sessionPath, type SessionSummary } from "./session"
 
 export function useSessions(subscribedId: string | null) {
-  const { request: accountFetch } = useAccount()
+  const { request: accountFetch, user } = useAccount()
+  const renames = useRef<BroadcastChannel | null>(null)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
@@ -57,6 +58,25 @@ export function useSessions(subscribedId: string | null) {
   }, [accountFetch])
 
   useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return
+    const channel = new BroadcastChannel("moegal.renamed-sessions." + user.id)
+    renames.current = channel
+    channel.onmessage = () => { void refresh() }
+    return () => { channel.close(); renames.current = null }
+  }, [refresh, user.id])
+
+  async function rename(id: string, title: string): Promise<void> {
+    const response = await accountFetch(sessionPath(id), {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
+    })
+    if (!response.ok) throw new Error("Rename failed")
+    const summary = await response.json()
+    if (!isSummary(summary) || summary.session_id !== id) throw new Error("Invalid session summary")
+    upsert(summary)
+    renames.current?.postMessage(id)
+  }
+
+  useEffect(() => {
     void refresh()
     window.addEventListener("focus", refresh)
     return () => {
@@ -72,5 +92,6 @@ export function useSessions(subscribedId: string | null) {
     return () => window.clearInterval(timer)
   }, [pendingTitle, refresh])
 
-  return { sessions, loading, error, refresh, upsert, remove, wasRemoved }
+  const savedIds = new Set(sessions.map(session => session.session_id))
+  return { sessions, savedIds, loading, error, refresh, upsert, remove, wasRemoved, rename }
 }

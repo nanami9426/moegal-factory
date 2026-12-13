@@ -33,7 +33,7 @@ def session_summary(record: ConversationRecord, live_turns: Mapping[tuple[str, s
     waiting = record.head_id is None and any((key, tid) in live_turns for tid in metadata.get("moegal_turns", {}))
     updated_at = max(record.updated_at, datetime.fromisoformat(sent_at)) if sent_at else record.updated_at
     return SessionSummary(session_id=UUID(key), workspace_id=bound_workspace(record), title=record.title or "新对话", updated_at=updated_at,
-                          title_pending=waiting or key in titles)
+                          title_pending=not metadata.get("moegal_manual_title") and (waiting or key in titles))
 
 
 def history_activity(turn: Turn, responses: Sequence[ModelResponse], task_ids: Mapping[str, str]) -> list[ToolActivity]:

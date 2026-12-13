@@ -37,7 +37,10 @@ from ..workspaces.uploads import Uploads, UploadScope
 from .events import SessionChanges
 from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
 from .history import delivered_task_notices, first_title, session_detail, session_summary
-from .schemas import BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, StopReceipt, TaskNotice, ToolActivity, Turn, TurnInput
+from .schemas import (
+    BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, SessionSummary,
+    StopReceipt, TaskNotice, ToolActivity, Turn, TurnInput,
+)
 from .store import ChatStore, SessionDeleted, UnknownSession
 from .recovery import RecoveryStore
 from .stops import StopContext, begin_stop, clear_waiting, finish_stop, is_stopping, write_stop
@@ -178,10 +181,33 @@ class Sessions:
         summaries = []
         for record in records:
             item = session_summary(record, self._live, self._titles)
-            if record.conversation_id in titling or (record.head_id is None and record.conversation_id in live_sessions):
+            if not (record.metadata or {}).get("moegal_manual_title") and (
+                record.conversation_id in titling or (record.head_id is None and record.conversation_id in live_sessions)
+            ):
                 item.title_pending = True
             summaries.append(item)
         return SessionList(sessions=sorted(summaries, key=lambda item: item.updated_at, reverse=True))
+
+    async def rename(self, session_id: UUID, owner: str, title: str) -> SessionSummary:
+        """保存手动标题，只锁定会话编辑，不阻塞正在生成的回复。
+
+        Args:
+            session_id: 要重命名的会话。
+            owner: 已登录账号 ID。
+            title: 已校验并去除首尾空白的单行标题。
+        """
+        key = str(session_id)
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            record = await self.store.owned_record(key, owner)
+            if record is None:
+                raise UnknownSession
+            updated = await self.store.update(
+                key, scope=owner, title=title, metadata={**(record.metadata or {}), "moegal_manual_title": True},
+            )
+            if task := self._titles.pop(key, None):
+                task.cancel()
+            self._notify(key)
+            return session_summary(updated, self._live, self._titles)
 
     async def _detail(self, record: ConversationRecord) -> SessionDetail:
         entries = await self.store.read_history(record.head_id)
@@ -923,6 +949,10 @@ class Sessions:
 
     async def _generate_title(self, session_id: str, question: str, answer: str, expected_title: str, tid=None) -> None:
         try:
+            # 首轮生成期间也允许改名，重试首轮时临时标题可能已是用户指定的标题。
+            record = await self.store.read_record(session_id)
+            if record is None or (record.metadata or {}).get("moegal_manual_title"):
+                return
             prompt = json.dumps({"提问": question[:1600], "回复": answer[:2000]}, ensure_ascii=False)
             assert self._title_agent is not None
             async with asyncio.timeout(30):
@@ -930,6 +960,9 @@ class Sessions:
             title = " ".join(result.output.split()).strip('“”"').strip()[:40]
             if title:
                 async with self._edits.setdefault(session_id, asyncio.Lock()):
+                    record = await self.store.read_record(session_id)
+                    if record is None or (record.metadata or {}).get("moegal_manual_title"):
+                        return
                     write = asyncio.create_task(self.store.update(session_id, title=title, expected_title=expected_title))
                     try:
                         await asyncio.shield(write)

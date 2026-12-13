@@ -47,6 +47,15 @@ for (const width of [1280, 320]) {
   })
 }
 
+test("shows zero cache hits and the full uncached input for a measured miss", async ({ page, history }) => {
+  const chat = history.save("你好", "收到")
+  Object.assign(chat, { context_usage: { ...usage, cache_read_tokens: 0 } })
+  await page.goto("/c/" + chat.session_id)
+  await page.getByRole("button", { name: /^上下文用量/ }).click()
+  const card = page.getByRole("dialog", { name: "上下文用量明细" })
+  await expect(card.locator("dd")).toHaveText(["~1.6K", "~8.2K", "~22.2K", "0%", "31,454 tok", "0 tok", "515 tok"])
+})
+
 test("clicking inside the usage card keeps it open", async ({ page, history }) => {
   const chat = history.save("你好", "收到")
   Object.assign(chat, { context_usage: usage })

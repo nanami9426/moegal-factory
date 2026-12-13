@@ -6,6 +6,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.tools import RunContext
 
 from .catalog import ModelOption
 
@@ -19,18 +20,37 @@ class ContextUsage(BaseModel):
     tool_tokens: int | None
 
     @classmethod
-    def from_response(cls, response: ModelResponse, model: ModelOption) -> "ContextUsage | None":
+    def from_response(
+        cls,
+        response: ModelResponse,
+        model: ModelOption,
+    ) -> "ContextUsage | None":
+        """从最后一次模型回复读取用量，区分缓存未命中与缺少统计。
+
+        Args:
+            response: 本轮的最终回复，可能来自持久化历史。
+            model: 生成该回复时保存的模型信息。
+        """
         usage = response.usage
         if usage.unmeasured_requests or not usage.total_tokens:
             return None
+        metadata = response.metadata or {}
         cached = usage.details.get("prompt_cache_hit_tokens")
         if cached is None and "prompt_cache_miss_tokens" in usage.details:
             cached = usage.input_tokens - usage.details["prompt_cache_miss_tokens"]
-        if cached is None and usage.cache_read_tokens:
+        # 旧记录没有字段标记。OpenAI Responses 的标准用量包含 cached_tokens，零值也有效。
+        reported = metadata.get("moegal_cache_read_reported", response.provider_name == "openai")
+        if cached is None and (reported or usage.cache_read_tokens):
             cached = usage.cache_read_tokens
-        estimates = (response.metadata or {}).get("moegal_context_estimates", {})
-        return cls(model=model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-                   cache_read_tokens=cached, system_tokens=estimates.get("system"), tool_tokens=estimates.get("tools"))
+        estimates = metadata.get("moegal_context_estimates", {})
+        return cls(
+            model=model,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=cached,
+            system_tokens=estimates.get("system"),
+            tool_tokens=estimates.get("tools"),
+        )
 
 
 def _estimate(text: str) -> int:
@@ -40,7 +60,20 @@ def _estimate(text: str) -> int:
 
 
 class ContextBreakdown(AbstractCapability):
-    async def after_model_request(self, ctx, *, request_context: ModelRequestContext, response: ModelResponse) -> ModelResponse:
+    async def after_model_request(
+        self,
+        ctx: RunContext[None],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        """在保存回复前记录缓存读数是否可用，并估算输入构成。
+
+        Args:
+            ctx: 当前 Agent 运行上下文。
+            request_context: 本次请求的指令、消息和工具定义。
+            response: SDK 解析的模型回复。
+        """
         if response.tool_calls or not response.usage.total_tokens:
             return response
 
@@ -63,5 +96,10 @@ class ContextBreakdown(AbstractCapability):
         if system + tools > response.usage.input_tokens:
             system = round(response.usage.input_tokens * system / (system + tools))
             tools = response.usage.input_tokens - system
-        response.metadata = {**(response.metadata or {}), "moegal_context_estimates": {"system": system, "tools": tools}}
+        # RequestUsage 只在实例上设置上游报告的计数，序列化时才会把缺失的缓存读取量补成 0。
+        response.metadata = {
+            **(response.metadata or {}),
+            "moegal_cache_read_reported": "cache_read_tokens" in vars(response.usage),
+            "moegal_context_estimates": {"system": system, "tools": tools},
+        }
         return response

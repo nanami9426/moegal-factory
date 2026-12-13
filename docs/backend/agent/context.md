@@ -113,6 +113,12 @@ PostgreSQL 分开保存原始会话记录与压缩检查点。自动压缩随成
 
 一轮多次调用模型时，用量取最后一次请求的输入和输出。会话详情的 `context_usage` 保存最近一次成功回复的读数，`last_compaction` 提供上次压缩的时间、触发方式与前后估算，模型窗口取自 `context_window`。[用量计算](../../../moegal_factory/models/usage.py) · [会话字段](../../../moegal_factory/chat/schemas.py)
 
+缓存命中率是这次请求的 `cache_read_tokens / input_tokens`。OpenAI Responses 的 `usage.input_tokens_details.cached_tokens` 对应缓存读取量，`cache_write_tokens` 只表示写入量。例如输入 1,353 个 token，读取 0 个、写入 1,169 个，本次命中率仍是 0%。
+
+SDK 保存用量时会给缺失的缓存读取量补零。[ContextBreakdown](../../../moegal_factory/models/usage.py) 在保存前用回复元数据 `moegal_cache_read_reported` 记录上游是否提供了读取量。读取旧记录时，OpenAI 按标准用量保留零值，其他供应商没有缓存明细时仍显示「—」。
+
+验证时，在[对话轨迹](../../frontend/trajectory.md)中找到本轮最后一次回复请求，对照 `response.completed` 里的 `response.usage` 和会话详情的 `context_usage`。刷新后，明确返回的零仍应是 `0`，缺少缓存统计时应是 `null`。[同步和流式回归测试](../../../tests/test_responses.py) · [旧会话测试](../../../tests/test_models.py)
+
 ## 缓存与续行
 
 同一供应商、模型和权限范围内，工具定义及顺序保持稳定；运行时状态和本轮日期追加在历史尾部。Pydantic AI 从首次请求起发送固定的消息 framing 说明，避免第一次追加控制指令时改写开头。等待后台任务时需要结束本轮，只调整 `tool_choice`，不移除工具声明。

@@ -9,7 +9,10 @@ from ..auth.routes import CurrentUser
 from ..harness.compaction import ContextWindowFull
 from ..harness.policy import model_request_rejected
 from ..models.selection import chat_catalog, select_model, unavailable_model
-from .schemas import ChatRequest, ChatResponse, CompactRequest, SessionDetail, SessionList, StopReceipt, TurnInput
+from .schemas import (
+    ChatRequest, ChatResponse, CompactRequest, RenameSession, SessionDetail, SessionList, SessionSummary,
+    StopReceipt, TurnInput,
+)
 from .service import Sessions
 
 router = APIRouter()
@@ -51,6 +54,17 @@ async def session_detail(session_id: UUID, request: Request, user: CurrentUser) 
             raise HTTPException(status_code=404, detail={"code": "session_deleted", "message": "这段对话已删除。"})
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail
+
+
+@router.patch("/sessions/{session_id}", summary="重命名会话")
+async def rename_session(
+    session_id: UUID,
+    body: RenameSession,
+    request: Request,
+    user: CurrentUser,
+) -> SessionSummary:
+    sessions: Sessions = request.app.state.sessions
+    return await sessions.rename(session_id, user.id, body.title)
 
 
 @router.put("/sessions/{session_id}/turns/{turn_id}", status_code=202, summary="保存提问并开始生成回复")

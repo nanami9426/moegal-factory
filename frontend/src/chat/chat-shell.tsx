@@ -64,6 +64,7 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
   }
   function historyRows(rows: SessionSummary[] | undefined) {
     return rows?.map(session => <HistoryRow key={session.session_id} session={session}
+      onRename={history.savedIds.has(session.session_id) ? history.rename : undefined}
       active={session.session_id === activeId} onSelect={onCloseDrawer} onDelete={onDelete} />)
   }
   return (

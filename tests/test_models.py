@@ -290,6 +290,17 @@ class ModelContextTests(unittest.TestCase):
 
 
 class ContextUsageTests(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_openai_zero_does_not_turn_missing_gateway_usage_into_zero(self) -> None:
+        for provider, expected in (("openai", 0), ("gateway", None)):
+            with self.subTest(provider=provider):
+                model = ModelOption(id=f"{provider}::shared", name="Shared", provider_id=provider)
+                response = ModelResponse(
+                    parts=[TextPart("旧回复")],
+                    provider_name=provider,
+                    usage=RequestUsage(input_tokens=1353, cache_read_tokens=0, cache_write_tokens=1169),
+                )
+                self.assertEqual(ContextUsage.from_response(response, model).cache_read_tokens, expected)
+
     async def test_multi_step_breakdown_uses_final_request(self):
         def respond(messages, info):
             if isinstance(messages[-1].parts[-1], ToolReturnPart):
