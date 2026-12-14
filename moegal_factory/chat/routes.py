@@ -22,8 +22,11 @@ router = APIRouter()
 async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatResponse:
     sessions: Sessions = request.app.state.sessions
     try:
-        result = await sessions.reply(user.id, body, request.app.state.agent,
-                                      lambda: select_model(chat_catalog(request), body.model), request.app.state.catalog)
+        result = await sessions.reply(
+            user.id, body, request.app.state.agent,
+            lambda: select_model(chat_catalog(request), body.model, body.reasoning_effort),
+            request.app.state.catalog,
+        )
     except ContextWindowFull as error:
         raise HTTPException(422, detail={"code": "context_window_full", "message": str(error)}) from None
     except AgentRunError as error:
@@ -71,7 +74,7 @@ async def rename_session(
 async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request: Request, user: CurrentUser) -> SessionDetail:
     sessions: Sessions = request.app.state.sessions
     detail = await sessions.submit(user.id, str(session_id), str(turn_id), body, request.app.state.agent,
-                                   lambda: select_model(chat_catalog(request), body.model))
+                                   lambda: select_model(chat_catalog(request), body.model, body.reasoning_effort))
     if detail is None:
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail

@@ -22,6 +22,7 @@ from moegal_factory.chat.store import ChatStore
 from moegal_factory.database import initialize
 from moegal_factory.harness.run import ChatRun
 from moegal_factory.harness.tools import prepare_tools
+from moegal_factory.models.capabilities import EffortOptions
 from moegal_factory.models.catalog import ModelOption
 from sandbox_service.app import app as node_app
 from sandbox_service.config import Settings as NodeSettings
@@ -584,6 +585,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         state = "queued"
         lose_stop_receipt = False
         job_ids, projects, receipts, events, progress = [], [], [], [], []
+        wake_efforts = []
         wake_started, release_wake = asyncio.Event(), asyncio.Event()
         def node(req):
             nonlocal state, lose_stop_receipt
@@ -631,6 +633,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
                     yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args), tool_call_id=part.tool_call_id)}
                 else:
                     if part.content == "处理完毕":
+                        wake_efforts.append(info.model_settings.get("openai_reasoning_effort"))
                         wake_started.set()
                         await release_wake.wait()
                     yield part.content
@@ -650,7 +653,13 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         async with app.router.lifespan_context(app):
             app.state.sessions.sandbox = sandbox
             (await client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
-            (await client.put(path + "/turns/" + tid, json={"message": "开始", "create_session": True})).raise_for_status()
+            choice = app.state.catalog.default_option.model_copy(update={
+                "effort": EffortOptions(supported_levels=("low", "max")),
+            })
+            with patch.object(app.state.catalog, "find", return_value=choice):
+                (await client.put(path + "/turns/" + tid, json={
+                    "message": "开始", "create_session": True, "reasoning_effort": "max",
+                })).raise_for_status()
             await asyncio.gather(*app.state.sessions._workers)
             self.assertEqual(receipts, [{"id": job_ids[0], "message": "正在排队"}])
             detail = (await client.get(path)).json()
@@ -690,6 +699,8 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             detail = (await client.get(path)).json()
             self.assertFalse(detail["tasks_pending"])
             self.assertEqual(detail["turns"][0]["tasks"][0]["notice"], notice)
+            self.assertEqual(wake_efforts, ["max"])
+            self.assertEqual(detail["turns"][-3]["model"]["reasoning_effort"], "max")
             self.assertLessEqual(notice["at"], detail["turns"][-1]["created_at"])
             self.assertEqual([(t["assistant"], t["task_update"]) for t in detail["turns"][-3:]],
                              [("处理完毕", True), ("已查进度", False), ("已查进度", False)],
@@ -734,6 +745,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
                 await manager.poll_jobs(app.state.agent, app.state.catalog)
                 outcome, = [value for jid, stage, value in events if jid == job and stage == 2]
                 self.assertEqual(outcome.get("ended_by"), None if natural_finish else "user")
+                self.assertIsNone(wake_efforts[-1])
             (await client.delete(path)).raise_for_status()
             self.assertFalse(await manager.jobs.pool.fetch("SELECT id FROM moegal_jobs"))
             state = "queued"

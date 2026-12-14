@@ -2,7 +2,8 @@ import { expect } from "@playwright/test"
 import { chooseModel, flash, pro, test, turnRoute } from "./chat-fixture"
 
 const usage = {
-  model: { ...flash, context_window: 1048576 }, input_tokens: 31454, output_tokens: 515,
+  model: { ...flash, name: "Provider · " + flash.name, provider_name: "Provider", provider_id: "provider",
+    context_window: 1048576 }, input_tokens: 31454, output_tokens: 515,
   cache_read_tokens: 20736, system_tokens: 1600, tool_tokens: 8200,
 }
 

@@ -87,6 +87,39 @@ const test = base.extend<{ live: { ui: string; api: string } }>({
   },
 })
 
+test("syncs effort changes across tabs and independent logins while preserving drafts", async ({
+  page, browser, live: { ui },
+}) => {
+  const credentials = { username: "effort-user", password: "test-password" }
+  await page.request.post(ui + "/auth/register", { data: credentials })
+  await page.goto(ui)
+  const draft = page.getByRole("textbox", { name: "消息" })
+  await draft.fill("先别发送")
+  const tab = await page.context().newPage()
+  await tab.goto(ui)
+  await tab.getByRole("button", { name: /推理等级 默认/ }).click()
+  await tab.getByRole("menuitem", { name: /^推理等级/ }).click()
+  await tab.getByRole("menuitemradio", { name: "Max" }).click()
+  await expect(page.getByRole("button", { name: /推理等级 Max/ })).toBeVisible()
+  await expect(draft).toHaveValue("先别发送")
+  await tab.close()
+  const device = await browser.newContext()
+  try {
+    expect((await device.request.post(ui + "/auth/login", { data: credentials })).ok()).toBe(true)
+    const other = await device.newPage()
+    await other.goto(ui)
+    await other.getByRole("button", { name: /推理等级 Max/ }).click()
+    await other.getByRole("menuitem", { name: /^推理等级/ }).click()
+    await other.getByRole("menuitemradio", { name: "关闭" }).click()
+    await expect(other.getByRole("button", { name: /推理等级 关闭/ })).toBeVisible()
+  } finally {
+    await device.close()
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(page.getByRole("button", { name: /推理等级 关闭/ })).toBeVisible()
+  await expect(draft).toHaveValue("先别发送")
+})
+
 test("syncs hidden models across tabs and independent logins without losing the draft", async ({
   page, browser, live: { ui },
 }) => {
@@ -121,6 +154,7 @@ test("syncs hidden models across tabs and independent logins without losing the 
   }
   await page.reload()
   await picker.click()
+  await page.getByRole("menuitem", { name: /^模型/ }).click()
   await expect(page.getByRole("menuitemradio")).toHaveText(["deepseek-flash", "second-model"])
   await expect(input).toHaveValue("保留这条草稿")
 })
@@ -220,6 +254,7 @@ test("edits and cancels individual queued messages and completes the remaining r
   await expect(input).toBeFocused()
   await queue.getByRole("listitem").filter({ hasText: messages[2] }).getByRole("button", { name: "删除" }).click()
   await expect(queue.locator(".queued-text")).toHaveText([messages[0], messages[3]])
+  await expect(queue.locator(".queued-content small")).toHaveText([/默认（高）/, /默认（高）/])
   await expect(input).toHaveValue(messages[1])
   await expect(page.locator(".turn")).toHaveCount(1)
   const { sessions } = await (await account.get(ui + "/sessions")).json()

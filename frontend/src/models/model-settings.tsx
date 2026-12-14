@@ -30,7 +30,7 @@ function SelectAll({ label, options, hidden, onChange }: SelectionProps) {
  */
 export function ModelSettings({ models }: { models: ReturnType<typeof useModelCatalog> }) {
   const { user, updateModelVisibility } = useAccount()
-  const { catalog, groups, loading, error, refresh } = models
+  const { catalog, groups, loading, settingsError: error, refresh } = models
   const [query, setQuery] = useState("")
   const [changes, setChanges] = useState(new Map<string, boolean>())
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle")

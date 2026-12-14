@@ -52,7 +52,16 @@ T6  跳跃  失败，Missing bone: Root
 
 ### OpenAI 的工具续答
 
-OpenAI 使用 Responses API，保持模型默认推理强度。Harness 设置 `store: false`，从本地历史和检查点构造每次请求，不使用 `previous_response_id`。工具续答时 SDK 会回传同一上游提供的加密推理项。只有本地执行所需的历史保留这些字段，轨迹和下载的 JSON 都会隐藏密文。
+选择[思考强度](../sessions.md#模型思考强度)后，Harness 从本轮模型快照读取档位。选「默认」时不发送强度参数。选定的档位适用于本轮回复、工具续答和自动重试。独立生成标题和压缩摘要仍用模型默认值。[每轮请求设置](../../../moegal_factory/harness/run.py)
+
+| 上游接口 | 选择「最高」时的请求片段 | 选择「关闭」时的请求片段 |
+| --- | --- | --- |
+| OpenAI Responses | `{"reasoning":{"effort":"max"}}` | `{"reasoning":{"effort":"none"}}` |
+| DeepSeek Chat Completions | `{"thinking":{"type":"enabled"},"reasoning_effort":"max"}` | `{"thinking":{"type":"disabled"}}` |
+
+每个模型只接受目录中列出的选择。其他声明支持档位的 Chat Completions 供应商使用 `reasoning_effort`。可通过[DeepSeek 测试](../../../tests/test_effort.py)和 [OpenAI 测试](../../../tests/test_responses.py)查看模拟上游收到的请求。
+
+OpenAI 使用 Responses API。Harness 设置 `store: false`，从本地历史和检查点构造每次请求，不使用 `previous_response_id`。工具续答时 SDK 会回传同一上游提供的加密推理项。只有本地执行所需的历史保留这些字段，轨迹和下载的 JSON 都会隐藏密文。
 
 例如模型调用 `list_uploads` 后，第二次请求里用 `call_id` 将调用和结果配对。下面节选[离线模拟](../../../tests/test_responses.py)的请求，省略了指令、工具定义和其他输入项，示例 ID 已缩短。
 

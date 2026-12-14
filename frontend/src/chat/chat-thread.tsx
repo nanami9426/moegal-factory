@@ -1,10 +1,11 @@
-import { Fragment, lazy, Suspense, useEffect, useId, useState } from "react"
+import { Fragment, lazy, Suspense, useContext, useEffect, useId, useState } from "react"
 import { ChevronRight, Download, FileText } from "lucide-react"
 
 import { sessionPath, type BackgroundTask, type Turn, type UploadRef } from "./session"
 import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
 import { FilePreview } from "@/workspaces/file-preview"
-import type { ModelOption } from "@/models/use-model-catalog"
+import { ChatModelLabel, type ModelOption } from "@/models/use-model-catalog"
+import { replyModelLabel } from "@/models/effort"
 import { CommandActivity } from "./command-activity"
 import { WebActivity } from "./web-activity"
 import { TaskActivity } from "./task-activity"
@@ -123,7 +124,10 @@ function TurnContent({ turn, onShow }: {
 }
 
 function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
-  return <p className="model-change">模型已从 {from.name} 切换到 {to.name}</p>
+  const label = useContext(ChatModelLabel)
+  return <p className="model-change">{label(from) === label(to)
+    ? `已切换到另一款同名模型 ${label(to)}`
+    : `模型已从 ${label(from)} 切换到 ${label(to)}`}</p>
 }
 
 function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; sessionId: string | null; provisional: boolean }) {
@@ -160,6 +164,7 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
 }
 
 export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+  const label = useContext(ChatModelLabel)
   const activeTaskIds = new Set([...unattachedTasks, ...turns.flatMap(turn => turn.tasks ?? [])]
     .filter(task => ["submitting", "queued", "starting", "running"].includes(task.state)).map(task => task.id))
   // 找不到原轮次的历史任务按创建时间放在下一条回复之前。
@@ -197,7 +202,7 @@ export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unatt
                 <Message className="assistant-message" aria-label="Moegal 的回复">
                   <div className="assistant-byline">
                     <Monogram size="avatar" />Moegal
-                    <span className="reply-model">{turn.model.name}{turn.task_update && " | 任务更新"}</span>
+                    <span className="reply-model">{replyModelLabel(turn.model, label(turn.model))}{turn.task_update && " | 任务更新"}</span>
                   </div>
                   <MessageContent>
                     <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />

@@ -7,7 +7,9 @@ from uuid import uuid4
 import asyncpg
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from ..models.capabilities import Effort
 
 SESSION_SECONDS = 7 * 24 * 3600
 hasher = PasswordHasher()
@@ -23,6 +25,7 @@ class Account(User):
     """网页账号信息。仅在返回账号信息时读取偏好，避免每个流式事件都加载模型列表。"""
 
     hidden_model_ids: list[str]
+    model_efforts: dict[str, Effort] = Field(default_factory=dict)
 
 
 class DuplicateUsername(Exception):
@@ -106,7 +109,29 @@ class AuthStore:
         hidden = await self.pool.fetchval(
             "SELECT hidden_model_ids FROM user_model_preferences WHERE user_id=$1", user.id,
         )
-        return Account(**user.model_dump(), hidden_model_ids=hidden or [])
+        rows = await self.pool.fetch("SELECT model_id, effort FROM user_model_efforts WHERE user_id=$1", user.id)
+        return Account(
+            **user.model_dump(), hidden_model_ids=hidden or [],
+            model_efforts={row["model_id"]: row["effort"] for row in rows},
+        )
+
+    async def set_model_effort(self, user: User, model_id: str, effort: Effort | None) -> None:
+        """只更新所选模型，避免并行保存其他模型或重置显示名单时互相覆盖。
+
+        Args:
+            user: 登录账号。
+            model_id: 带供应商前缀的完整 ID。
+            effort: 已校验的强度，None 清除偏好，字符串 none 表示关闭思考。
+        """
+        if effort is None:
+            await self.pool.execute(
+                "DELETE FROM user_model_efforts WHERE user_id=$1 AND model_id=$2", user.id, model_id,
+            )
+        else:
+            await self.pool.execute("""
+                INSERT INTO user_model_efforts (user_id, model_id, effort) VALUES ($1, $2, $3)
+                ON CONFLICT (user_id, model_id) DO UPDATE SET effort=EXCLUDED.effort
+            """, user.id, model_id, effort)
 
     async def set_hidden_models(self, user: User, hidden: list[str]) -> Account:
         """保存隐藏名单，未配置的账号和新上线的模型默认全部显示。
@@ -122,7 +147,7 @@ class AuthStore:
             """, user.id, hidden)
         else:
             await self.pool.execute("DELETE FROM user_model_preferences WHERE user_id=$1", user.id)
-        return Account(**user.model_dump(), hidden_model_ids=hidden)
+        return await self.account(user)
 
     async def set_avatar(self, user: User, png: bytes | None) -> User:
         """替换当前账号的头像，返回带有最新头像版本的账号信息。

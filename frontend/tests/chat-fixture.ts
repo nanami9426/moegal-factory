@@ -72,8 +72,13 @@ export const test = base.extend<{ history: History }>({
   }, { auto: true }],
 })
 
-export async function chooseModel(page: Page, name: string) {
+export async function openPickerSection(page: Page, section: "模型" | "推理等级") {
   await page.getByRole("button", { name: /^选择模型/ }).click()
+  await page.getByRole("menuitem", { name: new RegExp("^" + section) }).click()
+}
+
+export async function chooseModel(page: Page, name: string) {
+  await openPickerSection(page, "模型")
   await page.getByRole("menuitemradio", { name, exact: true }).click()
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${name}` })).toBeVisible()
 }

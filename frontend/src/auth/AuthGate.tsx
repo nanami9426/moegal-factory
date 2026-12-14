@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { AuthForm } from "./AuthForm"
 import { Session, type Account } from "./session"
+import type { Effort } from "@/models/effort"
 import "./auth.css"
 
 export function AuthGate({ children }: { children: ReactNode }) {
@@ -9,6 +10,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const revision = useRef(0)
   const avatarRevision = useRef(0)
   const visibilityRevision = useRef(0)
+  const effortRevision = useRef(0)
   const channel = useRef<BroadcastChannel | null>(null)
 
   const applyAvatar = useCallback((id: string, avatarVersion: string | null) => {
@@ -21,10 +23,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setUser(current => current?.id === id ? { ...current, hidden_model_ids: hidden } : current)
   }, [])
 
+  const applyEffort = useCallback((id: string, model: string, effort: Effort | null) => {
+    effortRevision.current++
+    setUser(current => {
+      if (!current || current.id !== id) return current
+      const choices = { ...current.model_efforts }
+      if (effort === null) delete choices[model]
+      else choices[model] = effort
+      return { ...current, model_efforts: choices }
+    })
+  }, [])
+
   const refresh = useCallback(async () => {
     const version = ++revision.current
     const avatarAtStart = avatarRevision.current
     const visibilityAtStart = visibilityRevision.current
+    const effortAtStart = effortRevision.current
     try {
       const res = await fetch("/auth/me", { cache: "no-store" })
       if (!res.ok && res.status !== 401) throw new Error()
@@ -33,10 +47,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // 窗口聚焦时发出的查询可能晚于保存回执到达，分别保护已更新的字段。
       const keepAvatar = avatarAtStart !== avatarRevision.current
       const keepVisibility = visibilityAtStart !== visibilityRevision.current
+      const keepEffort = effortAtStart !== effortRevision.current
       setUser(current => current && current.id === next?.id ? {
         ...next,
         avatar_version: keepAvatar ? current.avatar_version : next.avatar_version,
         hidden_model_ids: keepVisibility ? current.hidden_model_ids : next.hidden_model_ids,
+        model_efforts: keepEffort ? current.model_efforts : next.model_efforts,
       } : next)
       setError("")
     } catch {
@@ -56,6 +72,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const message = event.data
       if (message?.type === "avatar") applyAvatar(message.id, message.version)
       else if (message?.type === "visibility") applyVisibility(message.id, message.hidden)
+      else if (message?.type === "effort") applyEffort(message.id, message.model, message.effort)
       else { setUser(undefined); recheck() }
     }
     window.addEventListener("focus", recheck)
@@ -68,7 +85,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", recheck)
       window.removeEventListener("pageshow", recheck)
     }
-  }, [applyAvatar, applyVisibility, refresh])
+  }, [applyAvatar, applyVisibility, applyEffort, refresh])
 
   function changeUser(next: Account | null) {
     revision.current++
@@ -109,6 +126,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
     channel.current?.postMessage({ type: "visibility", id: updated.id, hidden: updated.hidden_model_ids })
   }
 
+  async function updateModelEffort(model: string, effort: Effort | null): Promise<void> {
+    const response = await request("/auth/model-effort", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, reasoning_effort: effort }),
+    })
+    if (!response.ok || !userId) throw new Error("思考强度保存失败")
+    const updated = await response.json()
+    if (updated.model !== model || updated.reasoning_effort !== effort) throw new Error("思考强度响应无效")
+    applyEffort(userId, model, effort)
+    channel.current?.postMessage({ type: "effort", id: userId, model, effort })
+  }
+
   async function logout() {
     try {
       const result = await request("/auth/logout", { method: "POST" })
@@ -123,7 +152,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (user === undefined) return <main className="auth-page" role="status">{error
     ? <div>{error} <button onClick={refresh}>重试</button></div> : "正在确认登录状态…"}</main>
   if (!user) return <AuthForm onLogin={changeUser} />
-  return <Session.Provider key={user.id} value={{ user, request, logout, updateAvatar, updateModelVisibility }}>
+  return <Session.Provider key={user.id} value={{ user, request, logout, updateAvatar, updateModelVisibility, updateModelEffort }}>
     {error && <div className="auth-error" role="alert">{error}</div>}
     {children}
   </Session.Provider>

@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react"
+import type { Effort } from "@/models/effort"
 
 export const DEFAULT_AVATAR_URL = "/avatars/default.svg"
 
@@ -7,6 +8,7 @@ export interface Account {
   username: string
   avatar_version?: string | null
   hidden_model_ids?: string[]
+  model_efforts?: Record<string, Effort>
 }
 
 export const Session = createContext<{
@@ -14,6 +16,7 @@ export const Session = createContext<{
   request: typeof fetch
   updateAvatar: (png: Blob | null) => Promise<void>
   updateModelVisibility: (hidden: string[]) => Promise<void>
+  updateModelEffort: (model: string, effort: Effort | null) => Promise<void>
   logout: () => Promise<void>
 } | null>(null)
 

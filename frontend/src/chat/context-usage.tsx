@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from "react"
+import { useContext, useId, useRef, useState } from "react"
+import { ChatModelLabel } from "@/models/use-model-catalog"
 import { Popover } from "@base-ui/react/popover"
 import { Database } from "lucide-react"
 import type { CompactionStats, ContextUsage } from "./session"
@@ -13,6 +14,7 @@ function percent(value: number) {
 }
 
 function UsageDetails({ usage, differentModel }: { usage: ContextUsage; differentModel: boolean }) {
+  const label = useContext(ChatModelLabel)
   const { input_tokens: input, output_tokens: output, cache_read_tokens: cached,
     system_tokens: system, tool_tokens: tools } = usage
   const total = input + output
@@ -30,7 +32,7 @@ function UsageDetails({ usage, differentModel }: { usage: ContextUsage; differen
   ]
 
   return <>
-    {differentModel && <p className="usage-source">上次调用 · {usage.model.name}</p>}
+    {differentModel && <p className="usage-source">上次调用 · {label(usage.model)}</p>}
     <div className="usage-heading">
       <span>上下文已用 <strong>{capacity ? percent(100 * total / capacity) : "—"}</strong></span>
       <strong>~{compact.format(total)} / {capacity ? compact.format(capacity) : "—"}</strong>

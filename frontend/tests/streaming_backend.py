@@ -50,7 +50,8 @@ async def upstream(request: httpx.Request):
     global calls
     if request.url.path == "/models":
         return httpx.Response(200, json={"object": "list", "data": [
-            {"id": TEST_UPSTREAM_MODEL_ID, "created": 1, "object": "model", "owned_by": "test"},
+            {"id": TEST_UPSTREAM_MODEL_ID, "created": 1, "object": "model", "owned_by": "test",
+             "effort": {"supported_levels": ["low", "high", "max"], "default_level": "high"}},
             {"id": "second-model", "created": 1, "object": "model", "owned_by": "test"},
         ]})
     body = json.loads(request.content)

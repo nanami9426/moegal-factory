@@ -51,7 +51,8 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
     async def upstream(self, request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/v1/models":
             return httpx2.Response(200, json={"object": "list", "data": [
-                {"id": name, "object": "model", "owned_by": "test", "created": 1} for name in (ASTRA, SOL)
+                {"id": name, "object": "model", "owned_by": "test", "created": 1}
+                for name in (ASTRA, SOL, "gpt-5.4")
             ]})
         self.assertEqual(request.url.path, "/v1/responses")
         data = json.loads(request.content)
@@ -59,7 +60,8 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(data["store"], False)
         self.assertNotIn("previous_response_id", data)
         self.assertNotIn("messages", data)
-        self.assertNotEqual(data.get("reasoning", {}).get("effort"), "none")
+        if data["model"] != "gpt-5.4":
+            self.assertNotEqual(data.get("reasoning", {}).get("effort"), "none")
         if self.tool:
             tool, args = self.tool
             self.tool = None
@@ -85,6 +87,25 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
     async def trace(self, path: str) -> list[dict]:
         rows = (await self.client.get(path + "/trajectory")).raise_for_status().json()["items"]
         return [r for r in rows if r["purpose"] == "回复" and r["kind"] in ("model", "tool")]
+
+    async def test_effort_on_responses_tool_steps_and_default_followup(self) -> None:
+        rejected = await self.client.post("/chat", json={"message": "你好", "reasoning_effort": "none"})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(self.requests, [])
+        self.tool = ("list_uploads", {})
+        path, detail = await self.submit(ASTRA, reasoning_effort="max")
+        self.assertEqual(detail["turns"][0]["model"]["reasoning_effort"], "max")
+        self.assertEqual([r["reasoning"]["effort"] for r in self.requests], ["max", "max"])
+        self.assertNotIn("reasoning_effort", self.requests[0])
+        (await self.client.post("/chat", json={"session_id": path.split("/")[-1], "message": "继续"})).raise_for_status()
+        self.assertNotIn("effort", self.requests[-1].get("reasoning", {}))
+        self.assertIsNone((await self.client.get(path)).json()["turns"][-1]["switched_from"])
+
+    async def test_explicit_disable_on_responses(self) -> None:
+        _, detail = await self.submit("gpt-5.4", reasoning_effort="none")
+        self.assertEqual(detail["turns"][0]["model"]["reasoning_effort"], "none")
+        self.assertEqual(self.requests[-1]["reasoning"]["effort"], "none")
+        self.assertNotIn("thinking", self.requests[-1])
 
     async def test_cache_reads_distinguish_zero_from_missing_after_reload(self) -> None:
         for details, expected in (
@@ -174,19 +195,22 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_after_tool_keeps_reasoning_and_does_not_repeat_tool(self) -> None:
         self.tool = ("list_uploads", {})
         self.error = {"code": "invalid_request_error", "message": "请求参数无效"}
-        path, detail = await self.submit(SOL)
+        path, detail = await self.submit(SOL, reasoning_effort="low")
         turn, = detail["turns"]
         self.assertEqual(turn["error"], "model_request_rejected")
         self.assertTrue(turn["resumable"])
         self.assertEqual(len(self.requests), 2)
         before = self.requests[-1]["input"]
+        self.assertEqual(self.requests[-1]["reasoning"]["effort"], "low")
         self.error = None
         (await self.client.put(path + "/turns/" + turn["id"], json={
             "model": "openai::" + SOL, "message": turn["user"], "attempt": 2,
+            "reasoning_effort": "max",
         })).raise_for_status()
         (await self.client.get(path + "/events")).raise_for_status()
         restored, = (await self.client.get(path)).json()["turns"]
         self.assertEqual((restored["status"], restored["attempt"]), ("completed", 2))
+        self.assertEqual(self.requests[-1]["reasoning"]["effort"], "max")
         self.assertEqual(len(self.requests), 3)
         for item in before[-3:]:
             self.assertIn(item, self.requests[-1]["input"])
@@ -199,9 +223,11 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
         # 缩小下一次请求的预算，在已有回复之后触发自动压缩。
         with patch("moegal_factory.harness.compaction.resolve_context_window", return_value=128):
             (await self.client.post("/chat", json={
-                "session_id": detail["session_id"], "message": "下一问",
+                "session_id": detail["session_id"], "message": "下一问", "reasoning_effort": "high",
             })).raise_for_status()
         self.assertEqual((await self.client.get(path)).json()["last_compaction"]["trigger"], "auto")
+        self.assertNotIn("effort", self.requests[-2].get("reasoning", {}))
+        self.assertEqual(self.requests[-1]["reasoning"]["effort"], "high")
         self.assertNotIn(old, str(self.requests[-1]["input"]))
         self.assertIn("摘要", str(self.requests[-1]["input"]))
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useNavigate } from "react-router"
 import { useAccount } from "@/auth/session"
 import { supportsImages, useModelCatalog } from "@/models/use-model-catalog"
+import { supportsEffort, type Effort } from "@/models/effort"
 import { numberedAttachments } from "@/workspaces/uploads"
 import type { useProjects } from "@/workspaces/use-projects"
 import { byActivity, isDetail, isStopReceipt, sessionPath, type SessionDetail, type UploadRef, type StopReceipt, type Turn } from "./session"
@@ -32,7 +33,9 @@ export function useChat(
   id: string | null,
   settings: boolean,
 ) {
-  const { user, request: accountFetch } = useAccount()
+  const { user, request: accountFetch, updateModelEffort } = useAccount()
+  const [savingEffort, setSavingEffort] = useState(false)
+  const [effortError, setEffortError] = useState<string | null>(null)
   const { tab, current, save, storageUnavailable } = useTabState(user.id)
   const navigate = useNavigate()
   // 异步回执和跨标签页事件需要读取此刻的地址，不能使用发起请求时的路由。
@@ -232,7 +235,7 @@ export function useChat(
           else if (status === 404) setRead({ id, status: "missing" })
           else if (status === 409) void loadDetail(id)
         }
-        if (unavailable) void refreshModels()
+        if (unavailable || receipt.effortUnavailable) void refreshModels()
         if (rejectedNew && !rollback) {
           setErrors(previous => ({ ...previous, [id]: "提问尚未送达，请检查后重试。" }))
         } else if (rollback && status === 404 && submission.workspaceId) {
@@ -296,10 +299,28 @@ export function useChat(
   const modelId = chosen === undefined ? defaultId : chosen
   // 仅对主动隐藏的模型自动切换。上游下架或请求被拒时沿用手动重选逻辑。
   const hidden = !!modelId && user.hidden_model_ids?.includes(modelId)
-  const options = models.visibleGroups.flatMap(group => group.models)
+  const options = models.visibleModels
   const selectedModel = hidden
     ? options.find(item => item.id === defaultId) ?? options[0]
     : options.find(item => item.id === modelId)
+  const preferred = selectedModel && user.model_efforts?.[selectedModel.id]
+  const invalidEffort = !!preferred && !supportsEffort(selectedModel?.effort, preferred)
+  const effort = invalidEffort ? undefined : preferred
+
+  async function selectEffort(next: Effort | null): Promise<void> {
+    if (!selectedModel || savingEffort) return
+    setSavingEffort(true)
+    setEffortError(null)
+    try {
+      await updateModelEffort(selectedModel.id, next)
+    } catch {
+      setEffortError(selectedModel.id)
+      void refreshModels()
+    } finally {
+      setSavingEffort(false)
+    }
+  }
+
   useEffect(() => {
     // 先等聊天快照恢复上次所选模型，避免设置页或加载中的默认值覆盖会话选择。
     if (!hidden || !selectedModel || settings || detailStatus !== "ready" || current.current !== tab) return
@@ -425,14 +446,15 @@ export function useChat(
     }
     const attachments = retry?.attachments ?? state.attachments?.[key] ?? []
     const user = retry?.user ?? draft.trim()
-    if (!selectedModel || (!user && !attachments.length) || (retry && busy) || (saved && !error) || sends.current.has(sessionId)
+    if (!selectedModel || savingEffort || (!user && !attachments.length) || (retry && busy) || (saved && !error) || sends.current.has(sessionId)
       || (detailStatus !== "ready" && !saved)) return
     if (attachments.some(f => f.image_error || (f.media_type && !f.deleted && !supportsImages(selectedModel)))) {
       setErrors(previous => ({ ...previous, [key]: "当前模型无法读取这些图片，请切换视觉模型或重新上传。" }))
       return
     }
     const submission: Submission = {
-      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, attachments: retry ? attachments : numberedAttachments(attachments), model: selectedModel,
+      id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, attachments: retry ? attachments : numberedAttachments(attachments),
+      model: effort ? { ...selectedModel, reasoning_effort: effort } : selectedModel,
       switched_from: lastReply && lastReply.id !== selectedModel.id ? lastReply : null,
       create: saved?.create ?? !id, attempt: retry ? (retry.attempt ?? 1) + 1 : saved?.attempt ?? 1,
       workspaceId: saved ? saved.workspaceId : workspaceId,
@@ -471,6 +493,7 @@ export function useChat(
     setDraft, newChat, selectWorkspace, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
     models, selectedModel, modelPreview,
+    effort, selectEffort, savingEffort, invalidEffort, effortSaveFailed: effortError === selectedModel?.id,
     autoSwitched: tab.modelSessionId === id && tab.modelPreview === "automatic" && !modelPreview,
     tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
     selectModel: (modelId: string) => save({ ...current.current, modelSessionId: id, modelId, modelPreview: true }),

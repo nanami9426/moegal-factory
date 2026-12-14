@@ -9,7 +9,7 @@ from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers import Provider
 
 from ..config import Model
-from .capabilities import image_input_supported
+from .capabilities import Effort, EffortOptions, effort_options, image_input_supported
 
 UpstreamModel = OpenAIChatModel | OpenAIResponsesModel
 
@@ -21,6 +21,8 @@ class ModelOption(BaseModel):
     supports_images: bool = True
     provider_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     provider_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effort: EffortOptions | None = Field(default=None, exclude_if=lambda value: value is None)
+    reasoning_effort: Effort | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelList(BaseModel):
@@ -48,13 +50,13 @@ class _UpstreamCatalog:
 
     def option(
         self, model_id: str, *, name: str | None = None,
-        context_window: int | None = None, supports_images: bool | None = None,
+        context_window: int | None = None, supports_images: bool | None = None, effort: object = None,
     ) -> ModelOption:
         if supports_images is None:
             supports_images = image_input_supported(model_id, self.provider)
         return ModelOption(id=f"{self.key}::{model_id}", name=f"{self.label} · {name or model_id}",
                            provider_id=self.key, provider_name=self.label, context_window=context_window,
-                           supports_images=supports_images)
+                           supports_images=supports_images, effort=effort_options(self.key, model_id, effort))
 
     async def load(self, *, refresh: bool) -> list[ModelOption]:
         async with self._lock:
@@ -73,7 +75,7 @@ class _UpstreamCatalog:
                 supports_images = (image_support if isinstance(image_support, bool) else
                                    "image" in modalities if isinstance(modalities, list) else None)
                 options.append(self.option(item.id, name=name if isinstance(name, str) and name.strip() else None,
-                                            supports_images=supports_images,
+                                            supports_images=supports_images, effort=getattr(item, "effort", None),
                                             context_window=window if type(window) is int and window > 0 else None))
             self.snapshot = options
             self._updated_at = monotonic()

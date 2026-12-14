@@ -1,9 +1,11 @@
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { useContext, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2, X } from "lucide-react"
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { fileSize, ImageThumbnail, numberedAttachments, useTransfers } from "@/workspaces/uploads"
 import { useAccount } from "@/auth/session"
+import { replyModelLabel } from "@/models/effort"
+import { ChatModelLabel } from "@/models/use-model-catalog"
 import type { QueuedMessage, UploadRef } from "./session"
 
 export function MessageQueue({ messages, onCancel, inputRef }: {
@@ -12,6 +14,7 @@ export function MessageQueue({ messages, onCancel, inputRef }: {
   inputRef: RefObject<HTMLTextAreaElement | null>
 }) {
   const [pending, setPending] = useState<Set<string>>(new Set())
+  const label = useContext(ChatModelLabel)
   const [error, setError] = useState("")
   async function cancel(id: string, restore: boolean) {
     setPending(previous => new Set(previous).add(id))
@@ -33,7 +36,10 @@ export function MessageQueue({ messages, onCancel, inputRef }: {
       <div className="message-queue-heading">待发送</div>
       <ol aria-label="待发送消息">
         {messages.map(item => <li key={item.id}>
-          <span className="queued-text">{item.user} {item.attachments?.map(f => (f.image_index ? "图" + f.image_index + "：" : "") + f.name + (f.deleted ? "（已删除）" : "")).join("、")}</span>
+          <span className="queued-content">
+            <span className="queued-text">{item.user} {item.attachments?.map(f => (f.image_index ? "图" + f.image_index + "：" : "") + f.name + (f.deleted ? "（已删除）" : "")).join("、")}</span>
+            <small>{replyModelLabel(item.model, label(item.model))}</small>
+          </span>
           <button type="button" aria-label="撤销" title="撤销并放回输入框" disabled={pending.has(item.id)}
             onClick={() => void cancel(item.id, true)}><Undo2 /></button>
           <button type="button" aria-label="删除" title="删除待发送消息" disabled={pending.has(item.id)}

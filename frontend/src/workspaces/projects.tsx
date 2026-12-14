@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronDown, Plus } from "lucide-react"
+import { ChevronDown, MessageCircle, Plus } from "lucide-react"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu"
 import { InputGroupButton } from "../components/ui/input-group"
@@ -15,6 +15,7 @@ export function ProjectPicker({ projects, selected, onSelect }: {
   return <DropdownMenu>
     <DropdownMenuTrigger aria-label={`选择项目，当前为 ${label}`} title={label}
       render={<InputGroupButton size="sm" className="composer-picker project-choice" />}>
+      {!selected && <MessageCircle aria-hidden="true" className="ordinary-chat-icon" />}
       <span>{label}</span><ChevronDown aria-hidden="true" />
     </DropdownMenuTrigger>
     <DropdownMenuContent className="model-menu" side="top" sideOffset={6} align="start">

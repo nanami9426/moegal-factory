@@ -4,7 +4,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
-from ..models.selection import available_models, chat_catalog
+from ..models.capabilities import Effort
+from ..models.selection import available_models, chat_catalog, resolve_choice
 from .avatar import MAX_AVATAR_BYTES, normalize_avatar
 from .store import SESSION_SECONDS, Account, AuthStore, DuplicateUsername, TooManyAttempts, User
 
@@ -25,6 +26,11 @@ class ModelVisibility(BaseModel):
     hidden_model_ids: list[Annotated[str, StringConstraints(
         strip_whitespace=True, min_length=1, max_length=1024, pattern=r"^[^\x00]+$",
     )]] = Field(max_length=4096)
+
+
+class ModelEffort(BaseModel):
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024, pattern=r"^[^\x00]+$")]
+    reasoning_effort: Effort | None
 
 
 def current_token(request: Request) -> str:
@@ -94,6 +100,14 @@ async def put_model_visibility(body: ModelVisibility, request: Request, user: Cu
         if not any(model.id not in hidden for model in catalog.models):
             raise HTTPException(422, "请至少保留一个可用模型。")
     return await request.app.state.auth.set_hidden_models(user, sorted(hidden))
+
+
+@router.put("/model-effort", summary="保存单个模型的思考强度")
+async def put_model_effort(body: ModelEffort, request: Request, user: CurrentUser) -> ModelEffort:
+    if body.reasoning_effort is not None:
+        await resolve_choice(chat_catalog(request), body.model, body.reasoning_effort)
+    await request.app.state.auth.set_model_effort(user, body.model, body.reasoning_effort)
+    return body
 
 
 @router.get("/avatar", response_class=Response, responses={200: {"content": {"image/png": {}}}})

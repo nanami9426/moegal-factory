@@ -1,5 +1,6 @@
 import { useAccount } from "@/auth/session"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { isEffort, isEffortOptions, type Effort, type EffortOptions } from "./effort"
 
 export interface ModelOption {
   id: string
@@ -8,6 +9,8 @@ export interface ModelOption {
   supports_images?: boolean
   provider_id?: string | null
   provider_name?: string | null
+  effort?: EffortOptions
+  reasoning_effort?: Effort
 }
 
 export function supportsImages(model?: ModelOption | null) {
@@ -27,8 +30,32 @@ export interface ModelGroup {
 }
 
 export function modelLabel(model: ModelOption): string {
-  const prefix = `${model.provider_name} · `
-  return model.provider_id && model.name.startsWith(prefix) ? model.name.slice(prefix.length) : model.name
+  // 旧快照可能只有完整 ID。只去掉目录添加的前缀，保留模型名本身的品牌文字。
+  const split = model.id.indexOf("::")
+  if (split > 0 && model.name === model.id) return model.id.slice(split + 2)
+  const provider = model.provider_name ?? model.provider_id ?? (split > 0 ? model.id.slice(0, split) : "")
+  const prefix = `${provider} · `
+  return provider && model.name.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+    ? model.name.slice(prefix.length) : model.name
+}
+
+export const ChatModelLabel = createContext(modelLabel)
+
+/** 同名模型按菜单顺序编号。只为显示生成后缀，保留提交和历史记录中的完整 ID。 */
+function chatLabels(options: ModelOption[]): typeof modelLabel {
+  const counts = new Map<string, number>()
+  const positions = new Map<string, number>()
+  for (const option of options) {
+    const name = modelLabel(option)
+    const position = (counts.get(name) ?? 0) + 1
+    counts.set(name, position)
+    positions.set(option.id, position)
+  }
+  return model => {
+    const name = modelLabel(model)
+    const position = positions.get(model.id)
+    return position && (counts.get(name) ?? 0) > 1 ? `${name} (${position})` : name
+  }
 }
 
 /** 设置列表、聊天菜单和自动切换共用相同的供应商顺序。 */
@@ -51,6 +78,8 @@ export function isModelOption(value: unknown): value is ModelOption {
     && (!("provider_id" in value) || value.provider_id == null || typeof value.provider_id === "string")
     && (!("provider_name" in value) || value.provider_name == null || typeof value.provider_name === "string")
     && (!("supports_images" in value) || typeof value.supports_images === "boolean")
+    && (!("effort" in value) || value.effort === undefined || isEffortOptions(value.effort))
+    && (!("reasoning_effort" in value) || value.reasoning_effort === undefined || isEffort(value.reasoning_effort))
     && (!("context_window" in value) || value.context_window == null
       || (Number.isSafeInteger(value.context_window) && Number(value.context_window) > 0))
 }
@@ -78,10 +107,7 @@ export function useModelCatalog() {
         || !(data.default_model === null || data.models.some((m: ModelOption) => m.id === data.default_model))) {
         throw new Error("Invalid model catalog")
       }
-      if (!controller.signal.aborted) {
-        setCatalog(data)
-        if (data.unavailable_providers?.length) setError(`部分供应商暂时不可用：${data.unavailable_providers.join("、")}。`)
-      }
+      if (!controller.signal.aborted) setCatalog(data)
     } catch {
       if (!controller.signal.aborted) setError("暂时无法获取模型列表。")
     } finally {
@@ -100,10 +126,15 @@ export function useModelCatalog() {
     }
   }, [refresh])
   const groups = useMemo(() => groupModels(catalog?.models ?? []), [catalog])
-  const visibleGroups = useMemo(() => {
+  const visibleModels = useMemo(() => {
     const hidden = new Set(user.hidden_model_ids)
-    return groups.map(group => ({ ...group, models: group.models.filter(model => !hidden.has(model.id)) }))
-      .filter(group => group.models.length > 0)
+    return groups.flatMap(group => group.models.filter(model => !hidden.has(model.id)))
   }, [groups, user.hidden_model_ids])
-  return { catalog, groups, visibleGroups, loading, error, refresh }
+  const chatLabel = useMemo(() => chatLabels(visibleModels), [visibleModels])
+  const offline = loading ? [] : catalog?.unavailable_providers ?? []
+  return {
+    catalog, groups, visibleModels, chatLabel, loading, refresh,
+    error: error || (offline.length ? "部分模型暂时不可用。" : ""),
+    settingsError: error || (offline.length ? `部分供应商暂时不可用：${offline.join("、")}。` : ""),
+  }
 }

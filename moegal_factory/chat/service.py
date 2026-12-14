@@ -593,7 +593,8 @@ class Sessions:
                 if queued := next((item for item in queue if item["id"] == tid), None):
                     if (body.attempt != 1 or queued["user"] != body.message
                             or [f["id"] for f in queued.get("attachments", [])] != upload_ids
-                            or queued["model"]["id"] != (body.model or self._default_model_id)):
+                            or queued["model"]["id"] != (body.model or self._default_model_id)
+                            or queued["model"].get("reasoning_effort") != body.reasoning_effort):
                         raise ConversationConflict(key)
                     return await self._detail(record)
                 if wake_job:
@@ -608,7 +609,8 @@ class Sessions:
                 if existing and upload_ids != [f.id for f in existing.attachments]:
                     raise ConversationConflict(key)
                 if existing and body.attempt == existing.attempt:
-                    if existing.user == body.message and existing.model.id == (body.model or self._default_model_id):
+                    if (existing.user == body.message and existing.model.id == (body.model or self._default_model_id)
+                            and existing.model.reasoning_effort == body.reasoning_effort):
                         return detail
                     raise ConversationConflict(key)
                 if selection is not None and not wake_job and epoch != before_lookup and not existing:
@@ -1088,7 +1090,8 @@ class Sessions:
                 async def resolve():
                     return choice, model
                 prompt = "根据后台任务结果继续处理原来的请求。" if stage == 2 else "简短告知用户已从队列提交的任务。"
-                body = TurnInput(message=prompt, model=model_id, timezone=origin_turn.timezone if origin_turn else "UTC",
+                body = TurnInput(message=prompt, model=model_id, reasoning_effort=choice.reasoning_effort,
+                                 timezone=origin_turn.timezone if origin_turn else "UTC",
                                  attempt=existing.attempt + 1 if existing else 1)
                 await self.submit(owner, key, tid, body, agent, resolve, wake_job=row["id"], stage=stage)
             except (UnknownSession, SessionDeleted, ConversationConflict):

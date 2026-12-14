@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     TextPart, ToolCallPart, ToolReturnPart, UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models.openai import OpenAIChatModelSettings
 from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -103,6 +104,20 @@ class ChatRun:
         return model_instructions(self.choice)
 
     @property
+    def reply_settings(self) -> OpenAIChatModelSettings:
+        """仅为本轮回复设置强度，避免共享模型、标题生成与压缩摘要继承用户选择。"""
+        settings: OpenAIChatModelSettings = {"framing_announcement": "always"}
+        effort = self.choice.reasoning_effort
+        if effort is not None:
+            if self.choice.provider_id == "deepseek":
+                settings["extra_body"] = {"thinking": {"type": "disabled" if effort == "none" else "enabled"}}
+                if effort == "none":
+                    return settings
+            # 直接传原始档位。SDK 的通用 thinking 可能把 max 转成 xhigh。
+            settings["openai_reasoning_effort"] = effort
+        return settings
+
+    @property
     def trace(self):
         return self.compaction.trace if self.compaction else None
 
@@ -152,7 +167,7 @@ class ChatRun:
             return await self.agent.run(user_prompt, conversation=conversation, model=self.model, toolsets=toolsets,
                                         run_id=tid, usage_limits=UsageLimits(request_limit=None),
                                         capabilities=self.capabilities,
-                                        instructions=self.instructions, model_settings={"framing_announcement": "always"})
+                                        instructions=self.instructions, model_settings=self.reply_settings)
 
     @asynccontextmanager
     async def stream(
@@ -183,7 +198,7 @@ class ChatRun:
                     async with self.agent.run_stream_events(
                         user_prompt, conversation=conversation, model=self.model, run_id=physical_id,
                         toolsets=prepared, capabilities=self.capabilities, instructions=self.instructions,
-                        usage_limits=UsageLimits(request_limit=None), model_settings={"framing_announcement": "always"},
+                        usage_limits=UsageLimits(request_limit=None), model_settings=self.reply_settings,
                     ) as events:
                         yield events
             except ModelAPIError as exc:
@@ -225,5 +240,5 @@ class ChatRun:
                 None, conversation=replace(conversation, messages=history), model=self.model,
                 run_id=physical_id, toolsets=toolsets, capabilities=[*self.capabilities, AnswerOnly()],
                 instructions=self.instructions, usage_limits=UsageLimits(request_limit=None),
-                model_settings={"framing_announcement": "always", "tool_choice": "none"},
+                model_settings={**self.reply_settings, "tool_choice": "none"},
             )

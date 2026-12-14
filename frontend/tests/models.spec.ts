@@ -3,7 +3,7 @@ import { test, chooseModel, flash, pro, turnRoute } from "./chat-fixture"
 
 test.use({ timezoneId: "Asia/Shanghai" })
 
-test("groups models by supplier in OpenAI, DeepSeek, other order", async ({ page, history }) => {
+test("uses short names, numbers duplicates and routes by the full ID", async ({ page, history }) => {
   const deepseek = { id: "deepseek::shared", name: "DeepSeek · Shared", provider_id: "deepseek", provider_name: "DeepSeek" }
   const openai = { id: "openai::shared", name: "OpenAI · Shared", provider_id: "openai", provider_name: "OpenAI", supports_images: true }
   const other = { id: "other::model", name: "Other · Model", provider_id: "other", provider_name: "Other" }
@@ -16,38 +16,35 @@ test("groups models by supplier in OpenAI, DeepSeek, other order", async ({ page
     const body = route.request().postDataJSON()
     expect(body.model).toBe(openai.id)
     const ids = new URL(route.request().url()).pathname.split("/")
-    const detail = history.save(body.message, "OpenAI reply", openai, ids[2], ids.at(-1))
+    const detail = history.save(body.message, "收到", openai, ids[2], ids.at(-1))
     return route.fulfill({ status: 202, json: detail })
   })
   await page.goto("/")
-  await page.getByRole("button", { name: `选择模型，当前为 ${deepseek.name}` }).click()
-  const groups = page.locator(".model-menu [data-slot=dropdown-menu-group]")
-  const labels = page.locator(".model-menu .model-provider-label")
-  const separators = page.locator(".model-menu [data-slot=dropdown-menu-separator]")
-  await expect(labels).toHaveText(["OpenAI", "DeepSeek", "Other"])
-  await expect(separators).toHaveCount(0)
-  for (const label of await labels.all()) {
-    await expect(label).toHaveCSS("border-bottom-width", "0px")
-    await expect(label).toHaveCSS("font-weight", "600")
-  }
-  await expect(page.locator(".model-menu").getByText("视觉", { exact: true })).toHaveCount(0)
-  await expect(groups.nth(0).getByRole("menuitemradio", { name: "Shared", exact: true })).toBeVisible()
-  await expect(groups.nth(1).getByRole("menuitemradio", { name: "Shared", exact: true })).toHaveAttribute("aria-checked", "true")
-  await groups.nth(0).getByRole("menuitemradio", { name: "Shared", exact: true }).click()
-  await expect(page.getByRole("button", { name: `选择模型，当前为 ${openai.name}` })).toBeVisible()
+  const trigger = page.getByRole("button", { name: /^选择模型/ })
+  await expect(trigger).toHaveAttribute("title", "Shared (2)")
+  await trigger.click()
+  await expect(page.getByRole("menuitem")).toHaveCount(1)
+  await page.getByRole("menuitem", { name: /^模型/ }).hover()
+  const items = page.getByRole("menuitemradio")
+  await expect(items).toHaveText(["Shared (1)", "Shared (2)", "Model"])
+  await expect(items.nth(1)).toHaveAttribute("aria-checked", "true")
+  await expect(page.locator("body")).not.toContainText(/OpenAI|DeepSeek|Other/)
+  await items.first().click()
+  await expect(trigger).toHaveAccessibleName("选择模型，当前为 Shared (1)")
   const input = page.getByRole("textbox", { name: "消息" })
-  await input.fill("切换到 OpenAI")
+  await input.fill("切换模型")
   await input.press("Enter")
-  await expect(page.locator(".reply-model")).toHaveText(openai.name)
+  await expect(page.locator(".reply-model")).toHaveText("Shared (1)")
 
   models = [deepseek, other]
   unavailable = ["OpenAI"]
-  await page.getByRole("button", { name: `选择模型，当前为 ${openai.name}` }).click()
-  await expect(page.getByRole("alert")).toContainText("部分供应商暂时不可用：OpenAI")
-  await expect(page.locator(".model-menu .model-provider-label")).toHaveText(["DeepSeek", "Other"])
-  await expect(separators).toHaveCount(0)
+  await trigger.click()
+  await expect(page.getByRole("alert")).toContainText("部分模型暂时不可用")
+  await page.getByRole("menuitem", { name: /^模型/ }).click()
+  await expect(items).toHaveText(["Shared", "Model"])
+  await expect(page.locator("body")).not.toContainText(/OpenAI|DeepSeek|Other/)
   await page.getByRole("menuitemradio", { name: "Shared", exact: true }).click()
-  await expect(page.getByRole("button", { name: `选择模型，当前为 ${deepseek.name}` })).toBeVisible()
+  await expect(trigger).toHaveText("Shared")
 })
 
 test("switches models in a restored conversation and remembers the choice for new chats", async ({ page, history }) => {
@@ -207,6 +204,7 @@ test("retries catalog failures and refreshes available choices when the menu ope
   options = [flash, { id: "new-id", name: "新的模型" }]
   await trigger.focus()
   await trigger.press("Enter")
+  await page.getByRole("menuitem", { name: /^模型/ }).press("ArrowRight")
   await expect(page.getByRole("menuitemradio", { name: flash.name })).toHaveAttribute("aria-checked", "true")
   await expect(page.getByRole("menuitemradio", { name: "新的模型" })).toBeVisible()
   await page.keyboard.press("End")

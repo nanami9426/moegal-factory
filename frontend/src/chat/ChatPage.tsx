@@ -18,7 +18,7 @@ import { Trajectory } from "./trajectory"
 import { TaskActionDialog, type TaskAction } from "@/chat/task-action-dialog"
 import { ModelSelector } from "@/models/model-selector"
 import { ModelSettings } from "@/models/model-settings"
-import { supportsImages } from "@/models/use-model-catalog"
+import { ChatModelLabel, supportsImages } from "@/models/use-model-catalog"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/chat/use-chat"
 import { ProjectPicker } from "@/workspaces/projects"
@@ -87,10 +87,11 @@ function ChatView({ workspaceId, sessionId, settings }: {
   const hasMessages = chat.turns.length > 0 || chat.unattachedTasks.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
   const readError = chat.detailStatus === "error"
-  const { catalog, visibleGroups, loading, error: catalogError, refresh } = chat.models
+  const { catalog, visibleModels, chatLabel, loading, error: catalogError, refresh } = chat.models
   const emptyCatalog = catalog !== null && !catalog.models.length
-  const allHidden = !!catalog?.models.length && !visibleGroups.length
+  const allHidden = !!catalog?.models.length && !visibleModels.length
   const missingModel = catalog !== null && !chat.selectedModel && !emptyCatalog && !allHidden
+  const pickerDisabled = chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"
 
   function startOver(workspaceId: string | null) {
     chat.newChat(workspaceId, { keepDraft: workspaceId === null && chat.sessionId !== null })
@@ -155,11 +156,12 @@ function ChatView({ workspaceId, sessionId, settings }: {
         onClick={() => { setSelectedId(null); setTraceSession(traceSession === chat.sessionId ? null : chat.sessionId) }}><ListTree /></button>}
       taskPanel={chat.sessionId && chat.verified && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
         onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}>
+      <ChatModelLabel value={chatLabel}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
           <ChatThread sessionId={chat.sessionId} turns={chat.turns} provisionalTurnId={chat.provisionalTurnId} preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}
             onRetry={chat.retryTurn}
-            canRetry={!!chat.selectedModel && !chat.busy && chat.detailStatus === "ready"} />
+            canRetry={!!chat.selectedModel && !chat.busy && !chat.savingEffort && chat.detailStatus === "ready"} />
         ) : showWelcome ? (
           <section className="welcome" aria-labelledby="welcome-title">
             <div className="welcome-inner">
@@ -195,8 +197,15 @@ function ChatView({ workspaceId, sessionId, settings }: {
             </div>
           )}
           {chat.autoSwitched && chat.selectedModel && (
-            <p className="compact-status" role="status">原模型已隐藏，已自动切换到 {chat.selectedModel.name}。</p>
+            <p className="compact-status" role="status">原模型已隐藏，已自动切换到 {chatLabel(chat.selectedModel)}。</p>
           )}
+          {chat.invalidEffort && (
+            <div className="chat-notice" role="status">
+              <span>原思考强度已不可用，本次使用模型默认值。</span>
+              <button type="button" disabled={chat.savingEffort} onClick={() => chat.selectEffort(null)}>清除偏好</button>
+            </div>
+          )}
+          {chat.effortSaveFailed && <p className="chat-notice" role="alert">思考强度保存失败，请重新选择。</p>}
           {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法保存草稿和待发送消息。</p>}
           <MessageQueue key={chat.sessionId} messages={chat.queuedMessages} onCancel={chat.cancelQueued} inputRef={inputRef} />
           {chat.compactionStatus && <p className="compact-status" role="status">{{
@@ -210,7 +219,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
             onCompact={chat.compactContext}
             canStop={chat.compactPending || !!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
             stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
-            hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry}
+            hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry && !chat.savingEffort}
             supportsImages={supportsImages(chat.selectedModel)} sessionId={chat.sessionId}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
             contextUsage={chat.sessionId && <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage}
@@ -218,13 +227,15 @@ function ChatView({ workspaceId, sessionId, settings }: {
           >
             {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector
-              selected={chat.selectedModel} groups={visibleGroups} loading={loading}
-              disabled={chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"}
+              selected={chat.selectedModel} models={visibleModels} loading={loading}
+              disabled={pickerDisabled} savingEffort={chat.savingEffort}
+              effort={chat.effort} onSelectEffort={chat.selectEffort}
               onRefresh={refresh} onSelect={chat.selectModel}
             />
           </ChatComposer>
         </div>
       </main>
+      </ChatModelLabel>
       {chat.sessionId && traceSession === chat.sessionId && <Trajectory key={chat.sessionId} sessionId={chat.sessionId}
         turns={chat.turns} onTask={showTask} onClose={() => { setTraceSession(null); traceTrigger.current?.focus() }} />}
       {stopDialog && stopDialog === chat.sessionId && <StopChatDialog input={inputRef} onStop={chat.stopChat}

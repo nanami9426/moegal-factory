@@ -10,6 +10,7 @@ from ..workspaces.uploads import UploadRef
 from ..harness.shell import Execution
 from ..harness.web import WebCard
 from ..harness.compaction import CompactionStats
+from ..models.capabilities import Effort
 from ..models.catalog import ModelOption
 from ..models.usage import ContextUsage
 from .task_search import JobState
@@ -129,6 +130,7 @@ class MessageInput(BaseModel):
     message: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
     attachment_ids: list[UUID] = Field(default_factory=list)
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    reasoning_effort: Effort | None = None
 
     @model_validator(mode="after")
     def validate_content(self):

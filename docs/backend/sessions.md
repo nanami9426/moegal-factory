@@ -22,6 +22,38 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 运行 `uv run --locked python -m unittest tests.test_models` 验证重新登录、账号隔离、目录刷新及恢复默认。[设置页面](../frontend/chat.md#设置模型显示) · [账号接口](../../moegal_factory/auth/routes.py) · [保存与读取](../../moegal_factory/auth/store.py) · [测试用例](../../tests/test_models.py)
 
+## 模型思考强度
+
+先读 `GET /models`。例如，某个模型的 `effort` 字段如下。
+
+```json
+{
+  "supported_levels": ["low", "high", "max"],
+  "default_level": "high",
+  "can_disable": true
+}
+```
+
+`supported_levels` 列出可选强度，`can_disable` 单独表示能否关闭，`default_level` 未知时为 `null`。目录优先采用上游声明，过滤未知档位。DeepSeek 的已知型号单独支持关闭思考。OpenAI 上游未声明档位时，Harness 按已核对的型号和带日期的快照查表。没有可靠信息的模型省略 `effort`。[目录解析](../../moegal_factory/models/catalog.py) · [档位与型号表](../../moegal_factory/models/capabilities.py)
+
+**保存偏好**　向 `PUT /auth/model-effort` 提交一个模型的选择。成功时返回相同的两个字段。
+
+```json
+{"model":"deepseek::deepseek-flash","reasoning_effort":"max"}
+```
+
+传 `null` 清除该模型的偏好，传字符串 `"none"` 表示关闭思考。登录、注册和 `GET /auth/me` 返回按完整模型 ID 索引的 `model_efforts`，新账号为空对象。Harness 启动时自动创建 PostgreSQL 表 `user_model_efforts`，每个账号和模型组合只存一条选择。恢复模型显示设置不会清除思考强度。[账号接口](../../moegal_factory/auth/routes.py) · [偏好存储](../../moegal_factory/auth/store.py)
+
+**提交聊天**　网页按偏好填入本次请求。直接调用 `POST /chat` 或 `PUT /sessions/{id}/turns/{turn_id}` 时，省略 `reasoning_effort` 或传 `null` 都让供应商决定强度，即使账号已保存偏好也一样。例如，同步请求可发送以下内容。
+
+```json
+{"message":"比较两种导出方案","model":"deepseek::deepseek-flash","reasoning_effort":"low"}
+```
+
+保存偏好和提交聊天都会[校验档位](../../moegal_factory/models/selection.py)。选择了模型不支持的档位时返回 HTTP 422 和 `detail.code = "effort_unavailable"`。显式选择保存在轮次和队列的 `model.reasoning_effort`。同一轮同一次提交重送时必须保持原值，手动增加 `attempt` 可换档。只调整强度不会产生 `switched_from`。
+
+运行 `uv run --locked python -m unittest tests.test_effort tests.test_responses` 验证账号隔离、排队、重试和两种上游请求格式。[网页操作](../frontend/chat.md#选择思考强度) · [请求构造](agent/context.md#上游模型收到的消息) · [接口测试](../../tests/test_effort.py)
+
 ## 账号头像
 
 注册、登录和 `GET /auth/me` 的响应包含 `avatar_version`。该字段为 `null` 时，网页使用[默认头像](../../frontend/public/avatars/default.svg)。每次上传成功都会生成新版本，方便网页立即切换图片。以下接口都只访问当前登录账号。
@@ -42,7 +74,7 @@ Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保
 - **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`；未指定时使用部署配置的默认模型。`GET /models` 列出上游可选模型和网页默认选择。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
 - **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后由配置的默认模型按问答生成中文标题并推送。命名失败时保留临时标题。
 
-模型目录中的 `provider_id`、`provider_name` 用于菜单分组。所有模型都使用 `供应商ID::模型ID`；提交聊天时传目录返回的完整 `id`，不用自行拼接显示名称。部分目录获取失败时仍返回其他可用模型，并通过 `unavailable_providers` 提示失败的供应商。[多供应商配置](../operations/deployment.md#同时接入多个供应商)
+模型目录中的 `provider_id`、`provider_name` 用于[模型设置页](../frontend/chat.md#设置模型显示)的供应商分组。聊天页只显示模型短名称，同名模型用序号区分。所有模型都使用 `供应商ID::模型ID`；提交聊天时传目录返回的完整 `id`，不用自行拼接显示名称。部分目录获取失败时仍返回其他可用模型，并通过 `unavailable_providers` 提示失败的供应商。[多供应商配置](../operations/deployment.md#同时接入多个供应商)
 
 ## 重命名会话
 

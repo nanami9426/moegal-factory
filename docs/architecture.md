@@ -35,6 +35,8 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 
 浏览器用[账号偏好](backend/sessions.md#模型显示偏好)过滤聊天选择框中的模型。[模型设置页](frontend/chat.md#设置模型显示)读取完整目录，向 Harness 提交隐藏项。PostgreSQL 按账号保存这些 ID，新增模型自动可见。
 
+浏览器根据模型目录列出[可选的思考强度](frontend/chat.md#选择思考强度)，从账号偏好恢复该模型上次的选择。发送时，Harness [校验档位](backend/sessions.md#模型思考强度)并把它和模型一起写入本轮快照。队列和后台续答沿用快照，后续调整偏好只影响新提交。
+
 账号头像由浏览器在本地[裁剪](frontend/chat.md#更换头像)。Harness 通过[账号头像接口](backend/sessions.md#账号头像)校验并保存到 PostgreSQL。头像独立于项目和聊天附件，删除项目或聊天不会影响头像。
 
 ## 从点击发送到收到回复
