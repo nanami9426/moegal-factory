@@ -3,8 +3,8 @@ import { test, turnRoute, sessionFrom } from "./chat-fixture"
 
 async function openProfile(page: Page, username = "Tester"): Promise<void> {
   await page.getByRole("button", { name: `账号菜单（${username}）` }).click()
-  await page.getByRole("menuitem", { name: "个人资料" }).click()
-  await expect(page).toHaveURL("/profile")
+  await page.getByRole("menuitem", { name: "设置" }).click()
+  await expect(page).toHaveURL("/settings/profile")
 }
 
 async function expectProfile(page: Page, username: string): Promise<void> {
@@ -16,6 +16,11 @@ async function expectProfile(page: Page, username: string): Promise<void> {
   await expect(profile.getByText(username, { exact: true })).toBeVisible()
   await expect(page.getByRole("textbox", { name: "消息" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "查看项目文件" })).toHaveCount(0)
+  await expect(page.getByRole("navigation", { name: "聊天导航" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "打开历史侧栏" })).toHaveCount(0)
+  const settings = page.getByRole("navigation", { name: "设置" })
+  await expect(settings.getByRole("link")).toHaveText(["个人资料", "模型"])
+  await expect(settings.getByRole("link", { name: "个人资料" })).toHaveAttribute("aria-current", "page")
 }
 
 async function sampleImage(page: Page, type: "jpeg" | "webp" | "png"): Promise<Buffer> {
@@ -174,12 +179,13 @@ test.describe("mobile avatar editor", () => {
     await expect(page.getByRole("slider")).not.toHaveValue("1")
     await page.getByRole("button", { name: "保存", exact: true }).tap()
     await expect(page.getByRole("img", { name: "用户头像" })).toHaveAttribute("src", "/auth/avatar?v=mobile")
-    const main = page.locator(".profile-main")
+    const main = page.locator(".settings-main")
     expect(await main.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.getByRole("button", { name: "返回聊天" }).tap()
     await page.getByRole("button", { name: "打开历史侧栏" }).tap()
     const drawer = page.getByRole("dialog", { name: "聊天历史" })
     await expect(drawer.locator(".account-avatar img")).toHaveAttribute("src", "/auth/avatar?v=mobile")
-    await drawer.getByRole("button", { name: "关闭历史侧栏" }).tap()
+    await openProfile(page)
     await page.getByRole("button", { name: "恢复默认" }).tap()
     const confirm = page.getByRole("dialog").getByRole("button", { name: "恢复默认" })
     await confirm.tap()
@@ -189,7 +195,7 @@ test.describe("mobile avatar editor", () => {
   })
 })
 
-test("keeps the sidebar and returns to the original project chat with its draft", async ({ page, history }) => {
+test("replaces chat navigation and returns to the original project chat with its draft", async ({ page, history }) => {
   const project = { id: crypto.randomUUID(), name: "车站" }
   const session = history.save("旧对话", "已有内容")
   Object.assign(session, { workspace_id: project.id })
@@ -205,12 +211,15 @@ test("keeps the sidebar and returns to the original project chat with its draft"
   await page.getByRole("button", { name: "折叠历史侧栏" }).click()
   await openProfile(page)
   await expectProfile(page, "Tester")
-  await expect(nav).toBeHidden()
-  await page.getByRole("button", { name: "展开历史侧栏" }).click()
-  await expect(nav.getByRole("link", { name: session.title })).toBeVisible()
-  await expect(nav.getByRole("link", { name: session.title })).not.toHaveAttribute("aria-current", "page")
+  await expect(page.getByRole("button", { name: "展开历史侧栏" })).toHaveCount(0)
+  await page.getByRole("link", { name: "模型" }).click()
+  await expect(page).toHaveURL("/settings/models")
+  await page.getByRole("link", { name: "个人资料" }).click()
   await page.goBack()
   await expect(page).toHaveURL(chatUrl)
+  await expect(nav).toBeHidden()
+  await page.getByRole("button", { name: "展开历史侧栏" }).click()
+  await expect(nav.getByRole("link", { name: session.title })).toHaveAttribute("aria-current", "page")
   await expect(input).toHaveValue("下一条草稿")
   await page.goForward()
   await expectProfile(page, "Tester")
@@ -238,6 +247,8 @@ test("opens the profile from the mobile drawer and keeps chat navigation usable"
 
   await page.getByRole("button", { name: "打开历史侧栏" }).click()
   await openProfile(page)
+  await page.getByRole("link", { name: "模型" }).click()
+  await page.getByRole("button", { name: "返回聊天" }).click()
   await page.getByRole("button", { name: "打开历史侧栏" }).click()
   await drawer.getByRole("button", { name: "新对话", exact: true }).click()
   await expect(page).toHaveURL("/")
@@ -266,15 +277,16 @@ test("requires login on a direct profile link and shows the current account afte
   await page.getByLabel("用户名").fill(username)
   await page.getByLabel("密码").fill("test-password")
   await page.getByRole("button", { name: "登录", exact: true }).click()
-  await expect(page).toHaveURL("/profile")
+  await expect(page).toHaveURL("/settings/profile")
   await expectProfile(page, username)
-  expect(await page.locator(".profile-main").evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(
-    await page.locator(".profile-main").evaluate(el => el.clientWidth),
+  expect(await page.locator(".settings-main").evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(
+    await page.locator(".settings-main").evaluate(el => el.clientWidth),
   )
   await page.getByRole("button", { name: "返回聊天" }).click()
   await expect(page).toHaveURL("/")
   await page.getByRole("button", { name: "打开历史侧栏" }).click()
   await openProfile(page, username)
+  await page.getByRole("button", { name: "返回聊天" }).click()
   await page.getByRole("button", { name: "打开历史侧栏" }).click()
   await page.getByRole("button", { name: `账号菜单（${username}）` }).click()
   await page.getByRole("menuitem", { name: "退出登录" }).click()
@@ -285,6 +297,7 @@ test("requires login on a direct profile link and shows the current account afte
 test("does not interrupt a submission when navigating to the profile", async ({ page, history }) => {
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
+  const accepted = page.waitForResponse(turnRoute)
   let sessionId = ""
   let submissions = 0
   await page.route(turnRoute, async route => {
@@ -301,11 +314,13 @@ test("does not interrupt a submission when navigating to the profile", async ({ 
     await expect(page).toHaveURL("/c/" + sessionId)
     await openProfile(page)
     await expectProfile(page, "Tester")
+    await page.getByRole("link", { name: "模型" }).click()
   } finally {
     release()
   }
-  await expect(page.getByRole("link", { name: "提交中的消息" })).toBeVisible()
+  await (await accepted).finished()
   await page.getByRole("button", { name: "返回聊天" }).click()
+  await expect(page.getByRole("link", { name: "提交中的消息" })).toBeVisible()
   await expect(page).toHaveURL("/c/" + sessionId)
   await expect(page.locator(".markdown")).toHaveText("已经完成")
   expect(submissions).toBe(1)

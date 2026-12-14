@@ -1,6 +1,6 @@
 import { lazy, StrictMode, Suspense } from "react"
 import { createRoot } from "react-dom/client"
-import { BrowserRouter, Outlet, Route, Routes } from "react-router"
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from "react-router"
 
 import { AuthGate } from "./auth/AuthGate"
 import { clearCopiedChatState } from "./chat/tab-state"
@@ -21,7 +21,11 @@ createRoot(document.getElementById("root")!).render(
           <Route path="c/:sessionId" element={<ChatPage />} />
           <Route path="g/:workspaceId" element={<ChatPage />} />
           <Route path="g/:workspaceId/c/:sessionId" element={<ChatPage />} />
-          <Route path="profile" element={<ChatPage profile />} />
+          <Route path="profile" element={<Navigate replace to="/settings/profile" />} />
+          {/* 与聊天保持相同的组件层级，进入设置时不卸载待确认提交和侧栏。 */}
+          <Route path="settings" element={<Navigate replace to="/settings/profile" />} />
+          <Route path="settings/profile" element={<ChatPage settings="profile" />} />
+          <Route path="settings/models" element={<ChatPage settings="models" />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>

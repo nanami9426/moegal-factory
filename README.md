@@ -15,4 +15,4 @@
 
 
 - [项目 Wiki](docs/README.md) 。
-- 登录后点击左下角头像，进入[个人资料](docs/frontend/chat.md#个人资料)查看用户名、[更换头像](docs/frontend/chat.md#更换头像)或恢复默认头像。
+- 登录后点左下角头像，选择「设置」。在[个人资料](docs/frontend/chat.md#个人资料)里查看用户名或[更换头像](docs/frontend/chat.md#更换头像)，在[模型](docs/frontend/chat.md#设置模型显示)里勾选聊天时要显示的模型。新账号和新增模型默认全选。

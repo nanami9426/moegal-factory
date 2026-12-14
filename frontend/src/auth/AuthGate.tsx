@@ -8,6 +8,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [error, setError] = useState("")
   const revision = useRef(0)
   const avatarRevision = useRef(0)
+  const visibilityRevision = useRef(0)
   const channel = useRef<BroadcastChannel | null>(null)
 
   const applyAvatar = useCallback((id: string, avatarVersion: string | null) => {
@@ -15,17 +16,28 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setUser(current => current?.id === id ? { ...current, avatar_version: avatarVersion } : current)
   }, [])
 
+  const applyVisibility = useCallback((id: string, hidden: string[]) => {
+    visibilityRevision.current++
+    setUser(current => current?.id === id ? { ...current, hidden_model_ids: hidden } : current)
+  }, [])
+
   const refresh = useCallback(async () => {
     const version = ++revision.current
     const avatarAtStart = avatarRevision.current
+    const visibilityAtStart = visibilityRevision.current
     try {
       const res = await fetch("/auth/me", { cache: "no-store" })
       if (!res.ok && res.status !== 401) throw new Error()
       const next: Account | null = res.ok ? await res.json() : null
       if (revision.current !== version) return
-      // 选择图片后窗口会重新获得焦点，较早发出的账号查询可能晚于保存回执到达。
-      const avatarChanged = avatarAtStart !== avatarRevision.current
-      setUser(current => avatarChanged && current && current.id === next?.id ? current : next)
+      // 窗口聚焦时发出的查询可能晚于保存回执到达，分别保护已更新的字段。
+      const keepAvatar = avatarAtStart !== avatarRevision.current
+      const keepVisibility = visibilityAtStart !== visibilityRevision.current
+      setUser(current => current && current.id === next?.id ? {
+        ...next,
+        avatar_version: keepAvatar ? current.avatar_version : next.avatar_version,
+        hidden_model_ids: keepVisibility ? current.hidden_model_ids : next.hidden_model_ids,
+      } : next)
       setError("")
     } catch {
       if (revision.current === version) {
@@ -40,9 +52,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("moegal.auth")
     channel.current = broadcast
     if (broadcast) broadcast.onmessage = event => {
-      // 仅同步同一账号的头像版本，不卸载其他标签页中的聊天。
+      // 同步当前账号的设置，保留其他标签页中的聊天。
       const message = event.data
       if (message?.type === "avatar") applyAvatar(message.id, message.version)
+      else if (message?.type === "visibility") applyVisibility(message.id, message.hidden)
       else { setUser(undefined); recheck() }
     }
     window.addEventListener("focus", recheck)
@@ -55,7 +68,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", recheck)
       window.removeEventListener("pageshow", recheck)
     }
-  }, [applyAvatar, refresh])
+  }, [applyAvatar, applyVisibility, refresh])
 
   function changeUser(next: Account | null) {
     revision.current++
@@ -84,6 +97,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
     channel.current?.postMessage({ type: "avatar", id: updated.id, version })
   }
 
+  async function updateModelVisibility(hidden: string[]): Promise<void> {
+    const response = await request("/auth/model-visibility", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hidden_model_ids: hidden }),
+    })
+    if (!response.ok) throw new Error("模型设置保存失败")
+    const updated: Account = await response.json()
+    if (updated.id !== userId || !Array.isArray(updated.hidden_model_ids)) throw new Error("模型设置响应无效")
+    applyVisibility(updated.id, updated.hidden_model_ids)
+    channel.current?.postMessage({ type: "visibility", id: updated.id, hidden: updated.hidden_model_ids })
+  }
+
   async function logout() {
     try {
       const result = await request("/auth/logout", { method: "POST" })
@@ -98,7 +123,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (user === undefined) return <main className="auth-page" role="status">{error
     ? <div>{error} <button onClick={refresh}>重试</button></div> : "正在确认登录状态…"}</main>
   if (!user) return <AuthForm onLogin={changeUser} />
-  return <Session.Provider key={user.id} value={{ user, request, logout, updateAvatar }}>
+  return <Session.Provider key={user.id} value={{ user, request, logout, updateAvatar, updateModelVisibility }}>
     {error && <div className="auth-error" role="alert">{error}</div>}
     {children}
   </Session.Provider>

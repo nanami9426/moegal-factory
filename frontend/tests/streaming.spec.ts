@@ -87,6 +87,44 @@ const test = base.extend<{ live: { ui: string; api: string } }>({
   },
 })
 
+test("syncs hidden models across tabs and independent logins without losing the draft", async ({
+  page, browser, live: { ui },
+}) => {
+  const credentials = { username: "model-user", password: "test-password" }
+  expect((await page.request.post(ui + "/auth/register", { data: credentials })).ok()).toBe(true)
+  await page.goto(ui)
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("保留这条草稿")
+  const picker = page.getByRole("button", { name: /^选择模型/ })
+  await expect(picker).toContainText("deepseek-flash")
+  const settings = await page.context().newPage()
+  await settings.goto(ui + "/settings/models")
+  await settings.getByRole("checkbox", { name: "deepseek-flash" }).uncheck()
+  await settings.getByRole("button", { name: "保存更改" }).click()
+  await expect(settings.getByText("已保存")).toBeVisible()
+  await expect(picker).toContainText("second-model")
+  await expect(page.getByText(/已自动切换到/)).toBeVisible()
+  await expect(input).toHaveValue("保留这条草稿")
+  await settings.close()
+
+  const device = await browser.newContext()
+  try {
+    expect((await device.request.post(ui + "/auth/login", { data: credentials })).ok()).toBe(true)
+    const other = await device.newPage()
+    await other.goto(ui + "/settings/models")
+    await expect(other.getByRole("checkbox", { name: "deepseek-flash" })).not.toBeChecked()
+    await other.getByRole("button", { name: "恢复默认" }).click()
+    await other.getByRole("button", { name: "保存更改" }).click()
+    await expect(other.getByText("已保存")).toBeVisible()
+  } finally {
+    await device.close()
+  }
+  await page.reload()
+  await picker.click()
+  await expect(page.getByRole("menuitemradio")).toHaveText(["deepseek-flash", "second-model"])
+  await expect(input).toHaveValue("保留这条草稿")
+})
+
 test("syncs a cropped avatar across tabs without remounting chat and restores the default", async ({
   page, request, live: { ui, api },
 }) => {
@@ -113,7 +151,7 @@ test("syncs a cropped avatar across tabs without remounting chat and restores th
   await expect(picture).toHaveAttribute("src", /^\/auth\/avatar\?v=.+/)
   const src = (await picture.getAttribute("src"))!
   await expect(rail).toHaveAttribute("src", src)
-  await expect(profile.locator(".account-avatar img")).toHaveAttribute("src", src)
+  await expect(profile.getByRole("navigation", { name: "聊天导航" })).toHaveCount(0)
   await expect.poll(() => rail.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(256)
   expect(await originalInput.evaluate(el => el.isConnected)).toBe(true)
   await expect(input).toHaveValue("留在原来的聊天里")

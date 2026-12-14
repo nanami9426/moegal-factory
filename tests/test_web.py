@@ -19,12 +19,14 @@ class WebRoutes(unittest.IsolatedAsyncioTestCase):
             app.mount("/", WebUI(root))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                          headers={"Accept": "text/html"}) as client:
-                for path in ("/", "/profile", "/c/chat", "/g/project", "/g/project/c/chat"):
+                for path in ("/", "/profile", "/settings", "/settings/profile", "/settings/models",
+                             "/c/chat", "/g/project", "/g/project/c/chat"):
                     with self.subTest(path=path):
                         response = await client.get(path)
                         self.assertEqual(response.status_code, 200)
                         self.assertEqual(response.text, "<main>Moegal</main>")
-                for path in ("/missing/page", "/profile/missing", "/g/project/chat", "/g/project/other/chat"):
+                for path in ("/missing/page", "/profile/missing", "/settings/missing",
+                             "/g/project/chat", "/g/project/other/chat"):
                     with self.subTest(path=path):
                         unknown = await client.get(path)
                         self.assertEqual(unknown.status_code, 404)

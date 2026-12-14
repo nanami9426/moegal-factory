@@ -42,7 +42,7 @@ export const test = base.extend<{ history: History }>({
     await context.route("**/workspaces", route => route.fulfill({ json: [] }))
     const history = new History()
     await context.route(turnRoute, route => route.abort())
-    await context.route("**/models", route => route.fulfill({ json: catalog }))
+    await context.route("/models", route => route.fulfill({ json: catalog }))
     await context.route("**/sessions", route => {
       const sessions = [...history.sessions.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       return route.fulfill({ json: { sessions: sessions.map(({ turns, ...summary }) => summary) } })

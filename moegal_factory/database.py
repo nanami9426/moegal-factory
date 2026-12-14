@@ -13,6 +13,10 @@ async def initialize(pool: asyncpg.Pool):
                 user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                 version text NOT NULL, png bytea NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS user_model_preferences (
+                user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                hidden_model_ids text[] NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS login_sessions (
                 digest text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id), expires bigint NOT NULL
             );

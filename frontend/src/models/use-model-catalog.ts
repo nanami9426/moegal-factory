@@ -1,5 +1,5 @@
 import { useAccount } from "@/auth/session"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 export interface ModelOption {
   id: string
@@ -20,6 +20,30 @@ interface Catalog {
   unavailable_providers?: string[]
 }
 
+export interface ModelGroup {
+  key: string
+  name: string
+  models: ModelOption[]
+}
+
+export function modelLabel(model: ModelOption): string {
+  const prefix = `${model.provider_name} · `
+  return model.provider_id && model.name.startsWith(prefix) ? model.name.slice(prefix.length) : model.name
+}
+
+/** 设置列表、聊天菜单和自动切换共用相同的供应商顺序。 */
+function groupModels(options: ModelOption[]): ModelGroup[] {
+  const groups = new Map<string, ModelGroup>()
+  for (const model of options) {
+    const key = model.provider_id ?? model.provider_name ?? "legacy"
+    const group: ModelGroup = groups.get(key) ?? { key, name: model.provider_name || "选择模型", models: [] }
+    group.models.push(model)
+    groups.set(key, group)
+  }
+  const priority = (name: string) => name.toLowerCase() === "openai" ? 0 : name.toLowerCase() === "deepseek" ? 1 : 2
+  return [...groups.values()].sort((a, b) => priority(a.name) - priority(b.name))
+}
+
 export function isModelOption(value: unknown): value is ModelOption {
   return value !== null && typeof value === "object"
     && "id" in value && typeof value.id === "string" && !!value.id
@@ -32,7 +56,7 @@ export function isModelOption(value: unknown): value is ModelOption {
 }
 
 export function useModelCatalog() {
-  const { request: accountFetch } = useAccount()
+  const { user, request: accountFetch } = useAccount()
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -75,5 +99,11 @@ export function useModelCatalog() {
       active.current = null
     }
   }, [refresh])
-  return { catalog, loading, error, refresh }
+  const groups = useMemo(() => groupModels(catalog?.models ?? []), [catalog])
+  const visibleGroups = useMemo(() => {
+    const hidden = new Set(user.hidden_model_ids)
+    return groups.map(group => ({ ...group, models: group.models.filter(model => !hidden.has(model.id)) }))
+      .filter(group => group.models.length > 0)
+  }, [groups, user.hidden_model_ids])
+  return { catalog, groups, visibleGroups, loading, error, refresh }
 }

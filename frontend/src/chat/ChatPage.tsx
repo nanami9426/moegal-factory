@@ -17,37 +17,40 @@ import { TaskSidebar } from "@/chat/task-sidebar"
 import { Trajectory } from "./trajectory"
 import { TaskActionDialog, type TaskAction } from "@/chat/task-action-dialog"
 import { ModelSelector } from "@/models/model-selector"
+import { ModelSettings } from "@/models/model-settings"
 import { supportsImages } from "@/models/use-model-catalog"
 import { Monogram } from "@/components/monogram"
 import { useChat } from "@/chat/use-chat"
 import { ProjectPicker } from "@/workspaces/projects"
 import { useProjects } from "@/workspaces/use-projects"
 
-export function ChatPage({ profile = false }: { profile?: boolean }) {
+type SettingsTab = "profile" | "models"
+
+export function ChatPage({ settings }: { settings?: SettingsTab }) {
   const { workspaceId, sessionId } = useParams()
   if (sessionId && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessionId)) {
     return <NotFound message="找不到这段聊天" />
   }
   return <ChatView workspaceId={workspaceId?.toLowerCase() ?? null} sessionId={sessionId?.toLowerCase() ?? null}
-    profile={profile} />
+    settings={settings} />
 }
 
 /**
- * 共享聊天导航及标签页状态，切换到资料页时不卸载正在处理提交的聊天 Hook。
+ * 共享聊天导航及标签页状态，切换到设置页时不卸载正在处理提交的聊天 Hook。
  * @param props.workspaceId 当前项目 ID。
  * @param props.sessionId 当前聊天 ID。
- * @param props.profile 是否展示资料而非聊天正文。
+ * @param props.settings 当前设置子页，聊天页面不传。
  */
-function ChatView({ workspaceId, sessionId, profile }: {
+function ChatView({ workspaceId, sessionId, settings }: {
   workspaceId: string | null
   sessionId: string | null
-  profile: boolean
+  settings?: SettingsTab
 }) {
   const { user } = useAccount()
   const location = useLocation()
   const navigate = useNavigate()
   const projects = useProjects()
-  const chat = useChat(projects, workspaceId, sessionId, profile)
+  const chat = useChat(projects, workspaceId, sessionId, !!settings)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const taskTrigger = useRef<HTMLButtonElement>(null)
   const traceTrigger = useRef<HTMLButtonElement>(null)
@@ -84,10 +87,10 @@ function ChatView({ workspaceId, sessionId, profile }: {
   const hasMessages = chat.turns.length > 0 || chat.unattachedTasks.length > 0
   const showWelcome = !hasMessages && !chat.sessionId
   const readError = chat.detailStatus === "error"
-  const { catalog, loading, error: catalogError, refresh } = chat.models
-  const options = catalog?.models ?? []
-  const emptyCatalog = catalog !== null && !options.length
-  const missingModel = catalog !== null && !chat.selectedModel && !emptyCatalog
+  const { catalog, visibleGroups, loading, error: catalogError, refresh } = chat.models
+  const emptyCatalog = catalog !== null && !catalog.models.length
+  const allHidden = !!catalog?.models.length && !visibleGroups.length
+  const missingModel = catalog !== null && !chat.selectedModel && !emptyCatalog && !allHidden
 
   function startOver(workspaceId: string | null) {
     chat.newChat(workspaceId, { keepDraft: workspaceId === null && chat.sessionId !== null })
@@ -99,13 +102,13 @@ function ChatView({ workspaceId, sessionId, profile }: {
     inputRef.current?.focus()
   }
 
-  function openProfile(): void {
-    if (!profile) void navigate("/profile", { state: { profileFromAccount: user.id } })
+  function openSettings(tab: SettingsTab = "profile"): void {
+    if (!settings) void navigate(`/settings/${tab}`, { state: { settingsFromAccount: user.id } })
   }
 
   function returnToChat(): void {
-    // 只对当前账号从聊天菜单进入的资料页执行历史后退，直接访问或换号后回首页。
-    if (location.state?.profileFromAccount === user.id) void navigate(-1)
+    // 子页之间替换历史记录，确保返回原聊天。直接访问设置或换号后回首页。
+    if (location.state?.settingsFromAccount === user.id) void navigate(-1)
     else void navigate("/", { replace: true })
   }
 
@@ -123,12 +126,12 @@ function ChatView({ workspaceId, sessionId, profile }: {
   const shellProps = {
     workspaceId: !chat.sessionId || chat.verified ? chat.workspaceId : null, projects, composerRef: inputRef,
     onCreated: projectCreated, fileRevision, history: chat.history, activeId: chat.sessionId, onHome: returnHome,
-    onNew: startOver, onDelete: chat.deleteSession, onProfile: openProfile,
+    onNew: startOver, onDelete: chat.deleteSession, onSettings: () => openSettings(),
   }
 
-  if (profile) return (
+  if (settings) return (
     <ChatShell {...shellProps} onReturnToChat={returnToChat} traceButton={null} taskPanel={null}>
-      <ProfilePage />
+      {settings === "profile" ? <ProfilePage /> : <ModelSettings models={chat.models} />}
     </ChatShell>
   )
 
@@ -185,6 +188,15 @@ function ChatView({ workspaceId, sessionId, profile }: {
               )}
             </div>
           )}
+          {chat.detailStatus === "ready" && allHidden && (
+            <div className="chat-notice" role="alert">
+              <span>已勾选的模型暂时都不可用，请调整模型设置。</span>
+              <button type="button" onClick={() => openSettings("models")}>模型设置</button>
+            </div>
+          )}
+          {chat.autoSwitched && chat.selectedModel && (
+            <p className="compact-status" role="status">原模型已隐藏，已自动切换到 {chat.selectedModel.name}。</p>
+          )}
           {chat.storageUnavailable && <p className="storage-notice" role="status">此标签页暂时无法保存草稿和待发送消息。</p>}
           <MessageQueue key={chat.sessionId} messages={chat.queuedMessages} onCancel={chat.cancelQueued} inputRef={inputRef} />
           {chat.compactionStatus && <p className="compact-status" role="status">{{
@@ -206,7 +218,7 @@ function ChatView({ workspaceId, sessionId, profile }: {
           >
             {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
             <ModelSelector
-              selected={chat.selectedModel} options={options} loading={loading}
+              selected={chat.selectedModel} groups={visibleGroups} loading={loading}
               disabled={chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"}
               onRefresh={refresh} onSelect={chat.selectModel}
             />

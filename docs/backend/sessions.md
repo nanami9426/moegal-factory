@@ -8,6 +8,20 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 向 `POST /auth/register` 或 `POST /auth/login` 发送 `{"username":"用户名","password":"示例密码12345678"}`。注册密码至少 8 个字符。成功后返回用户 ID 和用户名，后续请求携带返回的 Cookie。登录默认七天有效，`GET /auth/me` 查询当前用户，`POST /auth/logout` 撤销这次登录。模型、会话和项目接口都校验登录身份。[认证路由](../../moegal_factory/auth/routes.py) · [登录会话存储](../../moegal_factory/auth/store.py) · [认证测试](../../tests/test_auth.py)
 
+## 模型显示偏好
+
+登录、注册和 `GET /auth/me` 返回的 `hidden_model_ids` 是该账号取消勾选的模型 ID。新账号和没有偏好记录的旧账号返回空数组。Harness 启动时自动创建 PostgreSQL 表 `user_model_preferences`，每个账号最多一条记录。
+
+例如，要只隐藏 DeepSeek 下的一个模型，向 `PUT /auth/model-visibility` 提交完整隐藏名单，ID 取自 `GET /models`。
+
+```json
+{"hidden_model_ids":["deepseek::deepseek-v4-pro"]}
+```
+
+成功后返回更新后的账号信息。隐藏所有可用模型会返回 422。传入 `{"hidden_model_ids":[]}` 会删除偏好记录，恢复默认显示。供应商离线时，网页保留这个供应商之前的隐藏项。偏好只影响网页选择框，`GET /models` 仍返回完整的可用目录，后端模型调用权限不变。
+
+运行 `uv run --locked python -m unittest tests.test_models` 验证重新登录、账号隔离、目录刷新及恢复默认。[设置页面](../frontend/chat.md#设置模型显示) · [账号接口](../../moegal_factory/auth/routes.py) · [保存与读取](../../moegal_factory/auth/store.py) · [测试用例](../../tests/test_models.py)
+
 ## 账号头像
 
 注册、登录和 `GET /auth/me` 的响应包含 `avatar_version`。该字段为 `null` 时，网页使用[默认头像](../../frontend/public/avatars/default.svg)。每次上传成功都会生成新版本，方便网页立即切换图片。以下接口都只访问当前登录账号。

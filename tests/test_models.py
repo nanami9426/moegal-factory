@@ -422,6 +422,35 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         await self.client.get(path + "/events")
         self.assertEqual((await self.client.get(path)).json()["context_usage"], usage)
 
+    async def test_model_visibility_is_per_account_and_does_not_filter_the_catalog(self) -> None:
+        client = self.client
+        path = "/auth/model-visibility"
+        original = (await client.get("/auth/me")).raise_for_status().json()
+        self.assertEqual(original["hidden_model_ids"], [])
+        for hidden in ([""], ["test::\x00"], list(self.options)):
+            response = await client.put(path, json={"hidden_model_ids": hidden})
+            self.assertEqual(response.status_code, 422)
+        payload = {"hidden_model_ids": [TEST_MODEL_ID]}
+        changed = (await client.put(path, json=payload)).raise_for_status().json()
+        self.assertEqual(changed, {**original, **payload})
+        self.options["test::new"] = "Test · New"
+        listing = (await client.get("/models")).raise_for_status().json()
+        self.assertEqual([model["id"] for model in listing["models"]], list(self.options))
+        self.assertEqual((await client.get("/auth/me")).json(), changed)
+
+        other = await client.post("/auth/register", json={"username": "another", "password": "test-password"})
+        self.assertEqual(other.raise_for_status().json()["hidden_model_ids"], [])
+        reset = {"hidden_model_ids": []}
+        stale = await client.put(path, json=reset, headers={"X-Moegal-User": original["id"]})
+        self.assertEqual(stale.status_code, 401)
+        await client.post("/auth/logout")
+        self.assertEqual((await client.put(path, json=reset)).status_code, 401)
+        login = await client.post("/auth/login", json={"username": "tester", "password": "test-password"})
+        self.assertEqual(login.json(), changed)
+        self.catalog_down = True
+        self.assertEqual((await client.put(path, json=reset)).json(), original)
+        self.assertEqual((await client.get("/auth/me")).json(), original)
+
     async def test_live_catalog_refresh_and_defaults(self):
         catalog = (await self.client.get("/models")).json()
         self.assertEqual(catalog["default_model"], TEST_MODEL_ID)

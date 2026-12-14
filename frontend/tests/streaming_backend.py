@@ -50,7 +50,9 @@ async def upstream(request: httpx.Request):
     global calls
     if request.url.path == "/models":
         return httpx.Response(200, json={"object": "list", "data": [
-            {"id": TEST_UPSTREAM_MODEL_ID, "created": 1, "object": "model", "owned_by": "test"}]})
+            {"id": TEST_UPSTREAM_MODEL_ID, "created": 1, "object": "model", "owned_by": "test"},
+            {"id": "second-model", "created": 1, "object": "model", "owned_by": "test"},
+        ]})
     body = json.loads(request.content)
     # 普通聊天也始终声明附件和视觉工具；仅项目聊天才有 write_file。
     has_project_write = any(tool.get("function", {}).get("name") == "write_file" for tool in body.get("tools", []))

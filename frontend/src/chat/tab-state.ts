@@ -10,7 +10,7 @@ interface TabState {
   compactRequests?: Record<string, string>
   outbox: Record<string, Submission>
   modelId?: string | null
-  modelPreview?: boolean
+  modelPreview?: boolean | "automatic"
 }
 
 export const homeDraftKey = "home"
@@ -43,7 +43,7 @@ function restoreTab(storageKey: string): TabState {
         const attachments = data.attachments && typeof data.attachments === "object" && Object.values(data.attachments).every(
           files => Array.isArray(files) && files.every(isUpload)) ? data.attachments : {}
         return { drafts: data.drafts, attachments, compactRequests, outbox: data.outbox, modelId: data.modelId,
-          modelSessionId: data.modelSessionId, modelPreview: data.modelPreview === true }
+          modelSessionId: data.modelSessionId, modelPreview: data.modelPreview === "automatic" ? "automatic" : data.modelPreview === true }
       }
     }
   } catch { /* 浏览器可能限制标签页存储。 */ }

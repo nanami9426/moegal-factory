@@ -23,26 +23,26 @@ function firstTitle(user: string) {
  * @param projects 项目删除状态，用于清理已被删除项目的聊天。
  * @param workspaceId 当前项目 ID，普通聊天为 null。
  * @param id 当前聊天 ID，没有选中聊天时为 null。
- * @param profile 是否处于个人资料页；此时没有选中聊天，但仍处理待确认提交。
+ * @param settings 是否处于设置页；此时没有选中聊天，但仍处理待确认提交。
  * @returns 当前聊天状态、历史列表和聊天相关操作。
  */
 export function useChat(
   projects: Pick<ReturnType<typeof useProjects>, "removed">,
   workspaceId: string | null,
   id: string | null,
-  profile: boolean,
+  settings: boolean,
 ) {
   const { user, request: accountFetch } = useAccount()
   const { tab, current, save, storageUnavailable } = useTabState(user.id)
   const navigate = useNavigate()
   // 异步回执和跨标签页事件需要读取此刻的地址，不能使用发起请求时的路由。
-  const route = useRef({ id, workspaceId, profile, navigate })
-  useLayoutEffect(() => { route.current = { id, workspaceId, profile, navigate } }, [id, workspaceId, profile, navigate])
+  const route = useRef({ id, workspaceId, settings, navigate })
+  useLayoutEffect(() => { route.current = { id, workspaceId, settings, navigate } }, [id, workspaceId, settings, navigate])
   const goTo = useCallback((project: string | null, session: string | null, replace = false) => {
     const from = route.current
-    // 资料页和普通聊天首页的两个 ID 都为 null，但仍须离开资料页。
-    if (!from.profile && from.id === session && from.workspaceId === project) return
-    route.current = { ...from, id: session, workspaceId: project, profile: false }
+    // 设置页和普通聊天首页的两个 ID 都为 null，但仍须离开设置页。
+    if (!from.settings && from.id === session && from.workspaceId === project) return
+    route.current = { ...from, id: session, workspaceId: project, settings: false }
     void from.navigate(chatPath(project, session), { replace })
   }, [])
   const [detail, setDetail] = useState<SessionDetail | null>(null)
@@ -294,7 +294,17 @@ export function useChat(
   const defaultId = models.catalog?.default_model
   const chosen = tab.modelSessionId === id ? tab.modelId : undefined
   const modelId = chosen === undefined ? defaultId : chosen
-  const selectedModel = models.catalog?.models.find(item => item.id === modelId)
+  // 仅对主动隐藏的模型自动切换。上游下架或请求被拒时沿用手动重选逻辑。
+  const hidden = !!modelId && user.hidden_model_ids?.includes(modelId)
+  const options = models.visibleGroups.flatMap(group => group.models)
+  const selectedModel = hidden
+    ? options.find(item => item.id === defaultId) ?? options[0]
+    : options.find(item => item.id === modelId)
+  useEffect(() => {
+    // 先等聊天快照恢复上次所选模型，避免设置页或加载中的默认值覆盖会话选择。
+    if (!hidden || !selectedModel || settings || detailStatus !== "ready" || current.current !== tab) return
+    save({ ...tab, modelSessionId: id, modelId: selectedModel.id, modelPreview: "automatic" })
+  }, [hidden, selectedModel, settings, detailStatus, current, tab, save, id])
   const key = id ?? homeDraftKey
   const draft = tab.drafts[key] ?? ""
   const error = errors[key] ?? ""
@@ -460,7 +470,9 @@ export function useChat(
     hasLiveReply: visible?.turns.some(turn => turn.status === "streaming"),
     setDraft, newChat, selectWorkspace, deleteSession, send: () => send(), retryTurn: (turn: Turn) => send(turn),
     history: { ...history, sessions: provisional.length ? byActivity([...provisional, ...history.sessions]) : history.sessions },
-    models, selectedModel, modelPreview, tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
+    models, selectedModel, modelPreview,
+    autoSwitched: tab.modelSessionId === id && tab.modelPreview === "automatic" && !modelPreview,
+    tasksLoaded: !!visible || !!unconfirmed?.create, unattachedTasks: visible?.unattached_tasks ?? [],
     selectModel: (modelId: string) => save({ ...current.current, modelSessionId: id, modelId, modelPreview: true }),
     reloadDetail: async () => { if (id && route.current.id === id) await loadDetail(id) },
   }

@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ArrowLeft, ChevronRight, Folder, FolderOpen, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
+import { ChevronRight, Folder, FolderOpen, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { SessionSummary } from "./session"
 import type { useSessions } from "./use-sessions"
 import { AccountMenu } from "@/auth/account-menu"
+import { SettingsPage } from "@/auth/SettingsPage"
 import { CreateProjectDialog } from "@/workspaces/projects"
 import type { useProjects } from "@/workspaces/use-projects"
 import { ProjectActions } from "@/workspaces/project-actions"
@@ -22,7 +23,7 @@ interface ShellProps {
   onNew: (workspaceId: string | null) => void
   onCreated: (id: string) => void
   onDelete: (id: string) => Promise<void>
-  onProfile: () => void
+  onSettings: () => void
   onReturnToChat?: () => void
   workspaceId: string | null
   projects: ReturnType<typeof useProjects>
@@ -52,7 +53,7 @@ interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fi
   onToggleProject: (id: string) => void
 }
 
-function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onProfile, projects, expanded,
+function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects, expanded,
   onToggleProject, onCreated, composerRef }: SidebarProps) {
   const navId = useId()
   const groups = new Map<string | null, SessionSummary[]>()
@@ -118,14 +119,14 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
           {historyRows(groups.get(null))}
         </section>
       </div>
-      {onCloseDrawer && <AccountMenu side="top" onProfile={() => { onCloseDrawer(); onProfile() }} />}
+      {onCloseDrawer && <AccountMenu side="top" onSettings={() => { onCloseDrawer(); onSettings() }} />}
     </nav>
   )
 }
 
-export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfile, onReturnToChat, children,
+export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettings, onReturnToChat, children,
   workspaceId, projects, composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
-  const profile = !!onReturnToChat
+  const settings = !!onReturnToChat
   const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
   const [collapsed, setCollapsed] = useState(false)
   const sidebarId = useId()
@@ -135,7 +136,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfil
   const [expanded, setExpanded] = useState(new Set<string>())
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
-  const title = profile ? "个人资料" : history.sessions.find(session => session.session_id === activeId)?.title
+  const title = history.sessions.find(session => session.session_id === activeId)?.title
 
   useEffect(() => {
     if (workspaceId) setExpanded(previous => previous.has(workspaceId) ? previous : new Set(previous).add(workspaceId))
@@ -151,8 +152,8 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfil
   }
 
   useEffect(() => {
-    if (!profile && !activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
-  }, [profile, activeId, workspaceId, drawerOpen, composerRef])
+    if (!settings && !activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
+  }, [settings, activeId, workspaceId, drawerOpen, composerRef])
 
   function startChat(id: string | null) {
     if (id) setExpanded(previous => new Set(previous).add(id))
@@ -190,7 +191,10 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfil
     return () => desktop.removeEventListener("change", onResize)
   }, [])
 
-  const sidebarProps = { history, activeId, expanded, projects, composerRef, onProfile, onToggleProject: toggleProject,
+  // 设置独占整个窗口，但保留聊天侧栏的折叠状态和已展开项目。
+  if (onReturnToChat) return <SettingsPage onReturnToChat={onReturnToChat}>{children}</SettingsPage>
+
+  const sidebarProps = { history, activeId, expanded, projects, composerRef, onSettings, onToggleProject: toggleProject,
     onCreated: projectCreated, onNew: startChat, onDelete: deleteSession }
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {
@@ -203,7 +207,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfil
             aria-label={toggleLabel} title={toggleLabel} onClick={() => setCollapsed(value => !value)}>
             {collapsed ? <PanelLeft /> : <PanelLeftClose />}
           </button>
-          {isDesktop && <AccountMenu side="right" onProfile={onProfile} />}
+          {isDesktop && <AccountMenu side="right" onSettings={onSettings} />}
         </div>
         <aside className="desktop-sidebar" id={sidebarId} hidden={collapsed}>
           <Sidebar {...sidebarProps} onHome={onHome} />
@@ -213,13 +217,9 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onProfil
             <Dialog.Trigger aria-label="打开历史侧栏" className="rail-icon mobile-only"><PanelLeft /></Dialog.Trigger>
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
             <div className="chat-toolbar">
-              {onReturnToChat ? <button type="button" className="profile-back" onClick={onReturnToChat}>
-                <ArrowLeft aria-hidden="true" />返回聊天
-              </button> : <>
-                {traceButton}
-                {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)} workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? projectName : title || "本对话"} revision={fileRevision} />}
-                {taskPanel}
-              </>}
+              {traceButton}
+              {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)} workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? projectName : title || "本对话"} revision={fileRevision} />}
+              {taskPanel}
             </div>
           </header>
           <div className="chat-workarea">{children}</div>

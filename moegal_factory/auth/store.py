@@ -19,6 +19,12 @@ class User(BaseModel):
     avatar_version: str | None = None
 
 
+class Account(User):
+    """网页账号信息。仅在返回账号信息时读取偏好，避免每个流式事件都加载模型列表。"""
+
+    hidden_model_ids: list[str]
+
+
 class DuplicateUsername(Exception):
     pass
 
@@ -95,6 +101,28 @@ class AuthStore:
         return await self.pool.fetchval("""
             SELECT png FROM user_avatars WHERE user_id=$1 AND ($2::text IS NULL OR version=$2)
         """, user_id, version)
+
+    async def account(self, user: User) -> Account:
+        hidden = await self.pool.fetchval(
+            "SELECT hidden_model_ids FROM user_model_preferences WHERE user_id=$1", user.id,
+        )
+        return Account(**user.model_dump(), hidden_model_ids=hidden or [])
+
+    async def set_hidden_models(self, user: User, hidden: list[str]) -> Account:
+        """保存隐藏名单，未配置的账号和新上线的模型默认全部显示。
+
+        Args:
+            user: 当前登录账号。
+            hidden: 用户取消勾选的完整模型 ID，空列表表示恢复默认。
+        """
+        if hidden:
+            await self.pool.execute("""
+                INSERT INTO user_model_preferences (user_id, hidden_model_ids) VALUES ($1, $2)
+                ON CONFLICT (user_id) DO UPDATE SET hidden_model_ids=EXCLUDED.hidden_model_ids
+            """, user.id, hidden)
+        else:
+            await self.pool.execute("DELETE FROM user_model_preferences WHERE user_id=$1", user.id)
+        return Account(**user.model_dump(), hidden_model_ids=hidden)
 
     async def set_avatar(self, user: User, png: bytes | None) -> User:
         """替换当前账号的头像，返回带有最新头像版本的账号信息。

@@ -6,12 +6,14 @@ export interface Account {
   id: string
   username: string
   avatar_version?: string | null
+  hidden_model_ids?: string[]
 }
 
 export const Session = createContext<{
   user: Account
   request: typeof fetch
   updateAvatar: (png: Blob | null) => Promise<void>
+  updateModelVisibility: (hidden: string[]) => Promise<void>
   logout: () => Promise<void>
 } | null>(null)
 

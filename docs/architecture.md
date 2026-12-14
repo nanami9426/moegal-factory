@@ -33,6 +33,8 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 
 配置 DeepSeek 官方密钥后，[联网工具](backend/agent/web.md)通过单独的 HTTP 客户端发送搜索词或目标网址。当前聊天模型接收搜索摘要或网页正文，浏览器通过会话快照接收[来源卡片](frontend/chat.md#联网搜索与来源)。这条链路无需启动沙箱。
 
+浏览器用[账号偏好](backend/sessions.md#模型显示偏好)过滤聊天选择框中的模型。[模型设置页](frontend/chat.md#设置模型显示)读取完整目录，向 Harness 提交隐藏项。PostgreSQL 按账号保存这些 ID，新增模型自动可见。
+
 账号头像由浏览器在本地[裁剪](frontend/chat.md#更换头像)。Harness 通过[账号头像接口](backend/sessions.md#账号头像)校验并保存到 PostgreSQL。头像独立于项目和聊天附件，删除项目或聊天不会影响头像。
 
 ## 从点击发送到收到回复

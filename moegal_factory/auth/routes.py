@@ -4,8 +4,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
+from ..models.selection import available_models, chat_catalog
 from .avatar import MAX_AVATAR_BYTES, normalize_avatar
-from .store import SESSION_SECONDS, AuthStore, DuplicateUsername, TooManyAttempts, User
+from .store import SESSION_SECONDS, Account, AuthStore, DuplicateUsername, TooManyAttempts, User
 
 COOKIE = "moegal_login"
 router = APIRouter(prefix="/auth", tags=["账号"])
@@ -18,6 +19,12 @@ class Credentials(BaseModel):
 
 class Registration(Credentials):
     password: str = Field(min_length=8, max_length=256, repr=False)
+
+
+class ModelVisibility(BaseModel):
+    hidden_model_ids: list[Annotated[str, StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=1024, pattern=r"^[^\x00]+$",
+    )]] = Field(max_length=4096)
 
 
 def current_token(request: Request) -> str:
@@ -44,17 +51,17 @@ async def set_login(request: Request, response: Response, token: str) -> None:
 
 
 @router.post("/register", status_code=201)
-async def register(body: Registration, request: Request, response: Response) -> User:
+async def register(body: Registration, request: Request, response: Response) -> Account:
     try:
         user, token = await request.app.state.auth.register(body.username, body.password)
     except DuplicateUsername:
         raise HTTPException(409, "用户名已被使用。") from None
     await set_login(request, response, token)
-    return user
+    return Account(**user.model_dump(), hidden_model_ids=[])
 
 
 @router.post("/login")
-async def login(body: Credentials, request: Request, response: Response) -> User:
+async def login(body: Credentials, request: Request, response: Response) -> Account:
     store: AuthStore = request.app.state.auth
     try:
         result = await store.login(body.username, body.password, request.client.host if request.client else "local")
@@ -64,12 +71,29 @@ async def login(body: Credentials, request: Request, response: Response) -> User
         raise HTTPException(401, "用户名或密码错误。")
     user, token = result
     await set_login(request, response, token)
-    return user
+    return await store.account(user)
 
 
 @router.get("/me")
-def me(user: CurrentUser) -> User:
-    return user
+async def me(request: Request, user: CurrentUser) -> Account:
+    return await request.app.state.auth.account(user)
+
+
+@router.put("/model-visibility", summary="设置聊天模型选择框中的隐藏项")
+async def put_model_visibility(body: ModelVisibility, request: Request, user: CurrentUser) -> Account:
+    """更新显示偏好，供应商离线时仍可保留之前隐藏的模型。
+
+    Args:
+        body: 完整隐藏名单，恢复默认时传空数组。
+        request: 提供账号存储与模型目录的请求。
+        user: 通过登录校验的账号。
+    """
+    hidden = set(body.hidden_model_ids)
+    if hidden:
+        catalog = await available_models(chat_catalog(request), refresh=False)
+        if not any(model.id not in hidden for model in catalog.models):
+            raise HTTPException(422, "请至少保留一个可用模型。")
+    return await request.app.state.auth.set_hidden_models(user, sorted(hidden))
 
 
 @router.get("/avatar", response_class=Response, responses={200: {"content": {"image/png": {}}}})
@@ -84,7 +108,7 @@ async def get_avatar(request: Request, user: CurrentUser, v: str | None = None) 
 @router.put("/avatar", openapi_extra={
     "requestBody": {"required": True, "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}},
 })
-async def put_avatar(request: Request, user: CurrentUser) -> User:
+async def put_avatar(request: Request, user: CurrentUser) -> Account:
     """接收浏览器裁剪出的 256 × 256 PNG，校验成功后替换账号头像。
 
     Args:
@@ -103,13 +127,13 @@ async def put_avatar(request: Request, user: CurrentUser) -> User:
     except ValueError:
         raise HTTPException(422, "请上传有效的 256 × 256 静态 PNG 图片。") from None
     store: AuthStore = request.app.state.auth
-    return await store.set_avatar(user, png)
+    return await store.account(await store.set_avatar(user, png))
 
 
 @router.delete("/avatar")
-async def reset_avatar(request: Request, user: CurrentUser) -> User:
+async def reset_avatar(request: Request, user: CurrentUser) -> Account:
     store: AuthStore = request.app.state.auth
-    return await store.set_avatar(user, None)
+    return await store.account(await store.set_avatar(user, None))
 
 
 @router.post("/logout", status_code=204)

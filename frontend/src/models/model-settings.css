@@ -1,0 +1,58 @@
+.model-settings { font-size: .9rem; }
+.model-description, .model-empty { color: var(--color-muted-foreground); line-height: 1.65; }
+.model-description { margin: .3rem 0 1.2rem; }
+.model-empty { padding: 2rem 0; text-align: center; }
+.model-settings-error { color: var(--color-destructive); font-size: .85rem; }
+.model-filters, .model-search, .model-settings-actions, .model-settings-actions p {
+  display: flex; align-items: center; gap: .5rem;
+}
+.model-filters { margin-bottom: .65rem; }
+.model-settings svg { width: 1rem; height: 1rem; stroke-width: 1.8; flex: none; }
+.model-search {
+  flex: 1; min-width: 0; padding: 0 .85rem; height: 2.65rem;
+  border: 1px solid var(--color-border); background: var(--color-card); border-radius: .7rem;
+}
+.model-search:focus-within { border-color: var(--color-ring); box-shadow: 0 0 0 2px var(--color-accent); }
+.model-search svg, .model-filters button { color: var(--color-muted-foreground); }
+.model-search input { width: 100%; height: 100%; min-width: 0; outline: none; }
+.model-settings button {
+  display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 500; padding: .55rem .95rem; min-height: 2.5rem; border-radius: .6rem;
+}
+.model-filters button { padding: 0; width: 2.65rem; height: 2.65rem; }
+.model-settings button:hover:not(:disabled) { background: var(--color-muted); }
+.model-settings button:disabled { opacity: .5; cursor: default; }
+.model-settings fieldset { min-width: 0; }
+.model-settings input[type="checkbox"] {
+  flex: none; width: 1rem; height: 1rem; accent-color: var(--plum); cursor: inherit;
+}
+.model-check-all, .model-check {
+  display: flex; align-items: center; min-height: 2.75rem; gap: .75rem; padding: .6rem 1rem;
+  overflow-wrap: anywhere; cursor: pointer;
+}
+.model-check-all { font-weight: 600; }
+.model-count {
+  margin-left: auto; flex: none; font-weight: 500; font-size: .81rem;
+  font-variant-numeric: tabular-nums; color: var(--color-muted-foreground);
+}
+.model-provider {
+  border: 1px solid var(--color-border); border-radius: .85rem; overflow: hidden;
+  background: var(--color-card); margin: .35rem 0 1rem;
+}
+.model-provider .model-check-all { background: #f4f1f4; }
+.model-check { padding-left: 2.75rem; border-top: 1px solid #f0eced; }
+.model-check:hover { background: var(--paper); }
+.model-settings-actions {
+  position: sticky; bottom: 0; justify-content: flex-end; flex-wrap: wrap;
+  background: var(--paper); border-top: 1px solid var(--color-border); padding: 1rem 0 1.4rem;
+  color: var(--plum);
+}
+.model-settings-actions p { margin-right: auto; font-size: .84rem; }
+.model-settings .model-save { background: var(--plum); color: white; }
+.model-settings .model-save:hover:not(:disabled) { background: #5e4476; }
+@container settings (width < 27rem) {
+  .model-settings-actions { padding-block: .75rem; }
+  .model-settings-actions p { flex-basis: 100%; }
+  .model-settings button { min-height: 2.75rem; }
+  .model-check { padding-left: 2.15rem; }
+}
