@@ -39,6 +39,7 @@ def session_summary(record: ConversationRecord, live_turns: Mapping[tuple[str, s
 def history_activity(turn: Turn, responses: Sequence[ModelResponse], task_ids: Mapping[str, str]) -> list[ToolActivity]:
     """Pair persisted calls with their actual cards, keeping the model's part order."""
     remaining = list(turn.executions)
+    web_ids = {card.id for card in turn.web_cards}
     activity = []
     text = []
     for response in responses:
@@ -57,6 +58,8 @@ def history_activity(turn: Turn, responses: Sequence[ModelResponse], task_ids: M
                         card.preamble = "\n\n".join(text)
                 elif part.tool_name == "submit_command" and part.tool_call_id in task_ids:
                     kind, card_id = "task", task_ids[part.tool_call_id]
+                elif part.tool_name in {"web_search", "web_fetch"} and part.tool_call_id in web_ids:
+                    kind, card_id = "web", part.tool_call_id
                 else:
                     continue
                 activity.append(ToolActivity(kind=kind, id=card_id, preamble="\n\n".join(text)))
@@ -74,7 +77,7 @@ def delivered_task_notices(entries: Sequence[ConversationEntry], turns: Mapping[
             continue
         count = card_counts.get(turn.id, 0)
         for part in message.parts:
-            if isinstance(part, ToolReturnPart) and part.tool_name in {"submit_command", "run_command"}:
+            if isinstance(part, ToolReturnPart) and part.tool_name in {"submit_command", "run_command", "web_search", "web_fetch"}:
                 count += 1
         card_counts[turn.id] = count
         for part in message.parts:
@@ -124,6 +127,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                     waiting_task_ids=metadata.get("moegal_waiting_task_ids", []),
                     assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""), thinking=message.thinking or "",
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
+                    web_cards=metadata.get("moegal_web_cards", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
                     created_at=metadata.get("moegal_sent_at", started[tid]),
                     timezone=metadata.get("moegal_timezone", "UTC"), sent_at=metadata.get("moegal_prompted_at"),
@@ -144,9 +148,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
         turn = live.model_copy() if live else Turn.model_validate(value)
         if live is None and turn.status == "streaming":
             turn.status, turn.error = "failed", "interrupted"
-            for card in turn.executions:
-                if card.status == "running":
-                    card.status = "interrupted"
+            turn.interrupt_tools()
         turns[tid] = turn
     context_usage = ContextUsage.from_response(*last_completion) if last_completion else None
     return SessionDetail(**summary.model_dump(), context_usage=context_usage, last_reply_model=last_user_model,

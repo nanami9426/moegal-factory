@@ -29,6 +29,7 @@ from ..harness.policy import (
 )
 from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
+from ..harness.web import DeepSeekWeb, WebCard
 from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
@@ -62,13 +63,22 @@ class Sessions:
         sandbox: 可选的沙箱协调器客户端。
         default_model_id: 未显式选模型时使用的 ID，用于重复提交校验。
         trace_secrets: 轨迹采集时需要隐藏的密钥等敏感值。
+        web: 可选的官方网页搜索和抓取客户端。
     """
 
     def __init__(
-        self, store: ChatStore, title_agent: Agent[None, str] | None, workspaces: Workspaces,
-        sandbox: httpx.AsyncClient | None = None, *, default_model_id: str, trace_secrets: Iterable[str] = (),
+        self,
+        store: ChatStore,
+        title_agent: Agent[None, str] | None,
+        workspaces: Workspaces,
+        sandbox: httpx.AsyncClient | None = None,
+        *,
+        default_model_id: str,
+        trace_secrets: Iterable[str] = (),
+        web: DeepSeekWeb | None = None,
     ) -> None:
         self.sandbox = sandbox
+        self.web = web
         self.workspaces = workspaces
         self.uploads = Uploads(workspaces.pool, workspaces.client)
         self.store = store
@@ -318,15 +328,25 @@ class Sessions:
             choice, model = await resolve_model()
 
             executions = []
+            web_cards: list[WebCard] = []
             jobs = RunJobs(self.jobs, owner, key, str(uuid4()), files, choice.id, body.message,
                            timezone=body.timezone.key) if self.sandbox else None
-            async def command_changed():
-                # 同步 /chat 也要经过会话锁，避免确认中止后才发出新的前台命令。
+            async def before_external_call() -> None:
+                # 同步 /chat 也要经过会话锁，避免确认中止后才发出新命令或联网请求。
                 async with self._edits.setdefault(key, asyncio.Lock()):
                     pass
+
+            async def web_changed(card: WebCard) -> None:
+                if card.status == "running":
+                    await before_external_call()
+                    web_cards.append(card)
+
             images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, choice.supports_images)
-            tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs, on_change=command_changed,
-                                  active_shells=self._active_shells, session_id=key, uploads=self.uploads, images=images)
+            tools = prepare_tools(
+                files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs,
+                on_change=before_external_call, active_shells=self._active_shells, session_id=key,
+                uploads=self.uploads, images=images, web=self.web, on_web_change=web_changed,
+            )
             previous = switched_from(last_user_model(conversation.messages), choice)
             run = ChatRun(
                 agent=agent,
@@ -353,7 +373,8 @@ class Sessions:
                     result = await run.reply(body.message, conversation)
                     result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
                                                 "moegal_timezone": body.timezone.key, "moegal_prompted_at": sent_at.isoformat(),
-                                                "moegal_executions": [card.model_dump() for card in executions]}
+                                                "moegal_executions": [card.model_dump() for card in executions],
+                                                "moegal_web_cards": [card.model_dump() for card in web_cards]}
                     if files and record is None:
                         result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
                     self._saving_replies.add(asyncio.current_task())
@@ -619,6 +640,7 @@ class Sessions:
                                 timezone=existing.timezone if existing else body.timezone.key,
                                 sent_at=existing.sent_at if existing else sent_at, attempt=body.attempt,
                                 created_at=existing.created_at if existing else datetime.now(UTC),
+                                web_cards=list(existing.web_cards) if existing else [],
                                 executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
                     run = self._make_run(agent, owner, key, model, files, turn, record)
                     if existing:
@@ -678,13 +700,22 @@ class Sessions:
                 turn.activity.append(ToolActivity(kind="command", id=card.id, preamble=card.preamble))
             await persist_activity()
 
+        async def web_changed(card: WebCard) -> None:
+            # 按开始时间插入，异步完成时原地更新，保留穿插的回复和其他工具位置。
+            if card.status == "running":
+                turn.web_cards.append(card)
+                turn.activity.append(ToolActivity(kind="web", id=card.id, preamble=turn.assistant))
+                turn.assistant = ""
+            await persist_activity()
+
         jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered,
                        timezone=turn.timezone) if self.sandbox else None
         images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, turn.model.supports_images, tid)
-        tools = prepare_tools(files=files, sandbox=self.sandbox, owner=owner,
-                              executions=turn.executions, on_change=changed, jobs=jobs,
-                              active_shells=self._active_shells, session_id=key, uploads=self.uploads,
-                              resuming=turn.attempt > 1, images=images)
+        tools = prepare_tools(
+            files=files, sandbox=self.sandbox, owner=owner, executions=turn.executions, on_change=changed,
+            jobs=jobs, active_shells=self._active_shells, session_id=key, uploads=self.uploads,
+            resuming=turn.attempt > 1, images=images, web=self.web, on_web_change=web_changed,
+        )
         # 用原提问时间区分“重试新消息”和“重新生成中止之前的回复”。
         context = None if turn.task_update else self._stop_context(record, turn.created_at)
         turn.resumable = True
@@ -863,6 +894,7 @@ class Sessions:
                 result.response.metadata = {
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
                     "moegal_executions": [card.model_dump() for card in turn.executions],
+                    "moegal_web_cards": [card.model_dump() for card in turn.web_cards],
                     "moegal_uploads": [f.model_dump() for f in turn.attachments],
                     "moegal_turn_id": turn.id, "moegal_attempt": turn.attempt, "moegal_sent_at": turn.created_at.isoformat(),
                     "moegal_timezone": turn.timezone, "moegal_prompted_at": (turn.sent_at or turn.created_at).isoformat(),
@@ -909,10 +941,7 @@ class Sessions:
             if turn.status != "completed":
                 turn.status = "failed"
                 turn.error = turn.error or "interrupted"
-                if turn.error == "user_stopped":
-                    for card in turn.executions:
-                        if card.status == "running":
-                            card.status = "interrupted"
+                turn.interrupt_tools()
             try:
                 await self._finish_turn(key, turn)
             except Exception as exc:

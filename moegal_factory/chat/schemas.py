@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 from ..workspaces.uploads import UploadRef
 
 from ..harness.shell import Execution
+from ..harness.web import WebCard
 from ..harness.compaction import CompactionStats
 from ..models.catalog import ModelOption
 from ..models.usage import ContextUsage
@@ -56,7 +57,7 @@ class BackgroundTask(BaseModel):
 
 
 class ToolActivity(BaseModel):
-    kind: Literal["command", "task"]
+    kind: Literal["command", "task", "web"]
     id: str
     preamble: str = ""
 
@@ -64,6 +65,7 @@ class ToolActivity(BaseModel):
 class Turn(BaseModel):
     attachments: list[UploadRef] = Field(default_factory=list)
     activity: list[ToolActivity] = Field(default_factory=list)
+    web_cards: list[WebCard] = Field(default_factory=list, exclude_if=lambda cards: not cards)
     task_update: bool = False
     waiting_for_tasks: bool = False
     waiting_task_ids: list[str] = Field(default_factory=list)
@@ -87,6 +89,12 @@ class Turn(BaseModel):
         "interrupted", "user_stopped",
         "loop_detected", "upstream_retry_exhausted", "upstream_quota_exceeded", "execution_paused",
     ] | None = None
+
+    def interrupt_tools(self) -> None:
+        """中止或重启后，未收到结果的卡片不能继续显示为运行中。"""
+        for card in (*self.executions, *self.web_cards):
+            if card.status == "running":
+                card.status = "interrupted"
 
 
 class QueuedMessage(BaseModel):

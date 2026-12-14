@@ -17,6 +17,7 @@ from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadScope, Uploads
 from .shell import Execution, ShellTurn
 from .images import ImageContext
+from .web import DeepSeekWeb, WebChanged, web_tools
 
 if TYPE_CHECKING:
     from ..chat.jobs import RunJobs
@@ -61,6 +62,8 @@ async def prepare_tools(
     uploads: Uploads | None = None,
     resuming: bool = False,
     images: ImageContext | None = None,
+    web: DeepSeekWeb | None = None,
+    on_web_change: WebChanged | None = None,
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
     toolsets: list[FunctionToolset] = []
@@ -241,6 +244,9 @@ async def prepare_tools(
                     return list(await images.snapshot(path, data))
 
         toolsets.append(image_tools)
+
+    if web is not None:
+        toolsets.append(web_tools(web, on_web_change))
 
     try:
         yield toolsets

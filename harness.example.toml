@@ -16,6 +16,7 @@ token = "CHANGE_ME"
 default_model = ""
 
 [model.DeepSeek]
+# 填入官方 Key 后，所有聊天模型都可调用按次计费的 DeepSeek 搜索和网页阅读接口。
 base_url = "https://api.deepseek.com"
 api_key = ""
 

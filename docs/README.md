@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 登录与聊天 | [个人资料](frontend/chat.md#个人资料) · [更换头像](frontend/chat.md#更换头像) · [发送、排队、中止与恢复](frontend/chat.md) | [认证、会话 API 与事件流](backend/sessions.md) · [账号头像](backend/sessions.md#账号头像) |
 | 模型与上下文 | [切换模型](frontend/chat.md#发送与切换模型) · [查看用量与手动压缩](frontend/chat.md#上下文用量与手动压缩) | [上游模型配置](operations/deployment.md#上游模型配置) · [Agent 运行与工具](backend/agent/README.md) · [压缩与上游请求示例](backend/agent/context.md) |
+| 联网搜索 | [展开搜索、读页卡片和查看来源](frontend/chat.md#联网搜索与来源) | [DeepSeek 搜索与网页阅读](backend/agent/web.md) |
 | 项目工作区 | [创建项目与预览文件](frontend/projects.md) | [文件系统、会话绑定与版本冲突](backend/filesystem/README.md) |
 | 项目记忆 | [查看与维护记忆](frontend/projects.md#项目记忆) | [Agent 自主维护与按需读取](backend/agent/memory.md) |
 | 上传素材 | [发送附件](frontend/uploads.md) · [预览与下载](frontend/uploads.md#在聊天里预览文件) · [多图参考](frontend/uploads.md#多图参考) | [上传接口、归属与恢复](backend/filesystem/uploads.md) · [图片输入与历史管理](backend/agent/context.md#图片输入与历史图片) |

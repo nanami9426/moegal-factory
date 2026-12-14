@@ -2,6 +2,8 @@
 
 鸽酱是制作游戏资产时使用的中文 Agent。基于 Pydantic AI 的 Harness 可同时接入 OpenAI Responses、DeepSeek 和其他 Chat Completions 兼容服务，提供多轮对话、项目文件、工具执行和上下文管理。
 
+配置 DeepSeek 官方地址和密钥后，所有聊天模型都能按需[搜索和阅读公开网页](docs/frontend/chat.md#联网搜索与来源)，无需开启沙箱。搜索和读页复用同一把密钥，按 DeepSeek 独立工具接口计费。[启用条件与验证](docs/backend/agent/web.md)
+
 ## 启动本地 Harness
 
 1. 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。在仓库根目录运行 `python deploy.py harness init`。

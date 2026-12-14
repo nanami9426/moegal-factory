@@ -12,6 +12,18 @@ export interface Execution {
   truncated: boolean
 }
 
+export interface WebCard {
+  id: string
+  kind: "search" | "fetch"
+  status: "running" | "completed" | "interrupted" | "failed"
+  queries: string[]
+  sources: { url: string; title: string; snippet: string }[]
+  warnings: string[]
+  error: string | null
+  characters: number
+  truncated: boolean
+}
+
 export interface TaskNotice {
   at: string
   turn_id: string | null
@@ -61,7 +73,8 @@ export function isUpload(value: unknown): value is UploadRef {
 export interface Turn {
   attachments?: UploadRef[]
   created_at?: string
-  activity?: { kind: "command" | "task"; id: string; preamble: string }[]
+  activity?: { kind: "command" | "task" | "web"; id: string; preamble: string }[]
+  web_cards?: WebCard[]
   task_update?: boolean
   waiting_for_tasks?: boolean
   waiting_task_ids?: string[]

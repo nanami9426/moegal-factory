@@ -6,6 +6,7 @@ import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
 import { FilePreview } from "@/workspaces/file-preview"
 import type { ModelOption } from "@/models/use-model-catalog"
 import { CommandActivity } from "./command-activity"
+import { WebActivity } from "./web-activity"
 import { TaskActivity } from "./task-activity"
 import { CopyButton } from "./copy-button"
 import { Monogram } from "@/components/monogram"
@@ -50,7 +51,8 @@ function ReplyProgress({ since }: { since?: string | null }) {
 function ThinkingProcess({ turn }: { turn: Turn }) {
   const contentId = useId()
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
-  const waiting = turn.status === "streaming" && !turn.assistant && !turn.executions?.length && !turn.tasks?.length
+  const waiting = turn.status === "streaming" && !turn.assistant && !turn.executions?.length
+    && !turn.tasks?.length && !turn.web_cards?.length
   if (!turn.thinking?.trim()) {
     return waiting ? <div role="status"><ReplyProgress since={turn.thinking_started_at} /></div> : null
   }
@@ -80,9 +82,11 @@ function TurnContent({ turn, onShow }: {
 }) {
   const commands = turn.executions ?? []
   const tasks = turn.tasks ?? []
+  const web = turn.web_cards ?? []
   const order = turn.activity ?? []
   const byId = new Map(commands.map(card => [card.id, card]))
   const tasksById = new Map(tasks.map(task => [task.id, task]))
+  const webById = new Map(web.map(card => [card.id, card]))
   // Older interrupted turns may have cards without a saved position.
   const placed = new Set(order.map(item => item.id))
   const items = [...order,
@@ -94,20 +98,24 @@ function TurnContent({ turn, onShow }: {
     <>
       {legacyPartial && turn.assistant && <ReplyText text={turn.assistant} />}
       {items.length > 0 && (
-        <ul className="command-list" aria-label="命令执行记录">
+        <ul className="command-list" aria-label={web.length ? "工具调用记录" : "命令执行记录"}>
           {items.map(item => {
             const command = item.kind === "command" ? byId.get(item.id) : undefined
             const task = item.kind === "task" ? tasksById.get(item.id) : undefined
-            return <li key={item.id}>
+            const page = item.kind === "web" ? webById.get(item.id) : undefined
+            return <li key={item.kind + item.id}>
               {item.preamble && <ReplyText text={item.preamble} />}
               {command && <CommandActivity execution={command} />}
               {task && <TaskActivity task={task} onShow={onShow} />}
+              {page && <WebActivity card={page} />}
             </li>
           })}
         </ul>
       )}
       {turn.status === "streaming" && !turn.assistant && items.at(-1)?.kind === "command" && commands.at(-1)?.status !== "running"
         && <div className="thinking" role="status">正在根据命令结果回答…</div>}
+      {turn.status === "streaming" && !turn.assistant && items.at(-1)?.kind === "web" && !web.some(c => c.status === "running")
+        && <div className="thinking" role="status">正在整理网页资料…</div>}
       {!legacyPartial && turn.assistant && <ReplyText text={turn.assistant} streaming={turn.status === "streaming"} />}
       {turn.assistant && <CopyButton label="复制回答" text={turn.assistant} />}
     </>

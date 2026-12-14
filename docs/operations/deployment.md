@@ -62,6 +62,8 @@ api_key = ""
 
 `base_url` 保留服务要求的 `/v1` 等前缀，不附加 `/models`、`/responses` 或 `/chat/completions`。`api_key` 只保存在服务端，留空时不启用该供应商。全部留空时其他服务仍可启动。`default_model` 格式为 `供应商名称::模型ID`，指向已启用的供应商。配置的模型不在目录中时，网页选择首个可用模型。未指定模型的直接 API 调用仍尝试配置的默认模型。
 
+**联网费用与数据去向**　上例填入 DeepSeek 官方密钥后，重启 Harness 会自动为所有聊天模型启用[网页搜索和阅读](../backend/agent/web.md)。Harness 需能通过 HTTPS 访问 `api.deepseek.com`。搜索词和待阅读的网址会发给 DeepSeek，查询和读页分别计费，同一轮可以发起多次。中转站地址不会触发自动启用。验证时可选另一个供应商的模型，发送「搜索 Python 官方文档并阅读 TaskGroup 的说明，附来源」。
+
 ### 同时接入多个供应商
 
 所有供应商同级。新增通用兼容服务只需追加另一个表（例如 `[model.Gateway]`），填写地址和 Key。表名使用字母、数字、下划线和连字符，不区分大小写；`OpenAI`、`DeepSeek` 自动选择对应专用适配器，其他表名使用通用 OpenAI 兼容适配器。重启后网页按 OpenAI、DeepSeek、其他供应商分组展示模型。

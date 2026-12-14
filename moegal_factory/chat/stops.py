@@ -64,9 +64,7 @@ async def begin_stop(db, record, operation, turns, interrupted, shells, selectin
     for turn in turns:
         saved = turn.model_copy(deep=True)
         saved.status, saved.error = "failed", "user_stopped"
-        for card in saved.executions:
-            if card.status == "running":
-                card.status = "interrupted"
+        saved.interrupt_tools()
         metadata.setdefault("moegal_turns", {})[turn.id] = saved.model_dump(mode="json")
     jobs = await db.fetch("""UPDATE moegal_jobs SET cancel_requested=true WHERE session_id=$1 AND owner=$2
         AND NOT discarded AND state=ANY($3::text[]) RETURNING id""", key, record.scope, list(ACTIVE))

@@ -19,6 +19,7 @@ flowchart LR
     Sessions --> DB[("PostgreSQL")]
     Jobs --> DB
     Agent -->|"Responses 或 Chat Completions"| Model["一个或多个上游模型服务"]
+    Agent -->|"web_search 和 web_fetch"| Web["DeepSeek Search 和 Fetch API"]
     Files --> FS["Filesystem 网关"]
     Agent -->|"前台命令"| SB["Sandbox 节点"]
     Jobs -->|"提交与轮询"| SB
@@ -29,6 +30,8 @@ flowchart LR
 ```
 
 Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 `/responses`，DeepSeek 和其他供应商的请求发往 `/chat/completions`。两条链路共用本地历史、工具、压缩和轨迹，网页通过同一套会话接口收发消息。[上游模型配置](operations/deployment.md#上游模型配置)
+
+配置 DeepSeek 官方密钥后，[联网工具](backend/agent/web.md)通过单独的 HTTP 客户端发送搜索词或目标网址。当前聊天模型接收搜索摘要或网页正文，浏览器通过会话快照接收[来源卡片](frontend/chat.md#联网搜索与来源)。这条链路无需启动沙箱。
 
 账号头像由浏览器在本地[裁剪](frontend/chat.md#更换头像)。Harness 通过[账号头像接口](backend/sessions.md#账号头像)校验并保存到 PostgreSQL。头像独立于项目和聊天附件，删除项目或聊天不会影响头像。
 

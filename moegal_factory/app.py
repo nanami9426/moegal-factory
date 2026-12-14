@@ -23,6 +23,7 @@ from .tunnel import open_tunnel
 from .database import initialize
 from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
+from .harness.web import open_web
 from .http import install_http_handlers
 from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
@@ -131,10 +132,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         store = ChatStore(pool)
         await store.install_guard()
         sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox)) if settings.sandbox.enabled else None
+        web_client = await stack.enter_async_context(open_web(settings.model))
         secrets = (*(item.api_key for item in settings.model.providers.values()),
                    settings.filesystem.token, settings.sandbox.token, settings.database.dsn)
         sessions = Sessions(store, title_agent, app.state.workspaces, sandbox, default_model_id=settings.model.default_model,
-                            trace_secrets=[value.get_secret_value() for value in secrets])
+                            trace_secrets=[value.get_secret_value() for value in secrets], web=web_client)
         await sessions.traces.install()
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))

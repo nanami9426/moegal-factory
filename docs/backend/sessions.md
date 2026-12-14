@@ -44,6 +44,8 @@ SDK 或上游拒绝模型请求参数时，网页轮次返回 `status: "failed"`
 
 订阅 `GET /sessions/{id}/events` 首先收到 `snapshot`。随后 `thinking_delta` 和 `delta` 分别携带 `turn_id` 和新增的思考或正文 `text`。开始思考的快照含 `thinking_started_at`，完成、失败和标题更新也会产生快照。客户端重连后可从快照恢复已生成的部分。服务进程重启导致生成中断时，已保存的提问支持原处重试。[SSE 输出](../../moegal_factory/chat/events.py) · [流式测试](../../tests/test_streaming.py)
 
+联网开始和结束时，快照中的 `turns[].web_cards` 会更新。`activity` 里 `kind` 为 `web` 的条目通过 `id` 关联卡片，`preamble` 保存卡片前的回复。搜索卡片包含关键词和来源短摘要，阅读卡片包含链接、已读取字符数和截断标记。调用 `POST /chat` 后也能从会话详情读取这些卡片。[联网工具](agent/web.md) · [历史组装](../../moegal_factory/chat/history.py)
+
 ## 排队、中止与删除
 
 | 操作 | 接口与结果 |
