@@ -16,4 +16,4 @@
 
 - [项目 Wiki](docs/README.md) 。
 - 登录后点左下角头像，选择「设置」。在[个人资料](docs/frontend/chat.md#个人资料)里查看用户名或[更换头像](docs/frontend/chat.md#更换头像)，在[模型](docs/frontend/chat.md#设置模型显示)里勾选聊天时要显示的模型。新账号和新增模型默认全选。
-- 点输入栏的模型名，在同一菜单里[切换模型](docs/frontend/chat.md#发送与切换模型)或调整[推理等级](docs/frontend/chat.md#选择思考强度)。按钮会显示当前选择，例如「GPT-6 Astra · High」。账号分别记住每个模型的档位。
+- 点输入栏的模型名，在同一菜单里[切换模型](docs/frontend/chat.md#发送与切换模型)或调整[推理等级](docs/frontend/chat.md#选择思考强度)。按钮只显示模型名，点开菜单可查看当前推理等级。账号分别记住每个模型的档位。

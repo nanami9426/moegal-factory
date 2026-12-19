@@ -71,7 +71,6 @@ export function ModelSelector({
   }
 
   const active = sections.find(section => section.key === view)
-  const summary = strength ? `${name} · ${strength}` : name
   return (
     <DropdownMenu onOpenChange={open => {
       if (!open) return
@@ -80,13 +79,12 @@ export function ModelSelector({
     }}>
       <DropdownMenuTrigger
         disabled={disabled || savingEffort}
-        title={summary}
+        title={name}
+        data-has-effort={strength ? "" : undefined}
         aria-label={selected ? `选择模型，当前为 ${name}${strength ? `，推理等级 ${strength}` : ""}` : "选择模型"}
         render={<InputGroupButton size="sm" className="composer-picker model-picker" />}
       >
         <span>{name}</span>
-        {strength && <span className="picker-level"> · {effort ? strength
-          : <>默认<span className="picker-default">{defaultLevel}</span></>}</span>}
         {savingEffort ? <LoaderCircle className="spinner" aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
       </DropdownMenuTrigger>
       <DropdownMenuContent className="model-menu picker-menu" side="top" sideOffset={6} align="start"

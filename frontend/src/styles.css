@@ -186,7 +186,6 @@ button.composer-picker:hover, button.composer-picker[aria-expanded=true] { backg
 .model-menu [role=menuitemradio]:is([data-highlighted], :focus) { background: #f1ebf4; }
 .model-menu [data-slot=dropdown-menu-radio-item-indicator] { color: var(--plum); }
 button.model-picker { gap: .3rem; }
-.model-picker .picker-level { flex: none; color: #75667e; }
 .model-menu.picker-menu { width: min(18.4rem, calc(100vw - 1.5rem)); padding: .2rem; }
 .model-menu.picker-options { min-width: 11rem; }
 .picker-menu .picker-row, .picker-menu .picker-back {
@@ -203,12 +202,11 @@ button.model-picker { gap: .3rem; }
 .picker-menu :is(.picker-row, .picker-back):is([data-highlighted], [data-popup-open], :focus) { background: #f1ebf4; }
 .project-choice .ordinary-chat-icon { display: none; }
 @media (width < 520px) {
-  .model-picker .picker-default { display: none; }
-  .composer-tools:has(.picker-level) { gap: .1rem; padding-inline: .3rem; }
-  .composer-tools:has(.picker-level) .composer-picker { padding-inline: .28rem; gap: .18rem; }
-  .composer-tools:has(.picker-level) .project-choice { flex: none; max-width: 22%; }
-  .composer-tools:has(.picker-level) .ordinary-chat-icon { display: block; width: 1rem; }
-  .composer-tools:has(.picker-level) .ordinary-chat-icon + span { display: none; }
+  .composer-tools:has([data-has-effort]) { gap: .1rem; padding-inline: .3rem; }
+  .composer-tools:has([data-has-effort]) .composer-picker { padding-inline: .28rem; gap: .18rem; }
+  .composer-tools:has([data-has-effort]) .project-choice { flex: none; max-width: 22%; }
+  .composer-tools:has([data-has-effort]) .ordinary-chat-icon { display: block; width: 1rem; }
+  .composer-tools:has([data-has-effort]) .ordinary-chat-icon + span { display: none; }
 }
 button.send-button {
   display: grid; flex: none; place-items: center; width: 2.28rem; height: 2.28rem; padding: 0;
