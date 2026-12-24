@@ -122,6 +122,6 @@ PY
 
 启用沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。项目使用 `/quota`，普通聊天使用 `/session-quota`。每个项目和每个普通聊天的工作目录都有独立的 XFS 配额。普通聊天上传原件仍由 Harness 单独计算容量。
 
-项目和普通聊天的[租约](locking.py)分别保存在卷根目录的 `.leases/` 和 `.sessions/.leases/`。前台命令占用期间文件访问可能返回 409，后台命令与文件面板可同时访问工作区。删除时需等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)
+项目和普通聊天的[租约](locking.py)分别保存在卷根目录的 `.leases/` 和 `.sessions/.leases/`。前台命令占用期间，网页和其他轮次通过网关访问工作区可能返回 409。同轮 Agent 的文件工具在[已有容器内操作](../sandbox_service/README.md#同一轮里交替执行命令和文件工具)。网关和容器共用[文件版本与文本写入](disk.py)以及[目录操作](disk_operations.py)，改动这些模块后也要重建沙箱镜像。后台命令与文件面板可同时读取工作区。删除时需等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)
 
 升级时按[上传原件与升级](#上传原件与升级)的顺序更新三个服务。Sandbox 和 Filesystem 的鉴权 `GET /health` 应在 `capabilities` 中包含 `session_workspaces`。Filesystem 还需包含 `workspace_files`，运行 `python3 deploy.py filesystem status` 可检查当前版本是否支持文件管理。验证时在普通聊天执行 `printf 'ok' > check.txt`，下一轮执行 `cat check.txt`，应看到 `ok`。其他聊天不应出现这个文件。以前已随临时沙箱回收的文件无法恢复。

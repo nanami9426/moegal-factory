@@ -28,7 +28,17 @@
 
 [节点](../../../sandbox_service/workspace.py)把普通聊天的会话目录或项目的共享目录挂到容器的 `/workspace`。前台轮次和后台任务各有自己的容器，能读写同一工作目录。容器回收后，文件仍可从[文件面板](../../frontend/projects.md)打开。没有项目或会话编号的旧版内部请求仍使用临时目录。
 
-两种工作区的前台沙箱都持有文件网关的独占租约，直到本轮沙箱释放。这期间文件面板可能提示工作区正在使用，Agent 应通过 `run_command` 完成本轮剩余的文件操作。模型使用 `read_image` 观察渲染结果时也通过同一沙箱的只读接口取得图片字节，不绕过租约，不经过截断的 stdout。后台任务可以与前台命令或文件面板同时读取目录。通过面板或 `manage_file` 修改目录、上传普通文件时，须先等占用该目录的前后台沙箱退出。删除会话目录或项目时，需要等所有挂载都释放。[文件网关锁](../../../filesystem_service/locking.py) · [工作区删除流程](../filesystem/README.md#会话绑定与项目删除)
+前台沙箱持有工作区的独占租约，直到本轮沙箱释放。文件面板和其他会话在这期间可能看到「当前沙箱正在使用工作区」。后台命令仍可读取同一目录。修改目录的 `manage_file` 需等后台任务退出。通过面板管理普通文件或删除整个工作区，须等所有挂载释放。[文件网关锁](../../../filesystem_service/locking.py) · [工作区删除流程](../filesystem/README.md#会话绑定与项目删除)
+
+### 命令之后继续用文件工具
+
+在同一轮回复中，Agent 可以先用 `run_command` 处理素材，再用 `list_directory` 查看结果，用 `write_file` 保存说明。普通聊天和项目采用相同的路由。
+
+1. 第一条前台命令前，云端文件工具访问 Filesystem。只写文本时无需启动容器。
+2. 命令启动容器后，[Harness](../../../moegal_factory/harness/tools.py) 为本轮的文件调用绑定 [ShellTurn](../../../moegal_factory/harness/shell.py)。[节点](../../../sandbox_service/app.py)核对账号、项目、会话、轮次、挂载和独占标记，在同一个容器内执行[文件工具](../../../sandbox_service/turn_files.py)。读取图片仍用该容器的专用只读接口。
+3. 命令和文件操作依次执行。轮次已关闭或执行结果不明确时，不会改用网关重放写入。新一轮可再次从工作区读取已保存的文件。
+
+[工具分流测试](../../../tests/test_turn_routing.py) · [真实节点验证](../../../sandbox_service/README.md#同一轮里交替执行命令和文件工具)
 
 上传原件位于独立目录，沙箱将它只读挂载到 `/workspace/user_upload/`。例如，在云端普通聊天执行 `cp user_upload/模型.glb 副本.glb`，下一轮执行 `ls -l 副本.glb` 可查看副本。删除这段普通聊天会一并清理原件和副本。[挂载与校验](../../../sandbox_service/runtime.py) · [原件归属与生命周期](../filesystem/uploads.md)
 

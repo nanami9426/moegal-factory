@@ -10,6 +10,7 @@ from filesystem_service.contracts import WorkspaceError
 
 from ..environment import ExecutionEnvironment
 from ..jobs.windows import WindowsCommands
+from ..workspaces.client import TurnAction
 
 
 class Execution(BaseModel):
@@ -130,6 +131,8 @@ class ShellTurn(CommandTurn):
         self.client = client
         self.register = register
         self.path = f"/turns/{owner}/{uuid4()}"
+        self.closed = False
+        self._ready = False
 
     async def _submit(self, card: Execution) -> httpx.Response:
         """等待节点分配名额，始终使用同一命令 ID。
@@ -157,6 +160,9 @@ class ShellTurn(CommandTurn):
             await asyncio.sleep(delay)
 
     async def _dispatch(self, card: Execution) -> Execution:
+        self._ready = False
+        if self.closed:
+            raise WorkspaceError(410, "本轮沙箱已关闭。")
         if self.register:
             await self.register()
             self.register = None
@@ -167,8 +173,11 @@ class ShellTurn(CommandTurn):
                 "command": card.command, "description": card.description, "preamble": card.preamble,
             })
             self.uncertain = card.status in ("interrupted", "failed")
+            self._ready = card.status == "completed"
         else:
             card.status = "failed"
+            if r.status_code == 410:
+                self.closed = True
             card.stderr = {409: "沙箱请求冲突。", 410: "本轮沙箱已关闭。",
                            429: "沙箱执行次数已达上限。", 404: "工作区不存在。"}.get(r.status_code, "沙箱不可用。")
             if r.status_code == 409:
@@ -182,6 +191,7 @@ class ShellTurn(CommandTurn):
         return card
 
     async def close(self) -> None:
+        self.closed = True
         if self.started:
             try:
                 r = await self.client.delete(self.path, timeout=15)
@@ -189,14 +199,49 @@ class ShellTurn(CommandTurn):
             except httpx.HTTPError:
                 logging.getLogger(__name__).warning("Sandbox cleanup deferred to the server lease")
 
+    async def file_request(self, action: TurnAction, path: str, **fields: object) -> object:
+        """在本轮已确认启动的前台沙箱内操作文件，不隐式开新沙箱或重试写入。
+
+        Args:
+            action: 文件工具动作。
+            path: 当前工作区内的相对路径。
+            **fields: 动作参数，如文本版本、字节范围或已校验的管理操作。
+        """
+        if self.closed or not self._ready or self.uncertain:
+            raise WorkspaceError(410, "本轮沙箱未能启动或已关闭，不能继续操作工作区。")
+        body = {
+            **fields, "action": action, "path": path, "project": self.project, "session": self.session_id or None,
+        }
+        try:
+            response = await self.client.post(self.path + "/files", json=body, timeout=45)
+        except httpx.RequestError:
+            raise WorkspaceError(503, "未收到沙箱文件操作结果，请先核对工作区。") from None
+        if response.status_code == 410:
+            self.closed = True
+        try:
+            data = response.json()
+        except ValueError:
+            raise WorkspaceError(503, "沙箱文件接口返回了无效响应。") from None
+        if response.status_code != 200:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            message = detail if isinstance(detail, str) and detail else "沙箱文件操作失败。"
+            raise WorkspaceError(response.status_code, message)
+        if action in ("delete_memory_file", "manage_file") and data != {}:
+            raise WorkspaceError(503, "未收到沙箱文件操作结果，请先核对工作区。")
+        return data
+
     async def read_image(self, path: str) -> bytes:
         if not self.started:
             raise WorkspaceError(404, "当前轮次尚未启动沙箱。")
+        if self.closed or self.uncertain:
+            raise WorkspaceError(410, "本轮沙箱已关闭。")
         try:
             response = await self.client.get(self.path + "/image", params={"path": path}, timeout=30)
         except httpx.RequestError:
             raise WorkspaceError(503, "暂时无法读取沙箱图片。") from None
         if not response.is_success:
+            if response.status_code == 410:
+                self.closed = True
             raise WorkspaceError(response.status_code, "沙箱图片不存在、不可读取或超过大小上限。")
         return response.content
 

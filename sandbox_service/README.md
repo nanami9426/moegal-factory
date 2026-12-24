@@ -11,6 +11,12 @@
 
 当前台名额已满或工作区被占用时，节点返回带 `Retry-After` 的 HTTP 409。Harness 在最多 5 分钟内用原命令编号再次申请。命令登记后的冲突或网络中断不会触发自动重发。前台沙箱从首次获得名额起每轮最多 5 分钟、16 条命令，每条最多 60 秒，每个账号每小时最多 60 条。每条命令从 `/workspace` 启动 Bash，内置 Python 3.11 和 curl。stdout、stderr 各保留前 8 KiB。
 
+## 同一轮里交替执行命令和文件工具
+
+例如，Agent 用 `run_command` 建立目录后调用 `write_file` 保存项目记忆。[协调器](app.py)通过内部 `POST /turns/{owner}/{turn}/files` 核对账号、项目、会话、有效期和独占标记，随后在当前容器内调用[文件程序](turn_files.py)。文件操作与命令串行，不消耗命令次数。目录管理还要求没有后台任务挂载。容器回收后，后续请求不能再使用旧轮次。
+
+[安装器](install.py)离线构建镜像时，仅向 Docker 提交 Dockerfile、容器文件程序及两个共享模块 [disk.py](../filesystem_service/disk.py) 和 [disk_operations.py](../filesystem_service/disk_operations.py)。更新这些文件时，在任务排空后运行 `sudo python3 deploy.py sandbox install` 重建镜像并更新协调器。运行 `python3 deploy.py sandbox status` 核对 `turn_files` 能力及镜像标签，再用 `sudo sandbox_service/.venv/bin/python -m sandbox_service.smoke` 验证同轮写入、外部访问冲突和跨轮读取。
+
 Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=render.png` 观察正在使用的前台沙箱中的图片。路径限于 `/workspace` 内的普通文件，不跟随链接，不通过文本命令输出传输图片；原件上限 32 MiB。调用不新建容器，节点核对轮次归属、有效期、容器身份和挂载后才读取。升级视觉工具需同步更新 Sandbox、Harness 和 Filesystem。[视觉 Agent 工具](../docs/backend/agent/README.md#本轮有哪些工具)
 
 耗时命令使用 `submit_command(command, description)`。每个任务有独立容器，网络模式与前台命令一致。前后台容器读写同一工作目录，可通过文件交接结果。同时处理多个任务时应选用不同输出路径，避免相互覆盖。节点默认允许 10 个后台任务并行，超出后按提交顺序排队。可在 `[sandbox]` 设置 `background_slots` 和 `background_seconds`，后者默认 3600 秒，从命令开始执行算起。

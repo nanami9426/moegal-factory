@@ -154,6 +154,8 @@ def http_status(
                 raise ValueError("Filesystem 已连通，但未声明文件管理和分段下载支持，请更新 Filesystem 服务。")
             if service == "sandbox" and "background_jobs" not in capabilities:
                 raise ValueError("Sandbox 已连通，但节点未声明后台任务接口，请更新 Sandbox 服务。")
+            if service == "sandbox" and "turn_files" not in capabilities:
+                raise ValueError("Sandbox 缺少轮次文件接口，请更新 Sandbox 服务并重建运行镜像。")
         return response.status
     finally:
         connection.close()

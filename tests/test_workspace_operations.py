@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -16,8 +16,36 @@ import httpx
 
 from filesystem_service.app import create_app
 from filesystem_service.contracts import Kind, file_version
+from filesystem_service.disk import WorkspaceError
+from filesystem_service.disk_operations import apply_operation, open_regular_file
 from filesystem_service.files import upload_folder
 from filesystem_service.uploads import MAX_UPLOAD
+
+
+class DiskOperationsTests(TestCase):
+    def test_container_operations_without_gateway_or_schema(self) -> None:
+        """从沙箱挂载布局直接调用磁盘层，错误参数不能触发移动或递归删除。"""
+        root = Path(self.enterContext(TemporaryDirectory()))
+        uploads = root / "user_upload"
+        uploads.mkdir()
+        (uploads / "mesh.bin").write_bytes(b"mesh")
+        apply_operation(root, uploads, action="mkdir", path="models")
+        apply_operation(root, uploads, action="copy", path="user_upload/mesh.bin", destination="models/a")
+        for operation, status in (
+            (dict(action="unexpected", path="models", destination="moved"), 422),
+            (dict(action="delete", path="models", recursive="false"), 422),
+            (dict(action="delete", path="models"), 409),
+            (dict(action="move", path="models/a", destination="memory/a"), 403),
+            (dict(action="delete", path="user_upload/mesh.bin"), 403),
+            (dict(action="copy", path="models/a", destination="../outside"), 422),
+        ):
+            with self.subTest(operation=operation), self.assertRaises(WorkspaceError) as error:
+                apply_operation(root, uploads, **operation)
+            self.assertEqual(error.exception.status, status)
+        with open_regular_file(root / "models/a") as stream:
+            self.assertEqual(stream.read(), b"mesh")
+        apply_operation(root, uploads, action="delete", path="models", recursive=True)
+        self.assertEqual((uploads / "mesh.bin").read_bytes(), b"mesh")
 
 
 class WorkspaceOperationsTests(IsolatedAsyncioTestCase):
@@ -192,7 +220,7 @@ class WorkspaceOperationsTests(IsolatedAsyncioTestCase):
         await self.change("mkdir", "tree")
         await self.put_file("tree/a", b"a", size=1)
         await self.put_file("tree/b", b"b", size=1)
-        with patch("filesystem_service.operations.os.fsync", side_effect=[None, OSError(errno.EDQUOT, "quota")]):
+        with patch("filesystem_service.disk_operations.os.fsync", side_effect=[None, OSError(errno.EDQUOT, "quota")]):
             await self.change("copy", "tree", "partial", status=413)
         with patch("filesystem_service.operations.os.fsync", side_effect=OSError(errno.ENOSPC, "full")):
             await self.put_file("file", b"x", size=1, status=413)

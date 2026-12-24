@@ -129,6 +129,10 @@ def main():
         assert not (private / "not-allowed").exists()
         assert gateway.delete(session_url).status_code == 409
         assert client.get(initial + "/image", params={"path": "render.png"}).content == base64.b64decode(image)
+        read = {"action": "read_file", "session": example_session, "path": "first.txt"}
+        assert client.post(initial + "/files", json=read).raise_for_status().json()["content"] == "persistent\n"
+        wrong = {**read, "path": "memory/MEMORY.md", "action": "write_file", "content": "forbidden"}
+        assert client.post(initial + "/files", json=wrong).status_code == 403
         conflict = execute(new(owner), "true", session=example_session)
         assert conflict.status_code == 409 and "Retry-After" in conflict.headers
         quota = execute(initial, f"fallocate -l {config.project_mib + 1}M over-limit", session=example_session).json()
@@ -157,8 +161,32 @@ def main():
         assert execute(reading, "cat first.txt", session=example_session).json()["stdout"] == "persistent\n"
         assert execute(reading, check_original, session=example_session).json()["exit_code"] == 0
         close(reading)
+        # 设备号在 gVisor 内会改变。命令前取得的管理版本在内容未变时仍然有效。
+        query = {"path": "copied"}
+        meta = gateway.get(session_url + "/file-info", params=query).raise_for_status().json()
+        editing = new(owner)
+        assert execute(editing, "pwd", session=example_session).json()["exit_code"] == 0
+        copy = dict(action="copy", path="copied", destination="second.txt", expected_version=meta["version"])
+        request = dict(action="manage_file", session=example_session, path="copied", operation=copy)
+        client.post(editing + "/files", json=request).raise_for_status()
+        assert execute(editing, "echo added >> copied", session=example_session).json()["exit_code"] == 0
+        copy["destination"] = "third.txt"
+        assert client.post(editing + "/files", json=request).status_code == 409
+        close(editing)
         persistent = new(owner)
         assert execute(persistent, check_original, project).json()["exit_code"] == 0
+        # 复现先由命令建目录、再由同轮工具写记忆。网关仍应拒绝外部访问。
+        assert execute(persistent, "mkdir -p memory", project).json()["exit_code"] == 0
+        memory = {"project": project, "path": "memory/MEMORY.md", "action": "write_file", "content": "记忆索引"}
+        endpoint = persistent + "/files"
+        assert gateway.get(f"/workspaces/{owner}/{project}/files").status_code == 409
+        saved = client.post(endpoint, json=memory).raise_for_status().json()
+        assert client.post(endpoint, json=memory).status_code == 409
+        query = {"project": project, "path": memory["path"], "action": "read_file"}
+        assert client.post(endpoint, json=query).raise_for_status().json() == {**saved, "content": memory["content"]}
+        assert execute(persistent, "cat memory/MEMORY.md", project).json()["stdout"] == memory["content"]
+        assert client.post(endpoint, json={**memory, "path": "user_upload/original.bin"}).status_code == 403
+        assert client.post(endpoint, json={**query, "project": foreign}).status_code == 404
         again = new(owner)
         next_call = str(uuid4())
         read_saved = "cat result; rm result"
@@ -184,6 +212,9 @@ def main():
         quota = execute(persistent, f"fallocate -l {config.project_mib + 1}M over-limit", project).json()
         assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
         close(persistent)
+        assert client.post(endpoint, json=query).status_code == 410
+        stored = gateway.get(f"/workspaces/{owner}/{project}/file", params={"path": memory["path"]})
+        assert stored.raise_for_status().json()["version"] == saved["version"]
         assert execute(again, read_saved, project, next_call).json()["stdout"] == "saved\n"
         close(again)
         body = {"session": str(uuid4()), "command": check_original + "; echo started; while [ ! -e release ]; do sleep 0.1; done; cat release",
@@ -240,7 +271,8 @@ def main():
         gateway.delete(f"/workspaces/{owner}/{project}").raise_for_status()
         assert not paths[0].exists() and not shared.parent.exists()
         paths[0].parent.rmdir()
-        print("PASS  authentication, persistent sessions, session and project uploads, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
+        print("PASS  authentication, persistent sessions, session and project uploads, temporary isolation, turn reuse, "
+              "turn file tools, memory persistence, cross-owner rejection, live bind mount, "
               f"quota enforcement, idempotency, network mode {config.network_mode}, output bound, cleanup")
     finally:
         client.delete(background, params={"discard": True}).raise_for_status()

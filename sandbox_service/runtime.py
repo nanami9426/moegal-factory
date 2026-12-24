@@ -63,10 +63,15 @@ class Runtime:
         quota_volume(self.config.root)
         info = json.loads(output("docker", "info", "--format", "{{json .}}"))
         quota_volume(Path(info["DockerRootDir"]))
-        image_user = output("docker", "image", "inspect", "--format", "{{.Config.User}}", self.config.image)
+        image = output(
+            "docker", "image", "inspect", "--format",
+            '{{.Config.User}} {{index .Config.Labels "moegal.turn-files"}}', self.config.image,
+        )
+        if image != f"{self.identity} 1":
+            raise RuntimeError("Sandbox image user or turn-files label is invalid. Run python3 deploy.py sandbox install.")
         args = info["Runtimes"].get("runsc", {}).get("runtimeArgs", [])
         if (info["Driver"] != "overlay2" or args != runtime_args(args)
-                or image_user != self.identity or self.uid == 0):
+                or self.uid == 0):
             raise RuntimeError("Docker storage, gVisor runtime or sandbox image user is misconfigured")
 
     def workspace(
@@ -177,6 +182,47 @@ class Runtime:
                 or sorted(mounts) != sorted(expected)):
             raise RuntimeError("Sandbox failed runtime isolation checks")
         return ids[0]
+
+    async def workspace_file(self, container: str, request: dict) -> dict:
+        """使用固定的容器内程序读写工作区。轮次协调器负责限时和异常时回收容器。
+
+        Args:
+            container: 已核对身份、运行状态和挂载的容器 ID。
+            request: 通过文件工具参数校验的 JSON 对象，包含节点确定的工作区类型。
+        """
+        payload = json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "exec", "-i", "--user", self.identity, "--workdir", "/workspace", container,
+            "python3", "-I", "-B", "-S", "/opt/moegal/turn_files.py",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        try:
+            # 用户路径和文件内容只走标准输入，不出现在命令行或宿主机文件系统中。
+            proc.stdin.write(payload)
+            await proc.stdin.drain()
+            proc.stdin.close()
+            try:
+                await proc.stdout.readexactly(8 * 1024 * 1024 + 1)
+            except asyncio.IncompleteReadError as exc:
+                reply = exc.partial
+            else:
+                raise OverflowError("Workspace file response too large")
+            if await proc.wait():
+                raise RuntimeError("Workspace file worker failed")
+            result = json.loads(reply)
+            if not isinstance(result, dict):
+                raise RuntimeError("Invalid workspace file response")
+            return result
+        finally:
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                # 超限或取消时管道可能仍有未读数据，排空后才能可靠等待客户端退出。
+                with suppress(TimeoutError, OSError):
+                    async with asyncio.timeout(3):
+                        while await proc.stdout.read(65536):
+                            pass
+                        await proc.wait()
 
     async def read_image(self, container: str, path: str) -> bytes:
         """在已经鉴验的容器内以非 root 用户读取有界的普通文件。

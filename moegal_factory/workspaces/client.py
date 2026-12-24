@@ -1,9 +1,10 @@
 from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 import httpx
+from pydantic import TypeAdapter
 
 from filesystem_service.contracts import (
     DirectoryEntry, FileInfo, FileOperation, FileVersion, Kind, TextFile, WorkspaceError, file_role,
@@ -12,6 +13,17 @@ from filesystem_service.files import path_parts
 from filesystem_service.uploads import MAX_UPLOAD
 from ..environment import ExecutionEnvironment
 from .local import LocalClient
+
+TurnAction = Literal[
+    "list_directory", "read_file", "write_file", "delete_memory_file", "file_info", "read_binary", "manage_file",
+]
+_ENTRIES = TypeAdapter(list[DirectoryEntry])
+
+
+class TurnFiles(Protocol):
+    """仅供当前 Agent 轮次使用的沙箱文件接口。"""
+
+    async def file_request(self, action: TurnAction, path: str, **fields: object) -> object: ...
 
 
 def workspace_client(
@@ -46,6 +58,7 @@ class WorkspaceFiles:
         execution_environment: 项目固定位置或本轮接纳时的普通聊天位置。
         kind: 工作区归属，决定路由及是否启用项目记忆。
         register: 首次可能写入会话目录之前，登记删除时需要清理的位置。
+        turn: 仅在当前轮次已请求前台沙箱后，由 Harness 为工具绑定的专用接口。
     """
 
     client: httpx.AsyncClient | None
@@ -54,6 +67,7 @@ class WorkspaceFiles:
     execution_environment: ExecutionEnvironment = "sandbox"
     kind: Kind = "project"
     register: Callable[[], Awaitable[None]] | None = None
+    turn: TurnFiles | None = None
 
     @property
     def project_id(self) -> UUID | None:
@@ -71,6 +85,12 @@ class WorkspaceFiles:
             raise WorkspaceError(403, "上传原件只读，请通过附件接口访问。")
         if role == "memory" and self.kind == "session":
             raise WorkspaceError(403, "普通聊天没有项目记忆。")
+
+    def _check_binary_path(self, path: str) -> None:
+        # 项目原件可以列目录、读文本。元信息和二进制内容仍必须按附件 ID 访问。
+        self.check_path(path)
+        if file_role(path) == "upload":
+            raise WorkspaceError(403, "请通过附件 ID 访问上传原件。")
 
     async def request(
         self, method: str, suffix: str = "", *, stream: bool = False, **kwargs: Any,
@@ -103,8 +123,10 @@ class WorkspaceFiles:
 
     async def list_directory(self, path: str = "") -> list[DirectoryEntry]:
         self.check_path(path)
+        if self.turn:
+            return _ENTRIES.validate_python(await self.turn.file_request("list_directory", path))
         response = await self.request("GET", "/files", params={"path": path})
-        return [DirectoryEntry.model_validate(item) for item in response.json()]
+        return _ENTRIES.validate_python(response.json())
 
     async def list_files(self, path: str = "") -> list[FileInfo]:
         self.check_path(path)
@@ -112,7 +134,9 @@ class WorkspaceFiles:
         return [FileInfo.model_validate(item) for item in response.json()]
 
     async def file_info(self, path: str) -> FileInfo:
-        self.check_path(path)
+        self._check_binary_path(path)
+        if self.turn:
+            return FileInfo.model_validate(await self.turn.file_request("file_info", path))
         response = await self.request("GET", "/file-info", params={"path": path})
         return FileInfo.model_validate(response.json())
 
@@ -132,9 +156,7 @@ class WorkspaceFiles:
             headers: Range 和 If-Range 请求头。
             preview: 是否限制本次传输的字节数。
         """
-        self.check_path(path)
-        if file_role(path) == "upload":
-            raise WorkspaceError(403, "请通过附件 ID 下载上传原件。")
+        self._check_binary_path(path)
         if isinstance(self.client, LocalClient):
             return await self.client.download(
                 self.kind, UUID(self.owner), self.workspace_id, path,
@@ -155,6 +177,16 @@ class WorkspaceFiles:
         """
         if offset < 0 or not 1 <= length <= 4096:
             raise WorkspaceError(422, "请指定非负偏移和 1 到 4096 的字节数。")
+        if self.turn:
+            self._check_binary_path(path)
+            result = await self.turn.file_request("read_binary", path, offset=offset, length=length)
+            value = result.get("hex") if isinstance(result, dict) else None
+            if isinstance(value, str) and len(value) <= 2 * length:
+                try:
+                    return bytes.fromhex(value)
+                except ValueError:
+                    pass
+            raise WorkspaceError(503, "沙箱返回的文件片段无效。")
         response = await self.download(path, headers={"Range": f"bytes={offset}-{offset + length - 1}"})
         try:
             if response.status_code == 416:
@@ -189,6 +221,10 @@ class WorkspaceFiles:
             path_parts(operation.destination, allow_root=False)
             if file_role(operation.destination) != "regular":
                 raise WorkspaceError(403, "目标必须是普通工作区路径。")
+        if self.turn:
+            # 原件 ID 由 Uploads.copy_original 持锁核验，沙箱只接收已核对的相对路径。
+            await self.turn.file_request("manage_file", operation.path, operation=operation.model_dump())
+            return
         if operation.action == "mkdir":
             await self.prepare_session()
         elif original and self.kind == "session":
@@ -222,6 +258,8 @@ class WorkspaceFiles:
 
     async def read_file(self, path: str) -> TextFile:
         self.check_path(path)
+        if self.turn:
+            return TextFile.model_validate(await self.turn.file_request("read_file", path))
         response = await self.request("GET", "/file", params={"path": path})
         return TextFile.model_validate(response.json())
 
@@ -239,6 +277,11 @@ class WorkspaceFiles:
 
     async def write_file(self, path: str, content: str, expected_version: str | None) -> FileVersion:
         self.check_path(path, write=True)
+        if self.turn:
+            result = await self.turn.file_request(
+                "write_file", path, content=content, expected_version=expected_version,
+            )
+            return FileVersion.model_validate(result)
         await self.prepare_session()
         response = await self.request("PUT", "/file", json={"path": path, "content": content,
                                                           "expected_version": expected_version})
@@ -247,4 +290,7 @@ class WorkspaceFiles:
     async def delete_memory_file(self, path: str, expected_version: str) -> None:
         if self.kind != "project" or file_role(path) != "memory":
             raise WorkspaceError(403, "只能删除项目 memory/ 下的记忆文件。")
+        if self.turn:
+            await self.turn.file_request("delete_memory_file", path, expected_version=expected_version)
+            return
         await self.request("DELETE", "/memory-file", params={"path": path, "expected_version": expected_version})

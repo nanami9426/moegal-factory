@@ -6,12 +6,16 @@ import os
 import secrets
 import sqlite3
 import time
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from pathlib import Path
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from filesystem_service.contracts import FileOperation
 
 from .config import STATE, Settings
 from .jobs import BackgroundJobs
@@ -30,6 +34,29 @@ class Command(BaseModel):
 class BackgroundCommand(Command):
     session: UUID
     description: str = Field(min_length=1, max_length=64)
+
+
+class TurnFileRequest(BaseModel):
+    """只接受文件工具参数。工作区类型与容器编号必须由节点确定。"""
+
+    model_config = ConfigDict(extra="forbid")
+    project: UUID | None = None
+    session: UUID | None = None
+    action: Literal[
+        "list_directory", "read_file", "write_file", "delete_memory_file", "file_info", "read_binary", "manage_file",
+    ]
+    path: str
+    content: str | None = None
+    expected_version: str | None = None
+    offset: int = Field(default=0, ge=0)
+    length: int = Field(default=256, ge=1, le=4096)
+    operation: FileOperation | None = None
+
+    @model_validator(mode="after")
+    def check_operation(self) -> Self:
+        if self.action == "manage_file" and (self.operation is None or self.operation.path != self.path):
+            raise ValueError("文件操作必须提供与请求一致的源路径。")
+        return self
 
 
 class Coordinator:
@@ -68,6 +95,24 @@ class Coordinator:
     def row(self, turn):
         return self.db.execute("SELECT * FROM turns WHERE turn=?", (turn,)).fetchone()
 
+    @contextmanager
+    def lease_lock(self, workspace: Workspace, *, create: bool = False) -> Iterator[None]:
+        """与文件网关和其他容器的准入共用同一把工作区锁。
+
+        Args:
+            workspace: 目标项目或普通聊天的工作区。
+            create: 首次登记挂载时才允许创建锁文件。
+        """
+        import fcntl
+        with workspace.lease.open("a+b" if create else "r+b") as lock:
+            if create:
+                os.fchown(lock.fileno(), self.runtime.uid, self.runtime.gid)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise HTTPException(409, "工作区正在使用。") from None
+            yield
+
     def acquire(self, workspace: Workspace, turn: str, *, background: bool = False) -> None:
         """与文件网关串行核对目录和删除状态，再登记持久的挂载标记。
 
@@ -76,13 +121,7 @@ class Coordinator:
             turn: 前台轮次或后台任务编号。
             background: 后台任务只阻止删除，前台轮次另需持有独占标记。
         """
-        import fcntl
-        with workspace.lease.open("a+b") as lock:
-            os.fchown(lock.fileno(), self.runtime.uid, self.runtime.gid)
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise HTTPException(409, "工作区正在使用。") from None
+        with self.lease_lock(workspace, create=True):
             marker = workspace.job_marker(turn) if background else workspace.busy
             if marker.exists():
                 raise HTTPException(409, "工作区正在使用。")
@@ -222,6 +261,69 @@ class Coordinator:
         self.db.execute("UPDATE calls SET result=? WHERE turn=? AND id=?", (json.dumps(result), turn, call))
         return result
 
+    async def turn_file(self, owner: str, turn: str, body: TurnFileRequest) -> Any:
+        """在本轮已经打开的沙箱中调用文件工具，不分配容器或占用命令次数。
+
+        Args:
+            owner: 已鉴权的账号 ID。
+            turn: 持有前台沙箱的轮次 ID。
+            body: 与创建命令相同的项目和会话标识，以及文件操作参数。
+        """
+        row = self.row(turn)
+        project = str(body.project) if body.project else None
+        session = str(body.session) if body.session else None
+        if not row or (row["owner"], row["project"], row["session"]) != (owner, project, session):
+            raise HTTPException(404, "未知的执行轮次。")
+        if row["closed"] or time.time() >= row["started"] + 300:
+            raise HTTPException(410, "本轮沙箱已关闭。")
+        if turn in self.tasks:
+            raise HTTPException(409, "本轮已有操作正在执行。")
+        if not row["sid"]:
+            raise HTTPException(410, "本轮沙箱尚未就绪。")
+        workspace = self.runtime.workspace(owner, project, session)
+        if not workspace or row["upload_source"] != str(workspace.uploads):
+            raise HTTPException(409, "本轮没有可用的持久工作区。")
+
+        manage = body.action == "manage_file"
+        self.tasks[turn] = asyncio.current_task()
+        try:
+            # 移动、复制或删除期间，既要排除现有后台挂载，也不能允许新的后台任务挂载。
+            with self.lease_lock(workspace) if manage else nullcontext():
+                workspace.check()
+                if not workspace.busy.exists() or workspace.busy.read_bytes() != turn.encode("ascii"):
+                    raise HTTPException(409, "本轮未持有工作区。")
+                if manage and any(workspace.lease.parent.glob(workspace.lease.name + ".job.*")):
+                    raise HTTPException(409, "后台任务正在使用工作区。")
+                request = body.model_dump(mode="json") | {"kind": workspace.kind}
+                try:
+                    async with asyncio.timeout(min(30, row["started"] + 300 - time.time())):
+                        container = await asyncio.to_thread(
+                            self.runtime.inspect, turn, row["sid"], workspace.directory, uploads=row["upload_source"],
+                        )
+                        reply = await self.runtime.workspace_file(container, request)
+                except (asyncio.CancelledError, Exception) as exc:
+                    # 终止 docker exec 客户端不能保证容器里的进程也已退出。先回收容器再释放锁。
+                    await self.retire(row)
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    if isinstance(exc, OverflowError):
+                        raise HTTPException(413, "文件工具返回结果超过 8 MiB。") from None
+                    if isinstance(exc, TimeoutError):
+                        raise HTTPException(503, "沙箱文件操作超时。") from None
+                    raise HTTPException(503, "沙箱文件操作失败。") from None
+            status = reply.get("status")
+            if status == 200 and "result" in reply:
+                return reply["result"]
+            if type(status) is int and 400 <= status < 600 and isinstance(reply.get("detail"), str):
+                raise HTTPException(status, reply["detail"])
+            raise HTTPException(503, "无效的沙箱文件响应。")
+        except FileNotFoundError:
+            raise HTTPException(404, "工作区不可用。") from None
+        except OSError:
+            raise HTTPException(503, "暂时无法核对工作区。") from None
+        finally:
+            self.tasks.pop(turn, None)
+
     async def close(self, owner, turn):
         row = self.row(turn)
         if not row:
@@ -284,7 +386,7 @@ def health():
         app.state.manager.runtime.check()
     except Exception:
         raise HTTPException(503, "沙箱运行环境不可用。") from None
-    return {"service": "sandbox", "capabilities": ["background_jobs", "session_workspaces"]}
+    return {"service": "sandbox", "capabilities": ["background_jobs", "session_workspaces", "turn_files"]}
 
 
 @app.put("/quota/{owner}/{project}")
@@ -324,6 +426,11 @@ async def run(owner: UUID, turn: UUID, call: UUID, body: Command):
 async def close(owner: UUID, turn: UUID):
     await app.state.manager.close(str(owner), str(turn))
     return Response(status_code=204)
+
+
+@app.post("/turns/{owner}/{turn}/files")
+async def turn_files(owner: UUID, turn: UUID, body: TurnFileRequest) -> Any:
+    return await app.state.manager.turn_file(str(owner), str(turn), body)
 
 
 @app.get("/turns/{owner}/{turn}/image")

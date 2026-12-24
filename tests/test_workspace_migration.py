@@ -26,6 +26,11 @@ class WorkspaceMigrationTests(IsolatedAsyncioTestCase):
                 http_status("localhost", 5002, "/health", service="sandbox")
             response.read.return_value = b'{"capabilities":["session_workspaces","workspace_files"]}'
             self.assertEqual(http_status("localhost", 5001, "/health", service="filesystem"), 200)
+            response.read.return_value = b'{"capabilities":["session_workspaces","background_jobs"]}'
+            with self.assertRaisesRegex(ValueError, "轮次文件接口"):
+                http_status("localhost", 5002, "/health", service="sandbox")
+            response.read.return_value = b'{"capabilities":["session_workspaces","background_jobs","turn_files"]}'
+            self.assertEqual(http_status("localhost", 5002, "/health", service="sandbox"), 200)
 
     async def test_active_legacy_shell_jobs_register_session_for_cleanup(self) -> None:
         settings = await self.enterAsyncContext(test_services())

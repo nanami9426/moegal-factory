@@ -6,7 +6,7 @@
 
 ## 记忆存在哪里
 
-第一次需要记录时，Agent 可以创建如下目录，不必在每个项目中预先生成空记忆。
+首次记录时，Agent 可以直接调用 `write_file` 新建 `memory/MEMORY.md` 和主题文件。新建时传 `expected_version: null`，写入会自动创建缺少的父目录。
 
 ```text
 memory/
@@ -29,7 +29,7 @@ memory/
 {"path":"memory/animation.md","expected_version":"<read_file 返回的版本>"}
 ```
 
-`delete_memory_file` 成功时返回 `{"path":"memory/animation.md","deleted":true}`。该工具只允许删除 `memory/` 下的单个文本文件，不会删除目录或其他项目资产。前台沙箱已经启动时，仍遵循[项目租约规则](../sandbox/README.md#工作目录与租约)，在沙箱中处理文件。
+`delete_memory_file` 成功时返回 `{"path":"memory/animation.md","deleted":true}`。该工具只允许删除 `memory/` 下的单个文本文件，不会删除目录或其他项目资产。如果同一轮先执行过云端命令，`read_file`、`write_file` 和 `delete_memory_file` 会[自动复用当前沙箱](../sandbox/README.md#命令之后继续用文件工具)。
 
 ## 对上下文和缓存的影响
 
@@ -44,5 +44,7 @@ Harness 仅在项目工具集中提供固定记忆指引。不在新会话、每
 1. 在项目聊天里要求记住帧率，打开项目文件面板，预览 `memory/MEMORY.md` 和对应主题。
 2. 新建同项目聊天，询问帧率并要求改成 30 FPS；刷新文件面板核对修改。
 3. 请 Agent 遗忘该规范，核对对应主题和索引已清理。普通聊天或其他项目不能读取该项目记忆。
+
+例如，在云端项目里请鸽酱「先运行 `mkdir -p memory`，再用 `write_file` 记住项目帧率，并读回索引和主题」。本轮结束后在面板打开两份文件，确认内容与读回结果一致。[同轮写入和回读测试](../../../tests/test_file_management.py)
 
 [项目记忆生命周期与权限测试](../../../tests/test_workspaces.py) · [按需加载与请求前缀测试](../../../tests/test_memory.py) · [中断恢复测试](../../../tests/test_execution_policy.py)

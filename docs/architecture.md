@@ -93,7 +93,7 @@ Windows 上的 [Native Worker](../native_worker/README.md) 按需启动进程。
 ## 从后台命令到原会话续答
 
 1. Agent 调用 `submit_command` 时，Harness 把任务编号、所属会话、类型和执行器写入 PostgreSQL。本机后台命令由 [Native 执行器](../moegal_factory/jobs/native.py) 调度。云端命令 `shell` 由 [Sandbox 执行器](../moegal_factory/jobs/sandbox.py) 提交。WSL 和远程 Linux 节点使用同一套接口。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
-2. [工作区管理器](../moegal_factory/workspaces/store.py)按账号、执行环境和会话或项目编号确定文件归属。Sandbox 把同一目录挂到前后台容器的 `/workspace`，原件单独只读挂到 `/workspace/user_upload/`。每个普通聊天和项目各有一份工作目录配额。命令写出的图片、文档可跨轮从网页面板预览。大文件按需[分段读取和下载](backend/filesystem/README.md#文件信息与大文件下载)，本机直接读文件句柄，云端通过文件网关转发字节流。[沙箱挂载与租约](backend/sandbox/README.md#工作目录与租约) · [上传原件](backend/filesystem/uploads.md)
+2. [工作区管理器](../moegal_factory/workspaces/store.py)按账号、执行环境和会话或项目编号确定文件归属。Sandbox 把同一目录挂到前后台容器的 `/workspace`，原件单独只读挂到 `/workspace/user_upload/`。每个普通聊天和项目各有一份工作目录配额。云端前台命令启动后，[同轮文件工具复用该沙箱](backend/sandbox/README.md#命令之后继续用文件工具)，其他聊天和网页仍通过网关访问。命令写出的图片、文档可跨轮从网页面板预览。大文件按需[分段读取和下载](backend/filesystem/README.md#文件信息与大文件下载)，本机直接读文件句柄，云端通过文件网关转发字节流。[沙箱挂载与租约](backend/sandbox/README.md#工作目录与租约) · [上传原件](backend/filesystem/uploads.md)
 3. Agent 用 [`cancel_task`](backend/agent/tasks.md#取消单个后台任务) 或用户从任务面板结束单个任务时，[调度器](../moegal_factory/jobs/queue.py) 校验账号和会话，向原执行器请求取消。任务若已完成，保留实际结果。
 4. 调度器通过任务登记时的执行器查询状态，将终态和结果快照存入 PostgreSQL。禁用 Sandbox 后，原会话仍可查阅已保存的结果。模型仍在工作时，尚未通过工具读到的结果进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求。会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
 

@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import AsyncIterator
+from unittest import skipUnless
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -46,6 +47,7 @@ class FileManagementTests(WorkspaceFixture):
         if live:
             # 只在真实服务上使用一次性项目和会话。账号、会话与附件仍在独立测试库中。
             app.state.workspaces.client = await self.enterAsyncContext(filesystem_client(live.filesystem))
+            app.state.sessions.sandbox = await self.enterAsyncContext(filesystem_client(live.sandbox))
             created = (await self.a.post("/workspaces", json={"name": "文件管理联调"})).raise_for_status()
             self.id = created.json()["id"]
             self.base = "/workspaces/" + self.id
@@ -176,3 +178,38 @@ class FileManagementTests(WorkspaceFixture):
                 chat = (await self.a.post("/chat", json={"message": "检查并改名", **binding})).raise_for_status()
                 self.assertEqual(chat.json()["reply"], "已检查.glb")
             self.assertEqual((await self.a.get(base + "/download?path=已检查.glb")).content, MODEL)
+
+    @skipUnless(os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1", "需要已部署的 Sandbox 和 Filesystem")
+    async def test_live_memory_after_command_in_one_reply(self) -> None:
+        """重放先建目录，再同批写入两份记忆、读回并核对容器回收后的文件。"""
+        memory = {
+            "memory/visual-hull-paper.md": "# 视壳\n" + "已核对资料。\n" * 1200,
+            "memory/MEMORY.md": "[视壳](visual-hull-paper.md)",
+        }
+
+        def remember(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            parts = messages[-1].parts
+            last = parts[-1]
+            if isinstance(last, UserPromptPart):
+                return ModelResponse(parts=[ToolCallPart("list_directory", {"path": ""})])
+            if last.tool_name == "list_directory":
+                return ModelResponse(parts=[ToolCallPart("run_command", {"command": "mkdir -p memory"})])
+            if last.tool_name == "run_command":
+                self.assertEqual(last.model_response_object()["exit_code"], 0)
+                return ModelResponse(parts=[
+                    ToolCallPart("write_file", {"path": path, "content": content, "expected_version": None})
+                    for path, content in memory.items()
+                ])
+            results = [part.model_response_object() for part in parts]
+            self.assertEqual({item["path"] for item in results}, set(memory))
+            if last.tool_name == "write_file":
+                return ModelResponse(parts=[ToolCallPart("read_file", {"path": path}) for path in memory])
+            self.assertEqual({item["path"]: item["content"] for item in results}, memory)
+            return ModelResponse(parts=[TextPart("已保存")])
+
+        with patch.object(app.state, "agent", Agent(FunctionModel(remember))):
+            response = await self.a.post("/chat", json={"message": "请写入记忆", "workspace_id": self.id})
+            self.assertEqual(response.raise_for_status().json()["reply"], "已保存")
+        for path, content in memory.items():
+            saved = await self.a.get(self.base + "/file", params={"path": path})
+            self.assertEqual(saved.raise_for_status().json()["content"], content)

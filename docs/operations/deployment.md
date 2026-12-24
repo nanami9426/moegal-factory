@@ -16,7 +16,7 @@ python deploy.py harness init
 
 1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串和[上游模型配置](#上游模型配置)。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
 2. 在根目录运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[默认网页](http://127.0.0.1:5000/) 或 [FastAPI 接口文档](http://127.0.0.1:5000/docs)。Linux 可将命令里的 `python` 换成 `python3`。
-3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、已配置的 Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，可按[工作区验证示例](../backend/filesystem/README.md#面板和-agent-如何访问同一文件)跨轮读取云端文件。升级时同步更新 Harness、[Filesystem](../../filesystem_service/README.md) 和 [Sandbox](../../sandbox_service/README.md)，`status` 会核对两端服务是否都声明 `session_workspaces`，并检查 Filesystem 是否支持 `workspace_files`。旧服务即使返回 HTTP 200，也会提示需要更新。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
+3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、已配置的 Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，可按[工作区验证示例](../backend/filesystem/README.md#面板和-agent-如何访问同一文件)跨轮读取云端文件。升级时同步更新 Harness、[Filesystem](../../filesystem_service/README.md) 和 [Sandbox](../../sandbox_service/README.md)，`status` 会核对两端服务是否都声明 `session_workspaces`，还会检查 Filesystem 是否支持 `workspace_files`、Sandbox 是否支持 `turn_files`。更新[容器内文件程序](../../sandbox_service/README.md#同一轮里交替执行命令和文件工具)时，需重新运行 Sandbox 安装命令构建镜像。旧服务即使返回 HTTP 200，也会提示需要更新。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
 
 ## 选择执行环境
 
@@ -130,6 +130,17 @@ journalctl -u moegal-harness -n 50
 uv run --locked python -m unittest discover -s tests
 npm --prefix frontend run build
 npm --prefix frontend run test:e2e
+```
+
+验证「运行命令后保存项目记忆」时，可在已配置可用沙箱和文件网关的环境中运行[同轮写入测试](../../tests/test_file_management.py)。测试使用模拟模型、独立测试库和真实执行节点，创建一次性项目，结束后移除。以下命令在 PowerShell 中运行。
+
+```powershell
+$env:MOEGAL_TEST_LIVE_SANDBOX = "1"
+try {
+    uv run --locked python -m unittest tests.test_file_management.FileManagementTests.test_live_memory_after_command_in_one_reply
+} finally {
+    Remove-Item Env:MOEGAL_TEST_LIVE_SANDBOX
+}
 ```
 
 要复现单一行为，可在各个[功能专题](../README.md)末尾找到对应测试。[后端用例](../../tests/) · [浏览器用例](../../frontend/tests/) · [前端命令](../../frontend/package.json)

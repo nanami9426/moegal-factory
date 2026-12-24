@@ -5,7 +5,6 @@ import errno
 import hashlib
 import os
 import shutil
-import stat
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
@@ -19,7 +18,9 @@ from starlette.background import BackgroundTask
 
 from .binary import stream_response
 from .contracts import Kind, WorkspaceError
-from .files import file_errors, path_parts, safe_stat, upload_folder
+from .disk import file_errors, path_parts
+from .disk_operations import open_regular_file
+from .files import upload_folder
 from .images import MAX_SOURCE_BYTES, inspect_upload
 from .local import LocalStorage
 
@@ -31,24 +32,6 @@ def upload_name(name: str) -> str:
     if len(path_parts(name, False)) != 1 or len(name.encode("utf-8")) > 240:
         raise WorkspaceError(422, "文件名无效或过长。")
     return name
-
-
-def _open_local_file(target: Path) -> BinaryIO:
-    """打开经过检查的普通文件，核对句柄与路径指向同一个文件。"""
-    with file_errors():
-        before = safe_stat(target)
-        if not stat.S_ISREG(before.st_mode):
-            raise WorkspaceError(409, "请选择普通文件。")
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        stream = os.fdopen(os.open(target, flags), "rb")
-        try:
-            current = os.fstat(stream.fileno())
-            if not os.path.samestat(before, current) or current.st_nlink != 1:
-                raise WorkspaceError(403, "原件路径已变化或指向链接。")
-            return stream
-        except BaseException:
-            stream.close()
-            raise
 
 
 def open_local_upload(
@@ -70,7 +53,7 @@ def open_local_upload(
     if kind not in ("session", "project"):
         raise WorkspaceError(422, "上传目录类型无效。")
     with file_errors():
-        return _open_local_file(storage.uploads(kind, owner, scope) / upload_name(name))
+        return open_regular_file(storage.uploads(kind, owner, scope) / upload_name(name))
 
 
 def _download(stream: BinaryIO, *, image_only: bool = False) -> StreamingResponse:
@@ -187,7 +170,7 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
     def read_draft(owner: UUID, item: UUID, request: Request):
         target = draft(request.app.state.root, owner, item)
         if storage:
-            return _download(_open_local_file(target), image_only=True)
+            return _download(open_regular_file(target), image_only=True)
         if not target.is_file():
             raise WorkspaceError(404, "草稿已删除或过期。")
         return _download(target.open("rb"))
@@ -312,7 +295,7 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
             stream = open_local_upload(storage, kind, owner, scope, name)
         else:
             target = original(request.app.state.root, kind, owner, scope, name)
-            stream = _open_local_file(target)
+            stream = open_regular_file(target)
         if image and os.fstat(stream.fileno()).st_size > MAX_SOURCE_BYTES:
             stream.close()
             raise WorkspaceError(413, "图片原件超过 32 MiB。")
