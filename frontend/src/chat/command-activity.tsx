@@ -1,5 +1,6 @@
 import { ChevronRight, LoaderCircle, SquareTerminal } from "lucide-react"
 
+import { executionNames } from "@/auth/session"
 import type { Execution } from "./session"
 
 function isWorkspaceListing(command: string) {
@@ -47,10 +48,11 @@ export function CommandActivity({ execution }: { execution: Execution }) {
         <ChevronRight className="command-chevron" aria-hidden="true" />
       </summary>
       <div className="command-details">
+        <p className="command-environment">执行环境 · {executionNames[execution.execution_environment ?? "sandbox"]}</p>
         <dl className="command-input">
           <dt className="sr-only">命令</dt>
           <dd>
-            <span className="command-prompt" aria-hidden="true" />
+            <span className="command-prompt" data-environment={execution.execution_environment} aria-hidden="true" />
             <pre><code>{command}</code></pre>
           </dd>
         </dl>

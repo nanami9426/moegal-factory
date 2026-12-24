@@ -3,11 +3,34 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sandbox_service.config import Settings
+from sandbox_service.config import Settings, runtime_args
 from sandbox_service.host import volume
 
 
 class SandboxResourceSettingsTests(unittest.TestCase):
+    def test_runsc_platform_is_explicit_and_persistent(self) -> None:
+        initial = runtime_args([])
+        self.assertEqual(initial, ["--platform=systrap", "--overlay2=none"])
+        existing = [*initial, "--debug"]
+        changed = runtime_args(existing, "kvm")
+        self.assertEqual(changed, ["--platform=kvm", "--overlay2=none", "--debug"])
+        self.assertEqual(runtime_args(changed), changed)
+        self.assertEqual(runtime_args(changed, "systrap"), existing)
+        self.assertEqual(existing[0], "--platform=systrap")
+
+    def test_runsc_rejects_unknown_and_conflicting_settings(self) -> None:
+        for flags in (
+            ["--platform=auto"],
+            ["--platform=kvm", "--platform=systrap"],
+            ["-platform=systrap", "--platform=kvm"],
+            ["--platform", "systrap"],
+            ["--overlay2=all:memory"],
+        ):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                runtime_args(flags)
+        with self.assertRaises(ValueError):
+            runtime_args([], "other")
+
     def load_settings(self, overrides: str = "") -> Settings:
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory) / "checkout" / "sandbox_service"

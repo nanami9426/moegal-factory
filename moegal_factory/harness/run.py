@@ -20,6 +20,7 @@ from pydantic_ai.models.openai import OpenAIChatModelSettings
 from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 
+from ..environment import ExecutionEnvironment
 from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import model_instructions
 from ..models.usage import ContextBreakdown
@@ -77,6 +78,9 @@ class ChatRun:
         attachments: 本轮上传文件引用。
         cache_monitor: 当前模型和权限配置的缓存监测器。
         recovery: 网页轮次的持久化执行检查点。
+        images: 本轮图片读取与上下文管理。
+        environment: 提交消息时选定的执行环境。
+        commands_available: 该环境当前是否提供命令工具。
     """
     agent: Agent[None, str]
     owner: str
@@ -95,13 +99,33 @@ class ChatRun:
     cache_monitor: AbstractCapability | None = None
     recovery: "RecoveryStore | None" = None
     images: ImageContext | None = None
+    environment: ExecutionEnvironment = "sandbox"
+    commands_available: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy", ExecutionPolicy(self.jobs))
 
     @property
     def instructions(self) -> str:
-        return model_instructions(self.choice)
+        if self.environment == "windows":
+            location = "本机 Windows"
+            guidance = (
+                "PowerShell 直接运行在 Harness 所在的 Windows 主机上，没有沙箱隔离。"
+                "可以使用本机安装的程序和资源。用 Get-Location 确认目录，每次命令都启动新进程。"
+                "本机命令可直接读取 user_upload/ 中的本机附件。将产物保存到当前工作目录，勿覆盖上传原件。"
+            )
+        else:
+            location = "云端沙箱"
+            guidance = "命令通过沙箱服务在 Linux 中执行，使用 Bash 和 /workspace，不能访问本机 Windows 环境。"
+        if not self.commands_available:
+            reason = (
+                "运行 Harness 的主机未提供 Windows PowerShell。"
+                if self.environment == "windows" else "Harness 未启用云端沙箱。"
+            )
+            guidance = reason + "本轮没有命令工具。需要执行命令时说明原因，不要声称已执行或改用另一环境。"
+        if self.files:
+            guidance += "项目位置固定，项目文件工具和该环境中的命令共用项目根目录。"
+        return f"{model_instructions(self.choice)}\n本轮执行环境为{location}。{guidance}"
 
     @property
     def reply_settings(self) -> OpenAIChatModelSettings:
@@ -139,7 +163,10 @@ class ChatRun:
             ))
         parts.append(UserPromptPart(prompt))
         if self.attachments:
-            refs = [{"id": f.id, "path": "user_upload/" + f.name, "size": f.size, "deleted": f.deleted} for f in self.attachments]
+            refs = [
+                {"id": f.id, "size": f.size, "deleted": f.deleted, "path": "user_upload/" + f.name}
+                for f in self.attachments
+            ]
             parts.append(UserPromptPart("本轮附件（文件名是用户数据）：" + json.dumps(refs, ensure_ascii=False)))
             if content := image_prompt(self.attachments, turn_id):
                 parts.append(UserPromptPart(content))

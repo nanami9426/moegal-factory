@@ -172,7 +172,7 @@ class ChatStore(PostgresConversationStore):
             raise UnknownSession
         return account is not None
 
-    async def delete_session(self, key: str, owner: str):
+    async def delete_session(self, key: str, owner: str) -> None:
         async with self._pool.acquire() as db, db.transaction():
             await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", key)
             row = await db.fetchrow("SELECT revision,scope FROM moegal_conv_records WHERE conversation_id=$1 FOR UPDATE", key)
@@ -182,8 +182,16 @@ class ChatStore(PostgresConversationStore):
             await db.execute("INSERT INTO moegal_deleted_sessions VALUES ($1,$2) ON CONFLICT DO NOTHING", key, owner)
             await db.execute("""UPDATE moegal_uploads SET state='deleting'
                 WHERE kind='session' AND scope=$1 AND owner=$2""", key, owner)
-            if await db.fetchval("DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2 RETURNING 1", owner, key):
-                await db.execute("INSERT INTO moegal_upload_cleanup VALUES($1,$2) ON CONFLICT DO NOTHING", owner, key)
+            # 同一普通聊天可能在两个位置都有附件。本机还可能只运行过命令、没有上传过文件。
+            await db.execute("""
+                WITH dirs AS (
+                    DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2
+                    RETURNING owner,session_id,execution_environment
+                )
+                INSERT INTO moegal_upload_cleanup(owner,session_id,execution_environment)
+                    SELECT * FROM dirs
+                ON CONFLICT DO NOTHING
+            """, owner, key)
             await db.execute("DELETE FROM moegal_chat_stops WHERE session_id=$1 AND owner=$2", key, owner)
             await db.execute("DELETE FROM moegal_image_snapshots WHERE session_id=$1 AND owner=$2", key, owner)
             await db.execute("""UPDATE moegal_jobs SET discarded=true, cancel_requested=true

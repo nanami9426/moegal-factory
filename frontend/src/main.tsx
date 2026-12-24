@@ -26,6 +26,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="settings" element={<Navigate replace to="/settings/profile" />} />
           <Route path="settings/profile" element={<ChatPage settings="profile" />} />
           <Route path="settings/models" element={<ChatPage settings="models" />} />
+          <Route path="settings/execution" element={<ChatPage settings="execution" />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>

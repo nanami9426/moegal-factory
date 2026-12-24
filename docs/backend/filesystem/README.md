@@ -2,13 +2,28 @@
 
 [后端](../README.md) · [网页项目面板](../../frontend/projects.md) · [上传原件](uploads.md)
 
-在项目聊天里让鸽酱保存 `角色/主角.md`，同一项目的其他聊天也能读取它。Harness 在 PostgreSQL 中保存项目归属和会话绑定，Filesystem 网关把文件写在 `<workspace_root>/<用户 UUID>/<项目 UUID>/角色/主角.md`。工具写入成功后，即使本轮回复随后中断，文件也会保留。
+在项目聊天里让鸽酱保存 `角色/主角.md`，同一项目的其他聊天也能读取它。项目位置决定文件存储和命令执行地点，切换账号偏好不会搬迁已有文件。
+
+## 本机与云端工作区
+
+[工作区管理器](../../../moegal_factory/workspaces/store.py)把项目位置写入 PostgreSQL 的 `workspaces.execution_environment`。前端项目面板、Agent 和任务产物都经 `Workspaces.open` 取回同一位置的文件客户端。接口相同，本机客户端通过 [ASGI 适配器](../../../moegal_factory/workspaces/local.py)在 Harness 进程内调用文件处理逻辑，不经过网络。云端使用带服务令牌的 HTTP 客户端。
+
+| 场景 | 工作目录 | 上传原件 |
+| --- | --- | --- |
+| Windows 项目 | `.local/windows/projects/<账号 ID>/<项目 ID>/` | 工作目录下的 `user_upload/` |
+| Windows 普通聊天 | `.local/windows/sessions/<账号 ID>/<会话 ID>/` | 工作目录下的 `user_upload/` |
+| 云端项目 | 网关根目录下的 `<账号 ID>/<项目 ID>/`，挂到沙箱的 `/workspace` | [独立上传区](uploads.md)只读挂到 `/workspace/user_upload/` |
+| 云端普通聊天 | 沙箱的临时 `/workspace` | 原件随聊天保留，在沙箱内只读可见 |
+
+Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命令](../../../moegal_factory/jobs/windows.py)和[文件接口](../../../filesystem_service/local.py)使用相同的路径规则。文件工具禁止改写上传原件，未隔离的 PowerShell 进程仍能修改文件。普通聊天每轮按账号偏好选位置，各位置有独立的上传列表。删除普通聊天会清理已登记的各处目录，删除单个项目聊天会保留项目目录。
+
+**验证**　创建本机项目，在文件面板上传 `模型.glb`，请 Agent 执行 `Copy-Item -LiteralPath 'user_upload/模型.glb' -Destination '副本.glb'`。刷新面板后应能看到副本。切换默认环境后在同项目新开聊天，仍可读取它。另一云端项目不会出现该文件。参见[真实 PowerShell 测试](../../../tests/test_execution_environment.py)、[上传分流测试](../../../tests/test_location_uploads.py)和[旧数据升级测试](../../../tests/test_workspace_migration.py)。
 
 ## 面板和 Agent 如何访问同一文件
 
-- **网页预览**　文件面板请求 Harness 的目录或正文接口。Harness 核对项目归属后，通过文件客户端访问网关。[项目路由](../../../moegal_factory/workspaces/routes.py) · [文件客户端](../../../moegal_factory/workspaces/client.py)
+- **网页预览**　文件面板请求 Harness 的目录或正文接口。Harness 核对项目归属后，选用对应位置的文件客户端。[项目路由](../../../moegal_factory/workspaces/routes.py) · [文件客户端](../../../moegal_factory/workspaces/client.py)
 - **模型读写**　项目会话开始时，`Workspaces.open` 校验用户和项目状态。同步与流式回复都经 `prepare_tools` 装配 `list_directory`、`read_file`、`write_file`，再通过同一客户端读写。[项目归属](../../../moegal_factory/workspaces/store.py) · [Agent 工具](../agent/README.md#本轮有哪些工具)
-- **命令读写**　项目沙箱直接挂载项目目录，前台命令与网关通过租约协调访问。用户上传的原件另存，在项目的 `user_upload/` 中只读可见。[沙箱与卷](../sandbox/README.md#工作目录与租约) · [原件归属](uploads.md)
+- **命令读写**　本机命令直接使用项目工作目录。云端项目沙箱挂载项目目录，前台命令与网关通过租约协调访问。用户上传的原件另存，在项目的 `user_upload/` 中只读可见。[沙箱与卷](../sandbox/README.md#工作目录与租约) · [原件归属](uploads.md)
 
 ## 两个聊天同时修改怎么办
 
@@ -28,7 +43,7 @@
 
 | 操作 | 接口和语义 |
 | --- | --- |
-| 创建或列出 | `POST /workspaces` 接收 `{"name":"角色制作"}`，返回项目及 ID。重试创建时可复用 `Idempotency-Key`。`GET /workspaces` 列出当前账号的项目。 |
+| 创建或列出 | `POST /workspaces` 接收 `{"name":"角色制作","execution_environment":"windows"}`。传 `"sandbox"` 创建云端项目，省略位置时采用账号偏好。重试使用相同的 `Idempotency-Key`，显式修改位置会返回 409。`GET /workspaces` 列出当前账号的项目及各自位置。 |
 | 绑定聊天 | `POST /chat` 和首轮 `PUT /sessions/{id}/turns/{turn_id}` 接受 `workspace_id`。后续轮次恢复已绑定的项目，显式指定其他项目返回 409。会话摘要和详情都会返回该字段，普通聊天的值为 `null`。 |
 | 浏览文件 | `GET /workspaces/{id}/files?path=角色` 列出直接子项，省略路径时打开项目根目录。`GET /workspaces/{id}/file?path=角色/主角.md` 返回 `path`、`content` 和 `version`。 |
 | 移除项目 | `DELETE /workspaces/{id}` 成功返回 204，永久清理项目、其聊天和工作区文件，停止相关生成任务。单独删除一段聊天时，项目文件保留。 |

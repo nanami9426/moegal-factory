@@ -122,6 +122,7 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 responses.setdefault(tid, []).append(message)
             else:
                 turn = turns[tid] = Turn(
+                    execution_environment=metadata.get("moegal_execution_environment", "sandbox"),
                     id=tid, user=prompts.pop(tid), attachments=metadata.get("moegal_uploads", []), task_update=metadata.get("moegal_task_update", False),
                     waiting_for_tasks=metadata.get("moegal_waiting_for_tasks", False),
                     waiting_task_ids=metadata.get("moegal_waiting_task_ids", []),

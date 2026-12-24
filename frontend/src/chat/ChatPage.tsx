@@ -3,6 +3,8 @@ import { ListTree, MessageCircle, RotateCcw } from "lucide-react"
 import { useLocation, useNavigate, useParams } from "react-router"
 import { NotFound } from "@/not-found"
 import { ProfilePage } from "@/auth/ProfilePage"
+import { ExecutionNotice, ExecutionSettings } from "@/auth/ExecutionSettings"
+import { useExecutionEnvironment } from "@/auth/use-execution-environment"
 import { useAccount } from "@/auth/session"
 
 import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
@@ -24,7 +26,7 @@ import { useChat } from "@/chat/use-chat"
 import { ProjectPicker } from "@/workspaces/projects"
 import { useProjects } from "@/workspaces/use-projects"
 
-type SettingsTab = "profile" | "models"
+type SettingsTab = "profile" | "models" | "execution"
 
 export function ChatPage({ settings }: { settings?: SettingsTab }) {
   const { workspaceId, sessionId } = useParams()
@@ -47,6 +49,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
   settings?: SettingsTab
 }) {
   const { user } = useAccount()
+  const environment = useExecutionEnvironment()
   const location = useLocation()
   const navigate = useNavigate()
   const projects = useProjects()
@@ -123,16 +126,21 @@ function ChatView({ workspaceId, sessionId, settings }: {
   const selected = tasks.find(t => t.id === selectedId)
   const actionTask = tasks.find(t => t.id === action?.id)
   const taskStates = tasks.map(task => task.id + task.state)
-  const fileRevision = [chat.sessionId, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
+  const project = projects.items.find(item => item.id === chat.workspaceId)
+  const defaultEnvironment = environment.saving || environment.error ? undefined : environment.status?.environment
+  const activeEnvironment = chat.workspaceId ? project?.execution_environment : defaultEnvironment
+  const fileRevision = [chat.sessionId, activeEnvironment, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
   const shellProps = {
     workspaceId: !chat.sessionId || chat.verified ? chat.workspaceId : null, projects, composerRef: inputRef,
+    defaultEnvironment,
     onCreated: projectCreated, fileRevision, history: chat.history, activeId: chat.sessionId, onHome: returnHome,
     onNew: startOver, onDelete: chat.deleteSession, onSettings: () => openSettings(),
   }
 
   if (settings) return (
     <ChatShell {...shellProps} onReturnToChat={returnToChat} traceButton={null} taskPanel={null}>
-      {settings === "profile" ? <ProfilePage /> : <ModelSettings models={chat.models} />}
+      {settings === "profile" ? <ProfilePage /> : settings === "execution"
+        ? <ExecutionSettings {...environment} /> : <ModelSettings models={chat.models} />}
     </ChatShell>
   )
 
@@ -213,14 +221,18 @@ function ChatView({ workspaceId, sessionId, settings }: {
             unchanged: "当前没有可进一步压缩的历史。", failed: "上下文压缩失败，可用 /compact 重试。",
             completed: "上下文已压缩。",
           }[chat.compactionStatus]}</p>}
+          <ExecutionNotice preferences={environment} project={!!chat.workspaceId} environment={activeEnvironment}
+            open={() => openSettings("execution")} />
           <ChatComposer key={"composer-" + chat.sessionId}
             draft={chat.draft} attachments={chat.attachments} setAttachments={chat.setAttachments} busy={chat.busy} submitting={chat.submitting}
             canCompact={!!chat.sessionId && !chat.compactPending && chat.turns.some(t => t.status !== "failed")}
             onCompact={chat.compactContext}
             canStop={chat.compactPending || !!chat.hasLiveReply || !!chat.queuedMessages.length || tasks.some(isActiveTask)}
             stopping={chat.lastStop?.outcome === "stopping"} onStop={() => setStopDialog(chat.sessionId)}
-            hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry && !chat.savingEffort}
+            hasModel={!!chat.selectedModel && chat.detailStatus === "ready" && !chat.needsDeliveryRetry
+              && !chat.savingEffort && !environment.saving}
             supportsImages={supportsImages(chat.selectedModel)} sessionId={chat.sessionId}
+            workspaceId={chat.workspaceId} environment={activeEnvironment}
             inputRef={inputRef} onDraft={chat.setDraft} onSend={chat.send}
             contextUsage={chat.sessionId && <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage}
               lastCompaction={chat.lastCompaction} selectedModelId={chat.selectedModel?.id} />}

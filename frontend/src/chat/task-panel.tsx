@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type RefObject } from "react"
 import { Popover } from "@base-ui/react/popover"
-import { ChevronDown, ChevronRight, ListChecks, X } from "lucide-react"
+import { ChevronDown, ChevronRight, Cloud, ListChecks, Monitor, X } from "lucide-react"
 
+import { executionNames } from "@/auth/session"
 import type { BackgroundTask } from "./session"
 import { isActiveTask, taskTone } from "./task-activity"
 import type { TaskAction } from "./task-action-dialog"
@@ -17,10 +18,14 @@ function TaskRows({ tasks, onSelect, onAction }: TaskListActions & { tasks: Back
     const active = isActiveTask(task)
     const stopping = active && task.cancel_requested
     const label = stopping ? "正在结束" : active ? "结束任务" : "从列表移除"
+    const EnvironmentIcon = task.execution_environment === "windows" ? Monitor : Cloud
     return <li key={task.id}>
       <button type="button" className="task-row-open" onClick={() => onSelect(task.id)}>
         <span className="task-dot" data-tone={taskTone(task)} aria-hidden="true" />
         <span className="task-name">{task.description}</span>
+        <span className="task-location" title={executionNames[task.execution_environment ?? "sandbox"]} aria-hidden="true">
+          <EnvironmentIcon />
+        </span>
       </button>
       <button type="button" className="task-row-action" aria-label={label + "「" + task.description + "」"} title={label}
         disabled={stopping} onClick={() => onAction({ id: task.id, kind: active ? "stop" : "hide" })}>

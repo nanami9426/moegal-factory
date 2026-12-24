@@ -2,7 +2,7 @@
 
 [项目 Wiki](../README.md)
 
-第一次部署先准备 PostgreSQL 和 Filesystem，再启动 Harness。需要让 Agent 执行命令时再接入 Sandbox。Harness 可以前台运行，Linux 常驻服务使用 systemd。
+第一次部署先准备 PostgreSQL，再启动 Harness。云端项目还需要 Filesystem。在 Windows 上可直接执行本机 PowerShell 命令。需要在云端或 WSL 执行命令时，接入 Sandbox。Harness 可以前台运行，Linux 常驻服务使用 systemd。
 
 ## 本地启动
 
@@ -14,9 +14,22 @@ cd moegal-factory
 python deploy.py harness init
 ```
 
-1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串、Filesystem 的 URL 和服务令牌，以及[上游模型配置](#上游模型配置)。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
+1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串和[上游模型配置](#上游模型配置)。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
 2. 在根目录运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[默认网页](http://127.0.0.1:5000/) 或 [FastAPI 接口文档](http://127.0.0.1:5000/docs)。Linux 可将命令里的 `python` 换成 `python3`。
-3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，登录后打开项目，写入并预览一个项目文件。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
+3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、已配置的 Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，登录后打开项目，写入并预览一个项目文件。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
+
+## 选择执行环境
+
+登录后打开「设置 → 执行环境」。所有登录用户都能保存自己的选择，默认使用云端沙箱。普通聊天对新提问应用这一设置。新建项目可指定位置，项目中的聊天和任务始终使用项目位置。暂时不可用的环境也能选中，此时命令不可用，系统不会自动改用另一种环境。
+
+| 环境 | 部署条件 | 怎么验证 |
+| --- | --- | --- |
+| 本机 Windows | 直接在 Windows 运行 Harness，确保其 `PATH` 能找到 `pwsh.exe` 或 `powershell.exe`。无需另启 Worker。 | 请 Agent 执行 `Get-Location`，对照命令卡片的环境和本机目录。 |
+| 云端沙箱 | 按[沙箱部署说明](../../sandbox_service/README.md)在 Linux 或 WSL 运行 Sandbox，配置 `[sandbox]` 后重启 Harness。 | 请 Agent 执行 `pwd`，确认命令在沙箱中使用 Bash。 |
+
+**本机 Windows 指运行 Harness 的电脑。** 使用浏览器访问 Linux 上的 Harness 时，无法由此调用浏览器所在电脑的 PowerShell。本机命令没有沙箱隔离，所有登录用户都能以 Harness 的 Windows 系统账号权限访问和修改本机文件、调用已安装的软件和硬件。请只向可信用户提供这台 Windows 上的服务。将云端沙箱设为默认值不会阻止用户选择本机。
+
+Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目编号共享目录，普通聊天按会话分目录。工作目录只决定命令的起始位置。本机项目的文件工具、上传和命令共用工作目录，上传原件位于 `user_upload/`。本机与云端需要分别备份，不自动同步。[本机与云端工作区](../backend/filesystem/README.md#本机与云端工作区) · [本机目录和进程管理](../../native_worker/README.md) · [偏好接口和可用性](../backend/sessions.md#执行环境偏好)
 
 ## 配置位置
 
@@ -26,14 +39,15 @@ python deploy.py harness init
 | --- | --- |
 | `harness.toml` 的 `[server]` | 网页与 API 的监听主机和端口、对外站点来源 `public_origin`、HTTPS Cookie 开关 `secure_cookie`。 |
 | `[database]` | `dsn` 连接正式库，`test_dsn` 用于独立测试库。连接串中的密码按 URL 规则编码。 |
-| `[filesystem]` | `url` 为 Harness 可达的网关地址，`token` 与文件服务的服务端令牌一致。 |
+| `[filesystem]` | 云端项目和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
-| `[sandbox]` | `enabled` 开启前后台命令工具，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
+| `[sandbox]` | `enabled` 控制云端沙箱连接，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
+| `[native]`、`[native.tasks]` | `workspace_root` 指定 Windows 命令目录根路径，`timeout_seconds` 和 `max_concurrency` 设置本机后台任务时限和并发数。可选登记专用程序，默认任务表为空。[配置与进程验证](../../native_worker/README.md) |
 | `[ssh]`、`.local/ssh/` | SSH 主机、账号、各服务的远端端口、转发私钥和可信主机公钥。 |
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
 
-升级 Harness 时，[启动初始化](../../moegal_factory/database.py) 会给已有的 `moegal_jobs` 表补充任务类型、执行器标识和参数列。旧命令沿用原来的沙箱和任务编号，不需要修改配置。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
+升级 Harness 时，[启动初始化](../../moegal_factory/database.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识和参数列。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
 
 ## 上游模型配置
 
@@ -85,8 +99,8 @@ Harness 运行在 ECS 宿主机或其他能够直连服务的主机时，可设�
 | 字段 | 示例 |
 | --- | --- |
 | `database.dsn` 的主机和端口 | `127.0.0.1:15432` |
-| `filesystem.url` | `http://127.0.0.1:15001` |
-| `sandbox.url` 与 `ssh.sandbox_port`（启用命令工具时） | `http://127.0.0.1:15002`、`5002` |
+| `filesystem.url`（配置云端文件服务时） | `http://127.0.0.1:15001` |
+| `sandbox.url` 与 `ssh.sandbox_port`（启用云端沙箱时） | `http://127.0.0.1:15002`、`5002` |
 | `ssh.enabled`、`ssh.host`、`ssh.user` | `true`、ECS 主机名或 IP、`moegal-forward` |
 | `ssh.port`、`ssh.database_port`、`ssh.filesystem_port` | `22`、`5432`、`5001` |
 

@@ -6,6 +6,18 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 项目记忆通过现有文本接口读写，删除使用新增的内部鉴权接口，限制在 `memory/` 下单个文本文件，并校验所读版本。升级记忆功能时同步更新 Filesystem 和 Harness（先更新 Filesystem）；无需新增配置或迁移现有项目文件。[项目记忆](../docs/backend/agent/memory.md)
 
+## 本机 Windows 工作区
+
+选择本机时，Harness 通过[进程内客户端](../moegal_factory/workspaces/local.py)调用[文件接口](app.py)，无需为本机项目启动额外的文件服务。云端项目继续使用下文的独立网关。两处存储互不迁移。
+
+[本机存储](local.py)使用 Harness 的 `native.workspace_root`，默认是仓库内的 `.local/windows/`。原件先暂存在 `.uploads/draft/<账号>/`，消息接纳后移动到项目或普通聊天的 `user_upload/`。同一目录也供[本机 PowerShell](../native_worker/README.md)使用。文件工具禁止覆盖原件，本机命令没有沙箱隔离。处理模型时请把结果写到工作目录中的其他位置。
+
+本机原件按流写入磁盘，不设单文件和上传区容量上限，需有足够磁盘空间。超过 32 MiB 或像素超出视觉处理上限的本机图片保留为普通附件，不能直接用于视觉输入。云端网关保留 32 MiB 单文件限制。
+
+本机下载时，Harness 在核对账号与文件归属后打开原件，直接按 64 KiB 分块读取。下载结束或提前关闭时释放文件句柄。[下载实现](../moegal_factory/workspaces/local.py)
+
+在仓库根目录运行 `uv run --locked python -m unittest tests.test_local_filesystem`，可用临时目录验证大文件上传下载、中断清理、读取、重试和删除，不依赖远端服务。
+
 ## 从新机部署
 
 以下命令在 Linux systemd 服务器上运行，预先安装 Git、Python 3.11+ 与 uv，确保 root 的 PATH 能找到 uv。将仓库放在服务账号可遍历的系统路径，例如 `/opt/moegal_factory`。

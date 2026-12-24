@@ -19,7 +19,7 @@ async function expectProfile(page: Page, username: string): Promise<void> {
   await expect(page.getByRole("navigation", { name: "聊天导航" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "打开历史侧栏" })).toHaveCount(0)
   const settings = page.getByRole("navigation", { name: "设置" })
-  await expect(settings.getByRole("link")).toHaveText(["个人资料", "模型"])
+  await expect(settings.getByRole("link")).toHaveText(["个人资料", "模型", "执行环境"])
   await expect(settings.getByRole("link", { name: "个人资料" })).toHaveAttribute("aria-current", "page")
 }
 

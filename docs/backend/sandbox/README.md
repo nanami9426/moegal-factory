@@ -2,13 +2,15 @@
 
 [后端](../README.md) · [Agent 任务工具](../agent/tasks.md) · [网页任务面板](../../frontend/tasks.md)
 
-Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspace` 执行 Bash 命令。执行节点的 `sandbox.network_mode` 决定前台和后台命令能否联网。例如，启用 `moegal-egress` 后，让 Agent 执行 `curl -fsS --max-time 10 https://example.com/` 可读取网页正文，也可以用 Python 调用 API。节点配置和验收步骤见 [让沙箱命令联网](../../../sandbox_service/README.md#让沙箱命令联网)。
+选择「云端沙箱」并在 Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspace` 执行 Bash 命令。执行节点的 `sandbox.network_mode` 决定前台和后台命令能否联网。例如，启用 `moegal-egress` 后，让 Agent 执行 `curl -fsS --max-time 10 https://example.com/` 可读取网页正文，也可以用 Python 调用 API。节点配置和验收步骤见 [让沙箱命令联网](../../../sandbox_service/README.md#让沙箱命令联网)。
 
-节点负责容器、命令队列、近期日志和回收。无论节点位于 WSL 还是远程服务器，前后台 Bash 命令都只能在沙箱里执行。关闭开关后，Harness 不再提供两个命令工具，也不会把命令转给其他执行器或宿主机。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
+节点负责容器、命令队列、近期日志和回收。无论节点位于 WSL 还是远程服务器，前后台 Bash 命令都只能在沙箱里执行。关闭开关后，选择云端的对话没有命令工具，也不会改用本机。普通聊天可在[设置](../../frontend/chat.md#选择执行环境)切换到 Windows，已有云端项目仍在云端。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
 
 联网沙箱可以通过节点的 `sandbox.dns_servers` 指定域名解析服务器。运行时只读挂载生成的 DNS 配置，并在执行命令前核对挂载来源和权限。[运行时实现](../../../sandbox_service/runtime.py)
 
 节点的 CPU、内存、容器写层和项目硬配额可按主机容量配置，运行时会核验实际资源限制。[资源配置及验收](../../../sandbox_service/README.md#调整节点资源)。
+
+如果第一次执行就提示“沙箱启动或执行失败”，随后同一轮提示“本轮执行已结束”，只有第一次调用送到了节点。Harness 在执行结果不确定时停止本轮命令，避免重复执行。可按[WSL 沙箱启动排查步骤](../../../sandbox_service/README.md#排查-wsl-沙箱启动失败)检查 gVisor，再在新一轮验证。
 
 ## 前台命令与后台任务
 

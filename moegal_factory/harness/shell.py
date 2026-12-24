@@ -8,8 +8,12 @@ import httpx
 from pydantic import BaseModel
 from filesystem_service.contracts import WorkspaceError
 
+from ..environment import ExecutionEnvironment
+from ..jobs.windows import WindowsCommands
+
 
 class Execution(BaseModel):
+    execution_environment: ExecutionEnvironment = "sandbox"
     id: str
     command: str
     description: str = ""
@@ -21,10 +25,94 @@ class Execution(BaseModel):
     truncated: bool = False
 
     def tool_result(self) -> dict:
-        return self.model_dump(include={"status", "stdout", "stderr", "exit_code", "truncated"})
+        return self.model_dump(include={"execution_environment", "status", "stdout", "stderr", "exit_code", "truncated"})
 
 
-class ShellTurn:
+class CommandTurn:
+    """管理前台命令卡片、恢复去重、取消与每轮调用次数。
+
+    Args:
+        owner: 当前账号。
+        project: 当前项目，普通聊天为 None。
+        executions: 本轮已登记的命令卡片，恢复时复用已有结果。
+        changed: 通知会话保存卡片变更。
+        session_id: 当前会话编号。
+        resuming: 是否正在从保存的进度继续回答。
+    """
+
+    environment: ExecutionEnvironment
+
+    def __init__(
+        self,
+        owner: str,
+        project: str | None,
+        executions: list[Execution],
+        changed: Callable[[], Awaitable[None]],
+        *,
+        session_id: str = "",
+        resuming: bool = False,
+    ) -> None:
+        self.owner, self.project, self.session_id = owner, project, session_id
+        self.executions, self.changed = executions, changed
+        self.previous = {card.command: card for card in executions}
+        self.resuming = resuming
+        self.new_calls = 0
+        self.started = False
+        self.uncertain = False
+
+    async def _dispatch(self, card: Execution) -> Execution:
+        raise NotImplementedError
+
+    async def execute(self, command: str, description: str = "") -> dict:
+        if "\x00" in command:
+            return {"status": "failed", "stderr": "命令不能包含空字符。"}
+        if self.previous:
+            if prior := self.previous.get(command):
+                result = prior.tool_result()
+                if self.resuming:
+                    result["message"] = "这是恢复前保存的结果，不代表当前执行环境的状态。"
+                return result
+            if not self.resuming:
+                return {"status": "interrupted", "stderr": "此轮已执行过命令。请根据已有结果回复，新增命令需要新一轮提问。"}
+        if self.uncertain or self.new_calls >= 16:
+            return {"status": "failed", "stderr": "本轮执行已结束。"}
+        self.new_calls += 1
+        card = Execution(
+            id=str(uuid4()), command=command, description=description, execution_environment=self.environment,
+        )
+        self.executions.append(card)
+        await self.changed()
+        try:
+            self.started = True
+            card = await self._dispatch(card)
+            self.executions[-1] = card
+        except WorkspaceError as exc:
+            card.status, card.stderr = "failed", str(exc)
+        except (httpx.RequestError, OSError, ValueError):
+            self.uncertain = True
+            card.status, card.stderr = "interrupted", "未收到确定的执行结果，请先核对工作区。"
+        except asyncio.CancelledError:
+            card.status = "interrupted"
+            raise
+        await self.changed()
+        return card.tool_result()
+
+
+class ShellTurn(CommandTurn):
+    """云端 Linux 沙箱，同一轮命令共享容器。
+
+    Args:
+        client: 已配置服务地址和令牌的沙箱客户端。
+        owner: 当前账号。
+        project: 要挂载的项目，普通聊天为 None。
+        executions: 本轮已登记的命令卡片。
+        changed: 通知会话保存卡片变更。
+        session_id: 供沙箱挂载附件的会话编号。
+        resuming: 是否正在从保存的进度继续回答。
+    """
+
+    environment: ExecutionEnvironment = "sandbox"
+
     def __init__(
         self,
         client: httpx.AsyncClient,
@@ -36,15 +124,9 @@ class ShellTurn:
         session_id: str = "",
         resuming: bool = False,
     ) -> None:
-        self.client, self.project = client, project
-        self.session_id = session_id
+        super().__init__(owner, project, executions, changed, session_id=session_id, resuming=resuming)
+        self.client = client
         self.path = f"/turns/{owner}/{uuid4()}"
-        self.executions, self.changed = executions, changed
-        self.previous = {card.command: card for card in executions}
-        self.resuming = resuming
-        self.new_calls = 0
-        self.started = False
-        self.uncertain = False
 
     async def _submit(self, card: Execution) -> httpx.Response:
         """等待节点分配名额，始终使用同一命令 ID。
@@ -71,53 +153,29 @@ class ShellTurn:
                 return response
             await asyncio.sleep(delay)
 
-    async def execute(self, command: str, description: str = "") -> dict:
-        if "\x00" in command:
-            return {"status": "failed", "stderr": "命令不能包含空字符。"}
-        if self.previous:
-            if prior := self.previous.get(command):
-                result = prior.tool_result()
-                if self.resuming:
-                    result["message"] = "这是恢复前保存的结果，不代表当前沙箱状态。"
-                return result
-            if not self.resuming:
-                return {"status": "interrupted", "stderr": "此轮已执行过命令。请根据已有结果回复，新增命令需要新一轮提问。"}
-        if self.uncertain or self.new_calls >= 16:
-            return {"status": "failed", "stderr": "本轮执行已结束。"}
-        self.new_calls += 1
-        card = Execution(id=str(uuid4()), command=command, description=description)
-        self.executions.append(card)
-        await self.changed()
-        try:
-            self.started = True
-            r = await self._submit(card)
-            if r.is_success:
-                result = Execution.model_validate({**r.json(), "id": card.id, "command": command,
-                                                  "description": description, "preamble": card.preamble})
-                self.executions[-1] = card = result
-                self.uncertain = result.status in ("interrupted", "failed")
-            else:
-                card.status = "failed"
-                card.stderr = {409: "沙箱请求冲突。", 410: "本轮沙箱已关闭。",
-                               429: "沙箱执行次数已达上限。", 404: "项目不存在。"}.get(r.status_code, "沙箱不可用。")
-                if r.status_code == 409:
-                    try:
-                        detail = r.json().get("detail")
-                    except (ValueError, AttributeError):
-                        detail = None
-                    if isinstance(detail, str) and detail:
-                        card.stderr = detail
-                self.uncertain = r.status_code >= 500
-        except (httpx.RequestError, ValueError):
-            self.uncertain = True
-            card.status, card.stderr = "interrupted", "未收到确定的执行结果，请先核对工作区。"
-        except asyncio.CancelledError:
-            card.status = "interrupted"
-            raise
-        await self.changed()
-        return card.tool_result()
+    async def _dispatch(self, card: Execution) -> Execution:
+        r = await self._submit(card)
+        if r.is_success:
+            card = Execution.model_validate({
+                **r.json(), "execution_environment": self.environment, "id": card.id,
+                "command": card.command, "description": card.description, "preamble": card.preamble,
+            })
+            self.uncertain = card.status in ("interrupted", "failed")
+        else:
+            card.status = "failed"
+            card.stderr = {409: "沙箱请求冲突。", 410: "本轮沙箱已关闭。",
+                           429: "沙箱执行次数已达上限。", 404: "项目不存在。"}.get(r.status_code, "沙箱不可用。")
+            if r.status_code == 409:
+                try:
+                    detail = r.json().get("detail")
+                except (ValueError, AttributeError):
+                    detail = None
+                if isinstance(detail, str) and detail:
+                    card.stderr = detail
+            self.uncertain = r.status_code >= 500
+        return card
 
-    async def close(self):
+    async def close(self) -> None:
         if self.started:
             try:
                 r = await self.client.delete(self.path, timeout=15)
@@ -135,3 +193,48 @@ class ShellTurn:
         if not response.is_success:
             raise WorkspaceError(response.status_code, "沙箱图片不存在、不可读取或超过大小上限。")
         return response.content
+
+
+class WindowsTurn(CommandTurn):
+    """在本机启动前台 PowerShell，每条命令单独运行，工作目录保持不变。
+
+    Args:
+        windows: 当前 Harness 的 Windows 执行入口。
+        owner: 当前账号。
+        project: 项目编号，普通聊天为 None。
+        executions: 当前轮次的命令卡片。
+        changed: 卡片更新时持久化并通知前端。
+        session_id: 普通聊天的工作目录标识。
+        resuming: 是否在恢复一轮中断的回复。
+    """
+
+    environment: ExecutionEnvironment = "windows"
+
+    def __init__(
+        self,
+        windows: WindowsCommands,
+        owner: str,
+        project: str | None,
+        executions: list[Execution],
+        changed: Callable[[], Awaitable[None]],
+        *,
+        session_id: str,
+        resuming: bool,
+    ) -> None:
+        super().__init__(owner, project, executions, changed, session_id=session_id, resuming=resuming)
+        self.windows = windows
+
+    async def _dispatch(self, card: Execution) -> Execution:
+        result = await self.windows.execute(
+            self.owner, self.session_id, self.project, card.command, timeout=60,
+        )
+        if result["status"] == "timed_out":
+            result["status"] = "failed"
+            result["stderr"] = result["stderr"] or "本机命令已超时。"
+        return Execution.model_validate({**card.model_dump(), **result})
+
+    async def read_image(self, path: str) -> bytes:
+        def read() -> bytes:
+            return self.windows.workspace(self.owner, self.session_id, self.project).read_image(path)
+
+        return await asyncio.to_thread(read)

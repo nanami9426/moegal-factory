@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from uuid import UUID
@@ -8,6 +9,8 @@ import asyncpg
 import httpx
 from filesystem_service.contracts import WorkspaceError
 from fastapi import FastAPI
+from native_worker.powershell import get_shell_path
+from native_worker.runner import NativeWorker
 from openai import AsyncOpenAI
 from pydantic_ai.models import create_async_httpx2_client
 from pydantic_ai.providers import Provider
@@ -25,9 +28,12 @@ from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
 from .harness.web import open_web
 from .http import install_http_handlers
+from .jobs.native import NativeExecutor
+from .jobs.windows import WindowsCommands
 from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
 from .workspaces.upload_routes import router as upload_router
+from .workspaces.local import local_client
 from .workspaces.routes import router as workspace_router
 from .workspaces.store import Workspaces
 from .web import WebUI
@@ -58,9 +64,10 @@ async def reconcile(sessions):
 
 
 async def monitor_jobs(app):
+    sessions = app.state.sessions
     while True:
         try:
-            await app.state.sessions.poll_jobs(app.state.agent, app.state.catalog)
+            await sessions.poll_jobs(app.state.agent, app.state.catalog)
         except Exception:
             logging.getLogger(__name__).exception("Background job reconciliation will retry")
         await asyncio.sleep(1)
@@ -108,9 +115,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         pool = await stack.enter_async_context(asyncpg.create_pool(
             settings.database.dsn.get_secret_value(), min_size=1, max_size=5, timeout=5, command_timeout=10))
         await initialize(pool)
-        client = await stack.enter_async_context(filesystem_client(settings.filesystem))
+        client = None
+        if settings.filesystem.enabled:
+            client = await stack.enter_async_context(filesystem_client(settings.filesystem))
         app.state.auth = AuthStore(pool)
-        app.state.workspaces = Workspaces(pool, client)
+        shell_path = get_shell_path()
+        local = None
+        if sys.platform == "win32" or shell_path:
+            local = await stack.enter_async_context(local_client(settings.native.workspace_root))
+        app.state.workspaces = Workspaces(pool, client, local_client=local)
         async def connect_upstream(name: str, config: Upstream) -> Provider[AsyncOpenAI] | None:
             if not config.enabled:
                 return None
@@ -135,8 +148,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         web_client = await stack.enter_async_context(open_web(settings.model))
         secrets = (*(item.api_key for item in settings.model.providers.values()),
                    settings.filesystem.token, settings.sandbox.token, settings.database.dsn)
-        sessions = Sessions(store, title_agent, app.state.workspaces, sandbox, default_model_id=settings.model.default_model,
-                            trace_secrets=[value.get_secret_value() for value in secrets], web=web_client)
+        windows = WindowsCommands(settings.native.workspace_root, app.state.workspaces) if shell_path else None
+        sessions = Sessions(
+            store, title_agent, app.state.workspaces, sandbox,
+            windows=windows, default_model_id=settings.model.default_model,
+            trace_secrets=[value.get_secret_value() for value in secrets], web=web_client,
+        )
+        # 已下线的类型只能清理旧任务和读取阶段日志，不能重新派发。
+        history = await pool.fetch(
+            "SELECT DISTINCT kind FROM moegal_jobs WHERE backend='native' AND kind <> 'shell'"
+        )
+        if windows or settings.native.tasks or history:
+            worker = NativeWorker(settings.native.tasks)
+            native = NativeExecutor(settings.native, worker, windows=windows)
+            sessions.jobs.executors.register(
+                "native", native, kinds=native.kinds, allows=native.allows, committed=native.committed,
+                historical=frozenset(row["kind"] for row in history),
+            )
+            stack.push_async_callback(native.close)
         await sessions.traces.install()
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))

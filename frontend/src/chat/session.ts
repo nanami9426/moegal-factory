@@ -1,7 +1,9 @@
+import type { ExecutionEnvironment } from "@/auth/session"
 import { isModelOption, type ModelOption } from "@/models/use-model-catalog"
 
 export interface Execution {
   id: string
+  execution_environment?: ExecutionEnvironment
   command: string
   description?: string
   preamble?: string | null
@@ -34,6 +36,7 @@ export interface TaskNotice {
 
 export interface BackgroundTask {
   kind?: string
+  execution_environment?: ExecutionEnvironment
   list_hidden?: boolean
   ended_by_user?: boolean
   notice?: TaskNotice | null
@@ -52,6 +55,7 @@ export interface BackgroundTask {
 
 export interface UploadRef {
   id: string
+  execution_environment?: ExecutionEnvironment
   name: string
   size: number
   deleted?: boolean
@@ -66,6 +70,7 @@ export function isUpload(value: unknown): value is UploadRef {
   if (!value || typeof value !== "object") return false
   const f = value as Partial<UploadRef>
   return typeof f.id === "string" && typeof f.name === "string" && typeof f.size === "number"
+    && (f.execution_environment === undefined || f.execution_environment === "sandbox" || f.execution_environment === "windows")
     && (f.media_type === undefined || typeof f.media_type === "string")
     && (f.image_error === undefined || typeof f.image_error === "string")
     && [f.width, f.height, f.image_index].every(n => n === undefined || (Number.isSafeInteger(n) && n > 0))

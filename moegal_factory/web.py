@@ -23,7 +23,7 @@ class WebUI(StaticFiles):
             if parts[0] in {"auth", "chat", "models", "sessions", "workspaces", "uploads", "assets", "fonts"}:
                 raise
             match parts:
-                case ["profile"] | ["settings"] | ["settings", "profile" | "models"]:
+                case ["profile"] | ["settings"] | ["settings", "profile" | "models" | "execution"]:
                     return FileResponse(self.index)
                 case ["c", _] | ["g", _] | ["g", _, "c", _]:
                     return FileResponse(self.index)

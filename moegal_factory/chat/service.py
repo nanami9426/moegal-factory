@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
 from pydantic_ai_harness.detect_loops import LoopDetectedError
 
 from filesystem_service.contracts import WorkspaceError
+from ..environment import ExecutionEnvironment, backend_environment, selected_environment
 from ..harness.compaction import ContextWindowFull
 from ..harness.images import ImageContext
 from ..harness.run import ChatRun
@@ -33,6 +34,7 @@ from ..harness.tools import prepare_tools
 from ..harness.web import DeepSeekWeb, WebCard
 from ..jobs.queue import ACTIVE, TERMINAL, JobQueue, task_view
 from ..jobs.registry import ExecutorRegistry
+from ..jobs.windows import WindowsCommands
 from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
@@ -64,6 +66,7 @@ class Sessions:
         title_agent: 自动生成会话标题的 Agent，未启用聊天时为 None。
         workspaces: 项目工作区及文件服务。
         sandbox: 可选的沙箱协调器客户端。
+        windows: 本机 PowerShell 执行器，当前主机不支持时为 None。
         default_model_id: 未显式选模型时使用的 ID，用于重复提交校验。
         trace_secrets: 轨迹采集时需要隐藏的密钥等敏感值。
         web: 可选的官方网页搜索和抓取客户端。
@@ -76,21 +79,23 @@ class Sessions:
         workspaces: Workspaces,
         sandbox: httpx.AsyncClient | None = None,
         *,
+        windows: WindowsCommands | None = None,
         default_model_id: str,
         trace_secrets: Iterable[str] = (),
         web: DeepSeekWeb | None = None,
     ) -> None:
         self.sandbox = sandbox
+        self.windows = windows
         self.web = web
         self.workspaces = workspaces
-        self.uploads = Uploads(workspaces.pool, workspaces.client)
+        self.uploads = Uploads(workspaces.pool, workspaces.client, local_client=workspaces.local_client)
         self.store = store
         self._running: dict[str, Turn] = {}
         self.traces = Trajectories(workspaces.pool, trace_secrets)
         self.cache_monitors = CacheMonitors()
         self.jobs = JobQueue(
             workspaces.pool, ExecutorRegistry(lambda: self.sandbox), self._notify,
-            self._notice_position, self._trace_terminal,
+            self._notice_position, self._trace_terminal, workspaces=workspaces,
         )
         self._title_agent = title_agent
         self._default_model_id = default_model_id
@@ -107,6 +112,12 @@ class Sessions:
         self.queue_changed = asyncio.Event()
         self.stop_changed = asyncio.Event()
         self._titles: dict[str, asyncio.Task[None]] = {}
+
+    def windows_available(self) -> bool:
+        return self.windows is not None
+
+    def _commands_available(self, environment: ExecutionEnvironment) -> bool:
+        return self.windows_available() if environment == "windows" else self.sandbox is not None
 
     def _trace_terminal(self, row: asyncpg.Record) -> None:
         trace = RunTrace(self.traces.emit, row["session_id"], row["turn_id"], purpose="后台任务")
@@ -162,15 +173,17 @@ class Sessions:
             logger.warning("会话上传目录将在文件网关恢复后清理。")
 
     async def delete_workspace(self, workspace_id: UUID, owner: str) -> None:
-        if not await self.workspaces.begin_removal(owner, workspace_id):
+        files = await self.workspaces.begin_removal(owner, workspace_id)
+        if files is None:
             return
+        environment = files.execution_environment
         keys = await self.store.workspace_session_ids(owner, workspace_id)
         if await self.jobs.pool.fetchval("""SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2
                 AND state=ANY($3::text[]) LIMIT 1""", owner, str(workspace_id), list(ACTIVE)):
             await self.jobs.pool.execute("UPDATE moegal_jobs SET discarded=true,cancel_requested=true WHERE owner=$1 AND project=$2",
                                          owner, str(workspace_id))
             # 先阻止派发。每个会话随后按原执行器逐项清理，沙箱另有项目挂载要回收。
-            if self.sandbox and await self.jobs.pool.fetchval(
+            if environment == "sandbox" and self.sandbox and await self.jobs.pool.fetchval(
                 "SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2 AND backend='sandbox' LIMIT 1",
                 owner, str(workspace_id),
             ):
@@ -184,16 +197,16 @@ class Sessions:
         for key in keys:
             await self.delete(UUID(key), owner)
         try:
-            await self.workspaces.finish_removal(owner, workspace_id)
+            await self.workspaces.finish_removal(files)
         except WorkspaceError as exc:
-            if exc.status != 409 or not self.sandbox:
+            if environment != "sandbox" or exc.status != 409 or not self.sandbox:
                 raise
             try:
                 response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
                 response.raise_for_status()
             except httpx.HTTPError:
                 raise WorkspaceError(503, "项目正在等待沙箱回收。") from None
-            await self.workspaces.finish_removal(owner, workspace_id)
+            await self.workspaces.finish_removal(files)
 
     def _notify(self, key: str, *, snapshot: bool = True) -> None:
         if channel := self._channels.get(key):
@@ -310,7 +323,8 @@ class Sessions:
                     raise HTTPException(409, "会话正在中止。")
                 if operation := (record.metadata or {}).get("moegal_compact_pending"):
                     self._start_compaction(record, operation, agent, catalog)
-            pending = self._generate_reply(key, owner, body, agent, resolve_model, datetime.now(UTC))
+            environment = await selected_environment(self.jobs.pool, owner)
+            pending = self._generate_reply(key, owner, body, agent, resolve_model, datetime.now(UTC), environment)
             worker = self._start_reply(key, pending, owner, body.workspace_id if body.session_id is None else None)
         try:
             output = await worker
@@ -322,12 +336,22 @@ class Sessions:
             raise
         return ChatResponse(session_id=session_id, reply=output) if output is not None else None
 
-    async def _generate_reply(self, key: str, owner: str, body: ChatRequest, agent: Agent[None, str],
-                              resolve_model: ModelResolver, sent_at: datetime) -> str | None:
+    async def _generate_reply(
+        self,
+        key: str,
+        owner: str,
+        body: ChatRequest,
+        agent: Agent[None, str],
+        resolve_model: ModelResolver,
+        sent_at: datetime,
+        environment: ExecutionEnvironment,
+    ) -> str | None:
         async with self._lock_for(key):
             record = await self.store.owned_record(key, owner) if body.session_id else None
             files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
                                            "workspace_id" in body.model_fields_set)
+            if files:
+                environment = files.execution_environment
             if body.session_id is None:
                 conversation = Conversation(conversation_id=key)
             else:
@@ -344,8 +368,13 @@ class Sessions:
 
             executions = []
             web_cards: list[WebCard] = []
-            jobs = RunJobs(self.jobs, owner, key, str(uuid4()), files, choice.id, body.message,
-                           timezone=body.timezone.key) if await self.jobs.available(owner, key) else None
+            project = str(files.workspace_id) if files else None
+            jobs = None
+            if await self.jobs.available(owner, key, project, environment):
+                jobs = RunJobs(
+                    self.jobs, owner, key, str(uuid4()), files, choice.id, body.message,
+                    timezone=body.timezone.key, environment=environment,
+                )
             async def before_external_call() -> None:
                 # 同步 /chat 也要经过会话锁，避免确认中止后才发出新命令或联网请求。
                 async with self._edits.setdefault(key, asyncio.Lock()):
@@ -356,9 +385,11 @@ class Sessions:
                     await before_external_call()
                     web_cards.append(card)
 
-            images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, choice.supports_images)
+            scope = self._upload_scope(owner, key, files, environment)
+            images = ImageContext(self.uploads, scope, key, choice.supports_images)
             tools = prepare_tools(
                 files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs,
+                windows=self.windows, environment=environment,
                 on_change=before_external_call, active_shells=self._active_shells, session_id=key,
                 uploads=self.uploads, images=images, web=self.web, on_web_change=web_changed,
             )
@@ -377,8 +408,11 @@ class Sessions:
                 compaction=await self.store.compaction(key, choice),
                 local_time=sent_at.astimezone(body.timezone),
                 images=images,
+                environment=environment,
+                commands_available=self._commands_available(environment),
                 cache_monitor=self.cache_monitors.for_run(
-                    key, choice.id, choice.name, files is not None, self.sandbox is not None, jobs is not None),
+                    key, choice.id, choice.name, files is not None,
+                    self._commands_available(environment), jobs is not None, environment),
             )
             trace = run.compaction.trace = RunTrace(self.traces.emit, key, jobs.tid if jobs else str(uuid4()))
             with self.traces.first_turn(key, new=record is None):
@@ -387,6 +421,7 @@ class Sessions:
                 try:
                     result = await run.reply(body.message, conversation)
                     result.response.metadata = {**(result.response.metadata or {}), "moegal_model": choice.model_dump(),
+                                                "moegal_execution_environment": environment,
                                                 "moegal_timezone": body.timezone.key, "moegal_prompted_at": sent_at.isoformat(),
                                                 "moegal_executions": [card.model_dump() for card in executions],
                                                 "moegal_web_cards": [card.model_dump() for card in web_cards]}
@@ -588,6 +623,8 @@ class Sessions:
     async def submit(self, owner: str, key: str, tid: str, body: TurnInput, agent: Agent[None, str],
                      resolve_model: ModelResolver, *, wake_job: str | None = None, stage: int = 2) -> SessionDetail | None:
         sent_at = datetime.now(UTC)
+        # 在等待模型解析或排队前固定选择，避免用户切换环境后将同一轮命令发到另一台机器。
+        environment = await selected_environment(self.jobs.pool, owner)
         edit = self._edits.setdefault(key, asyncio.Lock())
         selection = None
         admission = (key, tid)
@@ -614,11 +651,19 @@ class Sessions:
                     return await self._detail(record)
                 if wake_job:
                     job = await self.jobs.scoped(owner, key, wake_job)
+                    environment = backend_environment(job["backend"])
                     if (job["suppress_wake"] or job["delivered"] >= stage or job["wake_failed"] >= stage or queue
                             or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         return None
                 files = await select_workspace(self.workspaces, owner, record, body.workspace_id,
                                                "workspace_id" in body.model_fields_set)
+                if files:
+                    if wake_job and files.execution_environment != environment:
+                        # 升级前的任务可能曾在另一端执行。保留回执，不在新位置自动续答。
+                        await self.jobs.pool.execute("UPDATE moegal_jobs SET suppress_wake=true WHERE id=$1", wake_job)
+                        return None
+                    # 项目创建后固定位置；修改默认值只影响普通聊天和后续新建的项目。
+                    environment = files.execution_environment
                 detail = await self._detail(record) if record else None
                 existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
                 if existing and upload_ids != [f.id for f in existing.attachments]:
@@ -635,6 +680,8 @@ class Sessions:
                 if existing:
                     if existing.status != "failed" or body.attempt != existing.attempt + 1:
                         raise ConversationConflict(key)
+                    if files and existing.execution_environment != environment:
+                        raise WorkspaceError(409, "历史轮次的执行位置与当前项目不同，请重新提问。")
                 elif body.attempt != 1 or (record and body.create_session):
                     raise ConversationConflict(key)
 
@@ -643,8 +690,11 @@ class Sessions:
                     if not wake_job and record and (queue or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         if existing:
                             raise ConversationConflict(key)
-                        item = QueuedMessage(id=tid, user=body.message, model=choice, timezone=body.timezone.key, sent_at=sent_at)
-                        scope = self._upload_scope(owner, key, files)
+                        item = QueuedMessage(
+                            id=tid, user=body.message, model=choice, timezone=body.timezone.key,
+                            sent_at=sent_at, execution_environment=environment,
+                        )
+                        scope = self._upload_scope(owner, key, files, environment)
                         async with self.uploads.admission(scope, upload_ids, self.store, supports_images=choice.supports_images) as (refs, store):
                             item.attachments = refs
                             await store.update(key, metadata={**metadata, "moegal_queue": [*queue, item.model_dump(mode="json")]})
@@ -653,6 +703,7 @@ class Sessions:
                         self._notify(key)
                         return detail
                     turn = Turn(id=tid, user=body.message, assistant="", model=choice, status="streaming",
+                                execution_environment=existing.execution_environment if existing else environment,
                                 task_update=bool(wake_job) or bool(existing and existing.task_update),
                                 timezone=existing.timezone if existing else body.timezone.key,
                                 sent_at=existing.sent_at if existing else sent_at, attempt=body.attempt,
@@ -679,8 +730,15 @@ class Sessions:
                         del self._selecting[admission]
 
     @staticmethod
-    def _upload_scope(owner, key, files):
-        return UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else key)
+    def _upload_scope(
+        owner: str,
+        key: str,
+        files: WorkspaceFiles | None,
+        environment: ExecutionEnvironment,
+    ) -> UploadScope:
+        if files:
+            return UploadScope(owner, "project", str(files.workspace_id), files.execution_environment)
+        return UploadScope(owner, "session", key, environment)
 
     async def _make_run(
         self,
@@ -725,11 +783,19 @@ class Sessions:
                 turn.assistant = ""
             await persist_activity()
 
-        jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered,
-                       timezone=turn.timezone) if await self.jobs.available(owner, key) else None
-        images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, turn.model.supports_images, tid)
+        project = str(files.workspace_id) if files else None
+        environment = turn.execution_environment
+        jobs = None
+        if await self.jobs.available(owner, key, project, environment):
+            jobs = RunJobs(
+                self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered,
+                timezone=turn.timezone, environment=environment,
+            )
+        scope = self._upload_scope(owner, key, files, environment)
+        images = ImageContext(self.uploads, scope, key, turn.model.supports_images, tid)
         tools = prepare_tools(
             files=files, sandbox=self.sandbox, owner=owner, executions=turn.executions, on_change=changed,
+            windows=self.windows, environment=environment,
             jobs=jobs, active_shells=self._active_shells, session_id=key, uploads=self.uploads,
             resuming=turn.attempt > 1, images=images, web=self.web, on_web_change=web_changed,
         )
@@ -740,6 +806,7 @@ class Sessions:
             agent, owner, key, model, turn.model, files, tools, jobs, context,
             local_time=(turn.sent_at or turn.created_at).astimezone(ZoneInfo(turn.timezone)),
             recovery=RecoveryStore(self.workspaces.pool, key, tid, turn.attempt),
+            environment=environment, commands_available=self._commands_available(environment),
             images=images,
         )
 
@@ -757,7 +824,7 @@ class Sessions:
                 metadata["moegal_queue"] = [item.model_dump(mode="json") for item in detail.queued_messages]
             else:
                 del metadata["moegal_queue"]
-        scope = self._upload_scope(run.owner, key, run.files)
+        scope = self._upload_scope(run.owner, key, run.files, run.environment)
         async with self.uploads.admission(scope, upload_ids, self.store, new_session=record is None,
                                           supports_images=run.choice.supports_images) as (refs, store):
             turn.attachments = refs or turn.attachments
@@ -810,7 +877,7 @@ class Sessions:
             if suffix:
                 # 旧轮次暂停期间可能已有新的问答；仅追加未提交的原始轮次。
                 reminder = ExecutionReminder(
-                    content=OperatorText("继续原来的工作，保留已有结果。前台临时沙箱可能已回收；先核对工作区，不要重复结果不明的操作。"),
+                    content=OperatorText("继续原来的工作，保留已有结果。命令进程或临时沙箱可能已结束，先核对工作目录，不要重复结果不明的操作。"),
                     source=OperatorSource(), scope="conversation")
                 if isinstance(suffix[-1], ModelRequest):
                     parts = [*suffix[-1].parts, reminder]
@@ -884,7 +951,8 @@ class Sessions:
                 run = replace(
                     run, compaction=await self.store.compaction(key, run.choice),
                     cache_monitor=self.cache_monitors.for_run(
-                        key, run.choice.id, run.choice.name, run.files is not None, self.sandbox is not None, run.jobs is not None),
+                        key, run.choice.id, run.choice.name, run.files is not None,
+                        run.commands_available, run.jobs is not None, run.environment),
                 )
                 trace = run.compaction.trace = RunTrace(self.traces.emit, key, turn.id, turn.attempt,
                                                         "后台任务唤醒" if turn.task_update else "回复")
@@ -910,6 +978,7 @@ class Sessions:
                     raise UnexpectedModelBehavior("Incomplete model response")
                 result.response.metadata = {
                     **(result.response.metadata or {}), "moegal_model": turn.model.model_dump(),
+                    "moegal_execution_environment": turn.execution_environment,
                     "moegal_executions": [card.model_dump() for card in turn.executions],
                     "moegal_web_cards": [card.model_dump() for card in turn.web_cards],
                     "moegal_uploads": [f.model_dump() for f in turn.attachments],
@@ -1042,12 +1111,16 @@ class Sessions:
                     message = detail.queued_messages[0]
                     files = await select_workspace(self.workspaces, owner, record, None, False)
                     turn = Turn(id=message.id, user=message.user, assistant="", model=message.model, attachments=message.attachments,
+                                execution_environment=message.execution_environment,
                                 status="streaming", timezone=message.timezone, sent_at=message.sent_at, created_at=datetime.now(UTC))
                     try:
                         model = catalog.model_override(message.model)
                     except ModelNotFoundError:
                         model = None
                         turn.status, turn.error = "failed", "model_unavailable"
+                    if files and files.execution_environment != turn.execution_environment:
+                        # 升级前按账号偏好排队的本机消息不能在旧云端项目中重放。
+                        turn.status, turn.error = "failed", "execution_paused"
                     run = await self._make_run(agent, owner, key, model, files, turn, record)
                     if turn.status == "failed":
                         turn.resumable = False
@@ -1074,6 +1147,7 @@ class Sessions:
                 if detail is None:
                     # A synchronous first turn may have submitted a job before its reply was committed.
                     origin = Turn(id=row["turn_id"], user=row["prompt"], assistant="", status="failed", error="interrupted",
+                                  execution_environment=backend_environment(row["backend"]),
                                   model=ModelOption(id=model_id, name=model_id), created_at=row["created"])
                     metadata = {"moegal_turns": {origin.id: origin.model_dump(mode="json")}}
                     if row["project"]:

@@ -3,6 +3,9 @@ import type { Effort } from "@/models/effort"
 
 export const DEFAULT_AVATAR_URL = "/avatars/default.svg"
 
+export const executionNames = { sandbox: "云端沙箱", windows: "本机 Windows" }
+export type ExecutionEnvironment = keyof typeof executionNames
+
 export interface Account {
   id: string
   username: string

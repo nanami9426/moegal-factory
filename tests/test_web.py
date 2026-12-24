@@ -20,7 +20,7 @@ class WebRoutes(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                          headers={"Accept": "text/html"}) as client:
                 for path in ("/", "/profile", "/settings", "/settings/profile", "/settings/models",
-                             "/c/chat", "/g/project", "/g/project/c/chat"):
+                             "/settings/execution", "/c/chat", "/g/project", "/g/project/c/chat"):
                     with self.subTest(path=path):
                         response = await client.get(path)
                         self.assertEqual(response.status_code, 200)

@@ -8,6 +8,22 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 向 `POST /auth/register` 或 `POST /auth/login` 发送 `{"username":"用户名","password":"示例密码12345678"}`。注册密码至少 8 个字符。成功后返回用户 ID 和用户名，后续请求携带返回的 Cookie。登录默认七天有效，`GET /auth/me` 查询当前用户，`POST /auth/logout` 撤销这次登录。模型、会话和项目接口都校验登录身份。[认证路由](../../moegal_factory/auth/routes.py) · [登录会话存储](../../moegal_factory/auth/store.py) · [认证测试](../../tests/test_auth.py)
 
+## 执行环境偏好
+
+登录后调用 `GET /auth/execution-environment` 查看当前选择和服务端可用的执行环境。新账号和从未设置过的账号默认选择云端沙箱。示例返回值如下。
+
+```json
+{"environment":"sandbox","windows_available":true,"sandbox_available":false}
+```
+
+向 `PUT /auth/execution-environment` 发送 `{"environment":"windows"}` 选择本机 Windows，或发送 `{"environment":"sandbox"}` 切回云端沙箱。成功后返回与查询相同的三个字段。所有登录账号都能保存任一选择，各自的设置互不影响。选择本机时，命令直接在 **运行 Harness 的 Windows 主机** 上执行，具有该进程的系统权限，没有沙箱隔离。
+
+可用性与偏好分别返回。`windows_available` 表示本机能否调用 PowerShell，`sandbox_available` 表示 Harness 是否已配置沙箱客户端。即使对应环境暂不可用也能保存选择，服务端会保留该值，不自动改选其他环境。偏好保存在 PostgreSQL 表 `user_execution_preferences` 中，重新登录后仍生效。
+
+账号偏好决定普通聊天的新提问和创建项目时的默认值。[项目聊天](filesystem/README.md#本机与云端工作区)使用项目的固定位置。提交提问后，`GET /sessions/{id}` 返回的 `turns[]` 和 `queued_messages[]` 中，`execution_environment` 记录该次提问选定的环境。继续回答会沿用原值。`executions[]` 和 `tasks[]` 的同名字段标明命令和后台任务的实际执行位置。例如，切换到云端后，原有 Windows 任务的 `execution_environment` 仍为 `"windows"`，该任务唤起的自动回复也保留这个值。[轮次与任务测试](../../tests/test_execution_environment.py)
+
+运行 `uv run --locked python -m unittest tests.test_execution_preferences` 验证登录、同源写入、账号隔离及环境不可用时的选择。[账号接口](../../moegal_factory/auth/routes.py) · [偏好存储](../../moegal_factory/environment.py) · [测试用例](../../tests/test_execution_preferences.py)
+
 ## 模型显示偏好
 
 登录、注册和 `GET /auth/me` 返回的 `hidden_model_ids` 是该账号取消勾选的模型 ID。新账号和没有偏好记录的旧账号返回空数组。Harness 启动时自动创建 PostgreSQL 表 `user_model_preferences`，每个账号最多一条记录。

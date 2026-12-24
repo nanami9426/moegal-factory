@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from .contracts import WorkspaceError
 from .config import Settings
 from .files import WorkspaceFiles, file_errors, safe_stat
+from .local import LocalStorage
 from .uploads import migrate_names, upload_folder, upload_router
 
 
@@ -25,7 +26,23 @@ class WriteText(BaseModel):
     expected_version: str | None
 
 
-def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
+def create_app(
+    root: Path | None = None,
+    token: str | None = None,
+    *,
+    local: bool = False,
+) -> FastAPI:
+    """构建独立文件网关或供 Harness 直接调用的本机文件服务。
+
+    Args:
+        root: 外部项目卷或本机工作区根目录。独立运行时从配置文件读取。
+        token: 服务端凭证。进程内调用使用一次性随机值。
+        local: 使用与本机命令相同的项目和普通聊天目录布局。
+    """
+    if local and (root is None or not token):
+        raise ValueError("本机工作区需要明确的根目录和进程内凭证。")
+    storage = LocalStorage(root) if local and root is not None else None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.quota_url = ""
@@ -37,12 +54,13 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             if settings.quota_url and not settings.workspace_root.is_mount():
                 raise ValueError("Configured quota volume is not mounted")
         else:
-            app.state.root = root.resolve()
+            app.state.root = storage.root / "projects" if storage else root.resolve()
             app.state.token = token
         if not app.state.token:
             raise ValueError("Missing filesystem service token")
-        app.state.root.mkdir(parents=True, exist_ok=True)
-        migrate_names(app.state.root, workspace)
+        if not storage:
+            app.state.root.mkdir(parents=True, exist_ok=True)
+            migrate_names(app.state.root, workspace)
         yield
 
     def authorize(authorization: str = Header(default="")):
@@ -62,12 +80,29 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     async def error(_, exc):
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
+    if storage:
+        @api.exception_handler(OSError)
+        async def local_error(_, exc: OSError) -> JSONResponse:
+            # 例如某些 Windows 应用打开文件后会阻止删除，留给上层恢复机制重试。
+            status = 404 if isinstance(exc, FileNotFoundError) else 503
+            return JSONResponse({"detail": "无法访问本机文件，请检查文件是否存在或被占用。"}, status_code=status)
+
+        @api.delete("/sessions/{owner}/{session}", status_code=204)
+        def remove_session(owner: UUID, session: UUID) -> Response:
+            storage.remove("session", owner, session)
+            return Response(status_code=204)
+
     def workspace(owner: UUID, project: UUID):
         with registry_lock:
             lock = locks.setdefault(project, Lock())
-        return WorkspaceFiles(api.state.root, str(owner), project, lock, bool(api.state.quota_url))
+        if storage:
+            storage.directory("projects")
+        return WorkspaceFiles(
+            api.state.root, str(owner), project, lock,
+            shared_storage=bool(api.state.quota_url), inline_uploads=storage is not None,
+        )
 
-    api.include_router(upload_router())
+    api.include_router(upload_router(storage))
     base = "/workspaces/{owner}/{project}"
 
     def apply_quota(owner, project):
@@ -85,6 +120,9 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
     def ensure(owner: UUID, project: UUID):
         files = workspace(owner, project)
         with files.locked(), file_errors():
+            if storage:
+                storage.workspace("project", owner, project, create=True)
+                return Response(status_code=204)
             if (files.root / ".removed" / str(owner) / str(project)).exists():
                 raise WorkspaceError(410, "项目已删除。")
             safe_stat(files.root)
@@ -112,6 +150,12 @@ def create_app(root: Path | None = None, token: str | None = None) -> FastAPI:
             parent = files.root / str(owner)
             target = parent / str(project)
             marker = files.root / ".removed" / str(owner) / str(project)
+            if storage:
+                storage.directory("projects", ".removed", str(owner), create=True)
+                if not storage.check_file(marker):
+                    marker.touch(exist_ok=False)
+                storage.remove("project", owner, project)
+                return Response(status_code=204)
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch(exist_ok=True)
             originals = upload_folder(files.root, "project", owner, project).parent

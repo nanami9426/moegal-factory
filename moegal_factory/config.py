@@ -1,4 +1,5 @@
 import re
+import sys
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,8 +15,12 @@ class Database(BaseModel):
 
 
 class Filesystem(BaseModel):
-    url: str
-    token: SecretStr
+    url: str = "http://127.0.0.1:5001"
+    token: SecretStr = SecretStr("")
+
+    @property
+    def enabled(self) -> bool:
+        return self.token.get_secret_value() not in ("", "CHANGE_ME")
 
 
 class Server(BaseModel):
@@ -113,14 +118,45 @@ class Sandbox(BaseModel):
     enabled: bool = False
 
 
+class Native(BaseModel):
+    """本机 Worker 的工作目录和资源限制。
+
+    Args:
+        workspace_root: 本机命令的工作目录根路径，项目和普通聊天各用独立目录。
+        timeout_seconds: 单个本机后台进程的运行时限。
+        max_concurrency: 最多同时运行的本机后台任务数量。
+        tasks: 管理员登记的任务类型及对应的固定程序和参数。
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    workspace_root: Path = ROOT / ".local" / "windows"
+    timeout_seconds: int = Field(default=600, ge=1, le=600)
+    max_concurrency: int = Field(default=1, ge=1, le=4)
+    tasks: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_registration(self) -> "Native":
+        if not self.workspace_root.is_absolute():
+            self.workspace_root = ROOT / self.workspace_root
+        for kind, argv in self.tasks.items():
+            if kind in {"shell", "windows.shell"} or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", kind):
+                raise ValueError("本机任务类型无效，命令类型由系统管理。")
+            if not argv or not Path(argv[0]).is_absolute() or any("\x00" in arg for arg in argv):
+                raise ValueError("本机任务必须登记程序的绝对路径和固定参数。")
+            if sys.platform == "win32" and Path(argv[0]).suffix.lower() != ".exe":
+                raise ValueError("本机程序必须是可直接运行的 .exe 文件。")
+        return self
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     database: Database
-    filesystem: Filesystem
+    filesystem: Filesystem = Filesystem()
     server: Server = Server()
     model: Model = Model()
     ssh: Tunnel = Tunnel()
     sandbox: Sandbox = Sandbox()
+    native: Native = Native()
 
     @classmethod
     def load(cls):

@@ -3,7 +3,7 @@ import { ArrowUp, ListEnd, LoaderCircle, Minimize2, Square, Trash2, Undo2, X } f
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { fileSize, ImageThumbnail, numberedAttachments, useTransfers } from "@/workspaces/uploads"
-import { useAccount } from "@/auth/session"
+import { executionNames, useAccount, type ExecutionEnvironment } from "@/auth/session"
 import { replyModelLabel } from "@/models/effort"
 import { ChatModelLabel } from "@/models/use-model-catalog"
 import type { QueuedMessage, UploadRef } from "./session"
@@ -65,6 +65,8 @@ interface ComposerProps {
   hasModel: boolean
   supportsImages: boolean
   sessionId: string | null
+  workspaceId: string | null
+  environment?: ExecutionEnvironment
   children: ReactNode
   contextUsage: ReactNode
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -72,16 +74,23 @@ interface ComposerProps {
   onSend: () => void
 }
 
-export function ChatComposer({ draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel, supportsImages, sessionId, children, contextUsage, inputRef, onDraft, onSend, onStop }: ComposerProps) {
+export function ChatComposer({
+  draft, attachments, setAttachments, busy, submitting, canStop, canCompact, onCompact, stopping, hasModel,
+  supportsImages, sessionId, workspaceId, environment, children, contextUsage, inputRef, onDraft, onSend, onStop,
+}: ComposerProps) {
   const { request } = useAccount()
   const uploads = useTransfers("/uploads/drafts", (f, later) => setAttachments(items => {
     const at = items.findIndex(item => later.includes(item.id))
     return at < 0 ? [...items, f] : [...items.slice(0, at), f, ...items.slice(at)]
-  }))
+  }), { workspaceId, environment })
   const hasContent = Boolean(draft.trim() || attachments.length)
+  // 上传时已确定存储位置，切换目标后不把原件静默转存到另一环境。
+  const misplaced = environment && attachments.find(f => f.execution_environment && f.execution_environment !== environment)
   const imageCount = attachments.filter(f => !!f.media_type).length
-  const imageError = attachments.find(f => f.image_error)?.image_error
-    || (imageCount > 12 ? "每条消息最多发送 12 张图片。" : imageCount && !supportsImages ? "当前模型不支持图片输入，请切换到视觉模型。" : "")
+  const attachmentError = misplaced?.execution_environment
+    ? `「${misplaced.name}」已上传到${executionNames[misplaced.execution_environment]}。请切回原位置，或移除后重新上传。`
+    : attachments.find(f => f.image_error)?.image_error
+      || (imageCount > 12 ? "每条消息最多发送 12 张图片。" : imageCount && !supportsImages ? "当前模型不支持图片输入，请切换到视觉模型。" : "")
   const composing = useRef(false)
   const toolbarId = useId()
   const [dismissed, setDismissed] = useState(false)
@@ -124,10 +133,10 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
     <form onDragOver={uploads.drag} onDrop={uploads.drop} className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
       if (menu) void selectCommand()
-      else if (!submitting && hasModel && hasContent && !uploads.busy && !imageError) onSend()
+      else if (!submitting && hasModel && hasContent && !uploads.busy && !attachmentError) onSend()
     }}>
       {error && <p className="chat-notice" role="alert">{error}</p>}
-      {imageError && <p className="chat-notice" role="alert">{imageError}</p>}
+      {attachmentError && <p className="chat-notice" role="alert">{attachmentError}</p>}
       {menu && <div id={toolbarId} className="slash-menu" role="toolbar" aria-label="聊天命令">
         <button type="button" disabled={commandDisabled} onClick={() => void selectCommand()}>
           <Minimize2 size={16} aria-hidden="true" /><span>压缩上下文</span><code>/compact</code>
@@ -194,7 +203,7 @@ export function ChatComposer({ draft, attachments, setAttachments, busy, submitt
             {stopping ? <LoaderCircle className="spinner" /> : <Square size={15} fill="currentColor" />}
           </InputGroupButton> : <InputGroupButton
             type="submit" size="icon-sm" className="send-button" aria-label={menu ? "执行当前命令" : "发送消息"}
-            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || uploads.busy || !hasContent || !hasModel || !!imageError}
+            title={menu ? "压缩上下文" : busy ? "加入待发送队列" : "发送消息"} disabled={menu ? commandDisabled : submitting || uploads.busy || !hasContent || !hasModel || !!attachmentError}
           >
             {submitting ? <LoaderCircle className="spinner" /> : busy || canStop ? <ListEnd /> : <ArrowUp />}
           </InputGroupButton>}

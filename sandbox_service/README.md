@@ -21,7 +21,7 @@ Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=ren
 
 ## 新机部署
 
-执行节点使用 Linux、systemd、Docker Engine、gVisor systrap 和开启项目配额的 XFS。启用项目沙箱时，Sandbox 与 Filesystem 必须同机部署并共享项目卷，以保证独占租约和硬配额生效。Harness 可以直连或通过 SSH 转发访问执行节点。
+执行节点使用 Linux、systemd、Docker Engine、gVisor 和开启项目配额的 XFS。启用项目沙箱时，Sandbox 与 Filesystem 必须同机部署并共享项目卷，以保证独占租约和硬配额生效。Harness 可以直连或通过 SSH 转发访问执行节点。
 
 1. 克隆仓库，在根目录工作。安装 Git、Python 3.11+、uv、Docker Engine、xfsprogs、util-linux 及 bzip2。先按 [Filesystem 部署说明](../filesystem_service/README.md) 初始化独立的 `moegal-files` 账号与工作区。项目工具可从 [gVisor 官方发布源](https://gvisor.dev/docs/user_guide/install/) 安装运行时并校验 SHA-512。镜像使用带 curl 和 CA 证书的 `python:3.11-bookworm` 和 `opensandbox/execd:v1.1.0`。
 2. 在新执行节点上准备存储。以下命令为新建的 Docker 数据和项目卷分别预留 6 GiB、4 GiB，并登记到 fstab。先准备卷再启动 Docker，避免初始化产生的数据占用挂载目录。Docker 须使用传统 `overlay2`，写层配额依赖 XFS。确认主机有足够空间。可在命令末尾添加 `--size-gib 32` 为**新卷**预留 32 GiB；此选项不扩容已有卷。已有 Docker 数据或工作区请先按下节迁移。
@@ -33,7 +33,7 @@ Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=ren
    sudo chmod 700 /srv/moegal/workspaces
    ```
 
-3. 配置 Docker 并准备镜像。`host runtime` 安装缺少的 gVisor 二进制，合并 `/etc/docker/daemon.json` 中的 systrap、写层和日志限额设置，登记 Docker 的 systemd 数据卷依赖并启动服务。现有 Docker 节点需要在维护窗口排空容器。
+3. 配置 Docker 并准备镜像。`host runtime` 安装缺少的 gVisor 二进制，合并 `/etc/docker/daemon.json` 中的运行时、写层和日志限额设置，登记 Docker 的 systemd 数据卷依赖并启动服务。新节点默认使用 systrap，再次运行保留已选平台。现有 Docker 节点需要在维护窗口排空容器。
 
    ```sh
    sudo python3 -m sandbox_service.host runtime
@@ -55,6 +55,28 @@ Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=ren
    ```
 
 5. 填写 Harness 的 `[sandbox]`，设 `enabled = true`，把 `token` 设为 Sandbox 私有配置里的令牌。两者同机时 `url = "http://127.0.0.1:5002"`；通过 SSH 时可使用 `url = "http://127.0.0.1:15002"`、`ssh.sandbox_port = 5002`，并在已有专用转发公钥上增加 `permitopen="127.0.0.1:5002"`。重启 Harness。前端仍只访问 Harness 网页端口。
+
+## 排查 WSL 沙箱启动失败
+
+如果第一条命令就失败，先查 `sudo journalctl -u moegal-sandbox -n 100`。遇到 `SANDBOX_EXECD_START_FAILED` 和 `creating process: out of memory` 时，先用空命令单独验证 gVisor，再检查内核是否有内存耗尽记录。
+
+```sh
+sudo docker run --rm --network=none --runtime=runsc --entrypoint /bin/true moegal-sandbox:python311
+sudo journalctl -k -b | grep -Ei 'out of memory|oom-kill'
+```
+
+若最小容器也无法启动，且 runsc 调试日志显示 `failed to install seccomp notify rules: device or resource busy`，可在支持 KVM 的节点切换 gVisor 平台。先更新节点代码，确认 `/dev/kvm` 可用，等任务和容器全部退出。修改运行时会重启 Docker，需安排维护窗口。
+
+```sh
+test -c /dev/kvm
+sudo systemctl stop moegal-sandbox
+sudo python3 -m sandbox_service.host runtime --platform kvm
+sudo docker run --rm --network=none --runtime=runsc --entrypoint /bin/true moegal-sandbox:python311
+sudo systemctl start moegal-sandbox
+sudo python3 deploy.py sandbox status
+```
+
+用普通聊天执行 `pwd`，应返回 `/workspace`。恢复默认平台时用 `--platform systrap` 重复上述步骤。[配置工具](host.py)和[启动检查](runtime.py)只接受明确的 systrap 或 KVM，两者都通过 gVisor 隔离命令。
 
 ## 文件和配置
 

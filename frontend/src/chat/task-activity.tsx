@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Ban, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleStop, Clock3, LoaderCircle, TimerOff } from "lucide-react"
 
-import { useAccount } from "@/auth/session"
+import { executionNames, useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask } from "./session"
 
 const labels = {
@@ -20,7 +20,7 @@ export function isActiveTask(task: BackgroundTask) {
 
 function isShellTask(task: BackgroundTask): boolean {
   // 旧会话没有任务类型，当时所有后台任务都在沙箱执行命令。
-  return task.kind == null || task.kind === "shell"
+  return task.kind == null || task.kind === "shell" || task.kind === "windows.shell"
 }
 
 export function taskLabel(task: BackgroundTask) {
@@ -86,6 +86,7 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
     return logged.includes(saved) ? [] : [{ stream, saved }]
   })
   return <div className="task-details">
+    <p className="task-environment">执行环境 · {executionNames[task.execution_environment ?? "sandbox"]}</p>
     <section>
       <h4>{shell ? "命令" : "任务类型"}</h4>
       <pre className="task-command">{shell ? task.command : task.kind}</pre>

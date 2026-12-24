@@ -19,7 +19,7 @@ from opensandbox.adapters.factory import AdapterFactory
 from opensandbox.config import ConnectionConfig
 from opensandbox.models.sandboxes import Host, SandboxImageSpec, Volume
 
-from .config import EGRESS_NETWORK, STATE
+from .config import EGRESS_NETWORK, STATE, runtime_args
 
 
 def resolver_mount(config):
@@ -63,7 +63,7 @@ class Runtime:
         quota_volume(Path(info["DockerRootDir"]))
         image_user = output("docker", "image", "inspect", "--format", "{{.Config.User}}", self.config.image)
         args = info["Runtimes"].get("runsc", {}).get("runtimeArgs", [])
-        if (info["Driver"] != "overlay2" or "--platform=systrap" not in args or "--overlay2=none" not in args
+        if (info["Driver"] != "overlay2" or args != runtime_args(args)
                 or image_user != self.identity or self.uid == 0):
             raise RuntimeError("Docker storage, gVisor runtime or sandbox image user is misconfigured")
 

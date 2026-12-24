@@ -152,7 +152,7 @@ class ImageContext(AbstractCapability):
         store = ChatStore(self.uploads.pool)
         record = await store.owned_record(self.session, self.scope.owner)
         items = []
-        available = {f.id: f for f in await self.uploads.list(self.scope)}
+        available = {f.id: f for f in await self.uploads.list(self.scope, include_history=True)}
         if record:
             entries = await store.read_history(record.head_id)
             prompts = {}

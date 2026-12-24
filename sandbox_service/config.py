@@ -6,6 +6,34 @@ from pathlib import Path
 DIRECTORY = Path(__file__).resolve().parent
 STATE = DIRECTORY / ".local"
 EGRESS_NETWORK = "moegal-egress"
+GVISOR_PLATFORMS = ("systrap", "kvm")
+
+
+def runtime_args(current: list[str], requested: str | None = None) -> list[str]:
+    """生成 Docker 的 runsc 参数，保留已选平台并拒绝冲突配置。
+
+    Args:
+        current: Docker 已有的 runtimeArgs，空列表表示首次安装。
+        requested: 管理员明确指定的平台。未指定时仅为新节点默认选择 systrap。
+    """
+    if requested is not None and requested not in GVISOR_PLATFORMS:
+        raise ValueError("Unsupported runsc --platform option")
+    args = current.copy()
+    for key, options, default in (
+        ("platform", GVISOR_PLATFORMS, requested or "systrap"),
+        ("overlay2", ("none",), "none"),
+    ):
+        prefix = f"--{key}="
+        flags = [arg for arg in args if arg.lstrip("-").split("=", 1)[0] == key]
+        allowed = {prefix + value for value in options}
+        if len(flags) > 1 or any(flag not in allowed for flag in flags):
+            raise ValueError(f"Unsupported or ambiguous runsc --{key} option")
+        if not flags:
+            args.append(prefix + default)
+        elif key == "platform" and requested is not None:
+            args[args.index(flags[0])] = prefix + requested
+    return args
+
 
 @dataclass(frozen=True)
 class Settings:

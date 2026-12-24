@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronRight, Folder, FolderOpen, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
+import { ChevronRight, Cloud, Monitor, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
 import type { SessionSummary } from "./session"
 import type { useSessions } from "./use-sessions"
 import { AccountMenu } from "@/auth/account-menu"
+import { executionNames, type ExecutionEnvironment } from "@/auth/session"
 import { SettingsPage } from "@/auth/SettingsPage"
-import { CreateProjectDialog } from "@/workspaces/projects"
+import { CreateProjectDialog, ProjectFilterMenu } from "@/workspaces/projects"
 import type { useProjects } from "@/workspaces/use-projects"
 import { ProjectActions } from "@/workspaces/project-actions"
 import { FilePanel } from "@/workspaces/file-panel"
@@ -27,6 +28,7 @@ interface ShellProps {
   onReturnToChat?: () => void
   workspaceId: string | null
   projects: ReturnType<typeof useProjects>
+  defaultEnvironment?: ExecutionEnvironment
   composerRef: RefObject<HTMLTextAreaElement | null>
   fileRevision: string
   taskPanel: ReactNode
@@ -54,7 +56,7 @@ interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fi
 }
 
 function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects, expanded,
-  onToggleProject, onCreated, composerRef }: SidebarProps) {
+  onToggleProject, onCreated, composerRef, defaultEnvironment }: SidebarProps) {
   const navId = useId()
   const groups = new Map<string | null, SessionSummary[]>()
   for (const session of history.sessions) {
@@ -85,21 +87,26 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
         <section aria-labelledby={navId + "-projects"}>
           <div className="project-heading">
             <h2 className="history-heading" id={navId + "-projects"}>项目</h2>
-            <CreateProjectDialog create={projects.create} onCreated={onCreated} composerRef={composerRef} />
+            <ProjectFilterMenu filter={projects.filter} setFilter={projects.setFilter} />
+            <CreateProjectDialog create={projects.create} onCreated={onCreated} composerRef={composerRef}
+              defaultEnvironment={projects.filter === "all" ? defaultEnvironment : projects.filter} />
           </div>
           {projects.error && <div className="history-status" role="status">项目加载失败
             <button type="button" onClick={projects.load}>重试</button>
           </div>}
-          {projects.items.map(project => {
+          {projects.filter !== "all" && projects.loaded && !projects.error && !projects.visible.length &&
+            <p className="history-status">暂无{projects.filter === "windows" ? "本机" : "云端"}项目</p>}
+          {projects.visible.map(project => {
             const open = expanded.has(project.id)
             const listId = navId + project.id
             const rows = groups.get(project.id)
+            const location = executionNames[project.execution_environment]
             return <div key={project.id} className="project-branch">
               <div className="project-row">
                 <button type="button" className="project-disclosure" aria-expanded={open} aria-controls={listId}
-                  title={project.name} onClick={() => onToggleProject(project.id)}>
+                  title={project.name + " · " + location} aria-description={location} onClick={() => onToggleProject(project.id)}>
                   <ChevronRight className="disclosure-arrow" aria-hidden="true" />
-                  {open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}
+                  {project.execution_environment === "windows" ? <Monitor aria-hidden="true" /> : <Cloud aria-hidden="true" />}
                   <span>{project.name}</span>
                 </button>
                 <ProjectActions name={project.name} onNew={() => onNew(project.id)} onRemove={() => projects.remove(project.id)} />
@@ -125,9 +132,9 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
 }
 
 export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettings, onReturnToChat, children,
-  workspaceId, projects, composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
+  workspaceId, projects, defaultEnvironment, composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
   const settings = !!onReturnToChat
-  const projectName = projects.items.find(p => p.id === workspaceId)?.name ?? "当前项目"
+  const project = projects.items.find(p => p.id === workspaceId)
   const [collapsed, setCollapsed] = useState(false)
   const sidebarId = useId()
   const toggleLabel = collapsed ? "展开历史侧栏" : "折叠历史侧栏"
@@ -194,7 +201,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettin
   // 设置独占整个窗口，但保留聊天侧栏的折叠状态和已展开项目。
   if (onReturnToChat) return <SettingsPage onReturnToChat={onReturnToChat}>{children}</SettingsPage>
 
-  const sidebarProps = { history, activeId, expanded, projects, composerRef, onSettings, onToggleProject: toggleProject,
+  const sidebarProps = { history, activeId, expanded, projects, defaultEnvironment, composerRef, onSettings, onToggleProject: toggleProject,
     onCreated: projectCreated, onNew: startChat, onDelete: deleteSession }
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {
@@ -218,7 +225,9 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettin
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
             <div className="chat-toolbar">
               {traceButton}
-              {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)} workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? projectName : title || "本对话"} revision={fileRevision} />}
+              {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)}
+                workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? project?.name ?? "当前项目" : title || "本对话"}
+                environment={workspaceId ? project?.execution_environment : defaultEnvironment} revision={fileRevision} />}
               {taskPanel}
             </div>
           </header>

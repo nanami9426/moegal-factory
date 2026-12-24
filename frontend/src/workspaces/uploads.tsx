@@ -2,17 +2,29 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type R
 import { createPortal } from "react-dom"
 import "./uploads.css"
 import { Download, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
-import { useAccount } from "@/auth/session"
+import { useAccount, type ExecutionEnvironment } from "@/auth/session"
 import type { UploadRef } from "@/chat/session"
 
 export function fileSize(bytes: number) {
   if (bytes < 1024) return bytes + " B"
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + " GiB"
   return bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + " KiB" : (bytes / 1024 ** 2).toFixed(1) + " MiB"
 }
 
-interface Transfer { key: string; file: File; progress: number; error?: string }
+interface Transfer { key: string; file: File; progress: number; error?: string; environment?: ExecutionEnvironment }
 
-export function useTransfers(endpoint: string, received: (ref: UploadRef, laterIds: string[]) => void) {
+/**
+ * 将输入框草稿或文件面板中的原件上传到当前工作区。
+ * @param endpoint 上传接口地址。
+ * @param received 保存上传成功的文件和选择顺序。
+ * @param destination 上传时预期的环境，项目聊天草稿还带上项目编号。
+ */
+export function useTransfers(
+  endpoint: string,
+  received: (ref: UploadRef, laterIds: string[]) => void,
+  destination: { workspaceId?: string | null; environment?: ExecutionEnvironment },
+) {
+  const { workspaceId, environment } = destination
   const { user } = useAccount()
   const [transfers, setTransfers] = useState<Transfer[]>([])
   const requests = useRef(new Map<string, XMLHttpRequest>())
@@ -37,15 +49,24 @@ export function useTransfers(endpoint: string, received: (ref: UploadRef, laterI
     setTransfers(items => items.filter(item => item.key !== key))
     clearFinishedOrder()
   }
-  function start(file: File, key = crypto.randomUUID() as string) {
+  function start(file: File, key = crypto.randomUUID() as string, target = environment) {
     if (!order.current.includes(key)) order.current.push(key)
-    const entry = { key, file, progress: 0 }
+    const entry = { key, file, progress: 0, environment: target }
     setTransfers(items => [...items.filter(item => item.key !== key), entry])
     const update = (change: Partial<Transfer>) => setTransfers(items => items.map(t => t.key === key ? { ...t, ...change } : t))
-    if (file.size > 32 * 1024 ** 2) { update({ error: "单文件上限为 32 MiB。" }); return }
+    if (!environment) { update({ error: "尚未确认上传位置，请稍后重试。" }); return }
+    if (target !== environment) { update({ error: "上传位置已改变，请切回原位置或移除后重新上传。" }); return }
+    if (environment === "sandbox" && file.size > 32 * 1024 ** 2) {
+      update({ error: "云端单文件上限为 32 MiB。" })
+      return
+    }
     const req = new XMLHttpRequest()
     requests.current.set(key, req)
-    req.open("POST", endpoint + "?" + new URLSearchParams({ name: file.name, size: String(file.size) }))
+    const query = new URLSearchParams({ name: file.name, size: String(file.size) })
+    if (workspaceId) query.set("workspace_id", workspaceId)
+    // 让服务端在写入前核对位置，避免另一个标签页切换偏好后误传到另一端。
+    query.set("execution_environment", environment)
+    req.open("POST", endpoint + "?" + query)
     req.setRequestHeader("X-Moegal-User", user.id)
     req.setRequestHeader("Idempotency-Key", key)
     req.responseType = "json"
@@ -65,6 +86,7 @@ export function useTransfers(endpoint: string, received: (ref: UploadRef, laterI
         clearFinishedOrder()
       } else update({ error: typeof req.response?.detail === "string" ? req.response.detail : "上传失败。" })
     }
+    // 直接让浏览器发送 File，避免把大型模型读入 JS 内存。沿用 XHR 默认的无限超时。
     req.send(file)
   }
   const drop = (event: DragEvent) => {
@@ -76,14 +98,20 @@ export function useTransfers(endpoint: string, received: (ref: UploadRef, laterI
     busy: transfers.length > 0, drop,
     paste: (files: File[]) => { for (const file of files) start(file) },
     drag: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() },
-    button: <><input hidden ref={picker} type="file" multiple aria-label="选择上传文件" onChange={e => {
-      for (const file of Array.from(e.target.files ?? [])) start(file)
-      e.target.value = ""
-    }} /><button className="rail-icon upload-trigger" type="button" title="上传文件" aria-label="上传文件"
-      onClick={() => picker.current?.click()}><Paperclip size={17} /></button></>,
+    button: <>
+      {/* 确认目标后才挂载文件选择器，位置改变时使旧的选择操作失效。 */}
+      {environment && <input key={workspaceId ?? environment} hidden ref={picker} type="file" multiple
+        aria-label="选择上传文件" onChange={e => {
+          for (const file of Array.from(e.target.files ?? [])) start(file)
+          e.target.value = ""
+        }} />}
+      <button className="rail-icon upload-trigger" type="button" disabled={!environment}
+        title={environment ? "上传文件" : "尚未确认上传位置"} aria-label="上传文件"
+        onClick={() => picker.current?.click()}><Paperclip size={17} /></button>
+    </>,
     status: transfers.length > 0 && <div className="upload-chips" aria-live="polite">{transfers.map(t =>
       <span className="upload-chip" key={t.key}><span>{t.file.name} · {fileSize(t.file.size)} · {t.error ?? t.progress + "%"}</span>
-        {t.error && <button type="button" title="重试上传" onClick={() => start(t.file, t.key)}><RotateCcw size={14} /></button>}
+        {t.error && <button type="button" title="重试上传" onClick={() => start(t.file, t.key, t.environment)}><RotateCcw size={14} /></button>}
         <button type="button" aria-label={"移除 " + t.file.name} onClick={() => remove(t.key)}><X size={14} /></button></span>)}</div>,
   }
 }
@@ -152,22 +180,29 @@ export function ImageThumbnail({ file, endpoint, fallback, caption }: {
   </>
 }
 
-export function UploadManager({ base, revision }: { base: string; revision: string }) {
+export function UploadManager({ base, revision, environment }: {
+  base: string
+  revision: string
+  environment?: ExecutionEnvironment
+}) {
   const { request } = useAccount()
   const [items, setItems] = useState<UploadRef[]>([])
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
   const [deleting, setDeleting] = useState<string | null>(null)
-  const transfers = useTransfers(base, () => setReload(n => n + 1))
+  const transfers = useTransfers(base, () => setReload(n => n + 1), { environment })
   useEffect(() => {
     const abort = new AbortController()
     request(base, { signal: abort.signal }).then(async response => {
       if (!response.ok) throw new Error()
-      const list = await response.json()
-      if (!abort.signal.aborted) { setItems(list); setError("") }
+      const list: UploadRef[] = await response.json()
+      if (!abort.signal.aborted) {
+        setItems(list.filter(file => !file.execution_environment || file.execution_environment === environment))
+        setError("")
+      }
     }).catch(() => { if (!abort.signal.aborted) setError("暂时无法读取上传文件。") })
     return () => abort.abort()
-  }, [request, base, revision, reload])
+  }, [request, base, revision, reload, environment])
   async function remove(item: UploadRef) {
     try {
       const response = await request(base + "/" + item.id, { method: "DELETE" })

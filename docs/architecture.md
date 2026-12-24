@@ -10,9 +10,10 @@ flowchart LR
     subgraph Harness
         API["FastAPI 路由"] --> Sessions["会话服务"]
         Sessions --> Agent["ChatRun 与工具"]
-        API --> Files["文件客户端"]
+        API -->|"文件面板与上传"| Files["Workspace Manager · Workspaces"]
         Agent --> Files
-        Agent --> Jobs["后台任务调度"]
+        Agent --> Jobs["Job Manager · JobQueue"]
+        Jobs -->|"项目位置与产物"| Files
         Jobs -->|"按任务类型分发"| Executors["执行器注册表"]
         Jobs -->|"任务通知"| Sessions
     end
@@ -21,9 +22,16 @@ flowchart LR
     Jobs --> DB
     Agent -->|"Responses 或 Chat Completions"| Model["一个或多个上游模型服务"]
     Agent -->|"web_search 和 web_fetch"| Web["DeepSeek Search 和 Fetch API"]
-    Files --> FS["Filesystem 网关"]
-    Agent -->|"前台命令"| SB["Sandbox 节点"]
+    Files -->|"云端工作区"| FS["Filesystem 网关"]
+    Files -->|"本机工作区"| Local["进程内文件接口"]
+    Local --> Disk[("Windows 工作目录")]
+    Worker --> Disk
+    Agent -->|"云端前台 Bash"| SB["Sandbox 节点"]
+    Agent -->|"本机前台 PowerShell"| Worker["Windows 本机进程"]
     Executors -->|"shell · 沙箱执行器"| SB
+    Executors -->|"windows.shell 或本机任务类型"| Native["Native Executor"]
+    Native --> Worker
+    Worker -->|"命令结果或程序回执"| Native
     FS -.->|"启用项目配额时"| SB
     FS --> Volume[("项目卷与上传原件")]
     SB -->|"挂载"| Volume
@@ -44,14 +52,47 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 
 1. `ChatComposer` 将输入交给 `useChat.send`。前端把轮次 ID 和待发送内容记到当前标签页，调用 `PUT /sessions/{id}/turns/{turn_id}`。同一提交重送时沿用 ID，页面可将回执与本地提交匹配。[提交与匹配](../frontend/src/chat/submissions.ts) · [标签页恢复](../frontend/src/chat/tab-state.ts) · [聊天协调](../frontend/src/chat/use-chat.ts)
 2. `Sessions.submit` 校验归属、保存提问并安排本会话的执行顺序。轮到它时，`ChatRun.stream` 使用该轮选定的模型。同步客户端可用 `POST /chat` 进入 `Sessions.reply`。当前部署由同一个 Harness worker 协调会话中的事件与任务。[聊天路由](../moegal_factory/chat/routes.py) · [会话服务](../moegal_factory/chat/service.py)
-3. Harness 为本轮装配可用工具，每次模型请求前传递任务通知并按需压缩历史。网页轮次保存工具执行边界和结果检查点，无固定模型请求次数上限。模型调用 `write_file` 时，工具经文件客户端把相对路径、正文和预期版本交给 Filesystem，写入结果返回模型。项目 Agent 也能按需读写共享记忆，并通过版本校验删除单个记忆文件。网页文件面板经 Harness 只读访问同一份文件。[Agent 工具](backend/agent/README.md) · [文件版本校验](backend/filesystem/README.md#两个聊天同时修改怎么办) · [项目记忆](backend/agent/memory.md) · [上下文管理](backend/agent/context.md)
+3. Harness 为本轮装配可用工具，每次模型请求前传递任务通知并按需压缩历史。网页轮次保存工具执行边界和结果检查点，无固定模型请求次数上限。模型调用 `write_file` 时，工具经文件客户端把相对路径、正文和预期版本交给项目所在位置的文件接口，写入结果返回模型。项目 Agent 也能按需读写共享记忆，并通过版本校验删除单个记忆文件。网页文件面板经 Harness 只读访问同一份文件。[Agent 工具](backend/agent/README.md) · [文件版本校验](backend/filesystem/README.md#两个聊天同时修改怎么办) · [项目记忆](backend/agent/memory.md) · [上下文管理](backend/agent/context.md)
 4. WebUI 订阅 `GET /sessions/{id}/events`。连接和重连先收到会话快照，再按轮次合并思考和正文增量。服务端保存完成的回复并推送更新，浏览器据此恢复历史或继续显示当前输出。[历史组装](../moegal_factory/chat/history.py) · [SSE 输出](../moegal_factory/chat/events.py) · [订阅](../frontend/src/chat/use-session-stream.ts) · [消息展示](../frontend/src/chat/chat-thread.tsx)
 
 发送图片时，Filesystem 保存原件并识别图片格式，Harness 在接纳轮次时按发送顺序编号。会话历史与检查点保存引用；模型请求经过压缩与视觉预算后才从上传区或会话快照读取像素。工作区图片也可通过 `read_image` 进入同一视觉链路，前台沙箱启动后通过该轮容器读取项目或临时工作目录。[多图输入](backend/agent/context.md#图片输入与历史图片) · [上传原件](backend/filesystem/uploads.md)
 
+## 命令在哪里执行
+
+登录用户在[设置 → 执行环境](frontend/chat.md#选择执行环境)选择普通聊天和新建项目的默认位置。已有项目始终使用[创建时的位置](backend/filesystem/README.md#本机与云端工作区)。[会话服务](../moegal_factory/chat/service.py)在提交提问时核对项目绑定或[账号偏好](backend/sessions.md#执行环境偏好)，把选择写进轮次或排队记录。继续回答沿用原轮次的环境，后台任务自动续答沿用任务登记的执行器。[ChatRun](../moegal_factory/harness/run.py) 把环境写进模型指令，[工具装配](../moegal_factory/harness/tools.py)只接入对应的命令工具。不可用时不会改派。
+
+| 选择 | 前台 `run_command` | 后台 `submit_command` | 文件位置 |
+| --- | --- | --- | --- |
+| 云端沙箱 | `ShellTurn` 请求 Linux 沙箱执行 Bash | `shell` → Sandbox Executor | 项目卷挂到 `/workspace`，原件只读 |
+| 本机 Windows | `WindowsTurn` 启动 PowerShell | `windows.shell` → Native Executor | 本机工作目录，上传原件在 `user_upload/`，项目文件工具可见命令产物 |
+
+切换环境后让 Agent 连续两轮报告工作目录，核对指令、工具调用和卡片标注。自动验证见[执行环境测试](../tests/test_execution_environment.py)。
+
+## 后台任务的分发与结果
+
+[JobQueue](../moegal_factory/jobs/queue.py) 承担 Job Manager 的职责。它先登记任务，再按[服务端路由表](../moegal_factory/jobs/registry.py)选择执行器。执行器共享 [JobExecutor 接口](../moegal_factory/jobs/executors.py)。实线表示内置执行路径，虚线表示可以通过注册表接入的适配器接口。项目没有随附远程 Worker 或第三方 API 的具体客户端。
+
+```mermaid
+flowchart LR
+    M["Job Manager"] --> S["Sandbox Executor"]
+    M --> N["Native Executor"]
+    M -.-> R["Remote Worker 接口"]
+    M -.-> T["第三方 API Executor 接口"]
+    S --> O["统一任务结果"]
+    N --> O
+    R -.-> O
+    T -.-> O
+    O -->|"显式产物"| P["项目资产"]
+    O --> F["前端任务面板"]
+    O --> A["Agent 工具调用"]
+    A -->|"提交与查询"| M
+```
+
+Windows 上的 [Native Worker](../native_worker/README.md) 按需启动进程。[本机命令](../moegal_factory/jobs/windows.py)直接使用 Harness 系统账号的权限，没有沙箱隔离。普通命令产生的文件保留在本机。登记的专用程序通过标准输入输出交换 JSON，[统一结果处理](backend/agent/tasks.md#统一任务结果与项目产物)把显式声明的产物交给项目服务，并将同一份结果送回面板和 Agent。
+
 ## 从后台命令到原会话续答
 
-1. Agent 调用 `submit_command` 时，Harness 把任务编号、所属会话、类型和执行器写入 PostgreSQL。命令类型 `shell` 固定由 [Sandbox 执行器](../moegal_factory/jobs/sandbox.py) 提交。WSL 和远程 Linux 节点使用同一套接口。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
+1. Agent 调用 `submit_command` 时，Harness 把任务编号、所属会话、类型和执行器写入 PostgreSQL。本机后台命令由 [Native 执行器](../moegal_factory/jobs/native.py) 调度。云端命令 `shell` 由 [Sandbox 执行器](../moegal_factory/jobs/sandbox.py) 提交。WSL 和远程 Linux 节点使用同一套接口。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
 2. 在项目聊天中，Sandbox 把 Filesystem 管理的项目目录挂到容器的 `/workspace`，命令写出的文件可在网页面板预览。原件目录单独只读挂到 `/workspace/user_upload/`。配置 XFS 配额时，Filesystem 还会调用 Sandbox 的配额接口，为项目文件和原件设置共同的空间上限。[沙箱挂载与租约](backend/sandbox/README.md#工作目录与租约) · [上传原件](backend/filesystem/uploads.md)
 3. [调度器](../moegal_factory/jobs/queue.py) 通过任务登记时的执行器查询状态，将终态和结果快照存入 PostgreSQL。禁用 Sandbox 后，原会话仍可查阅已保存的结果。模型仍在工作时，通知进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求；会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
 

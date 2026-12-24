@@ -12,7 +12,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from .config import Settings
+from .config import GVISOR_PLATFORMS, Settings, runtime_args
 
 VOLUMES = Path("/var/lib/moegal-sandbox")
 
@@ -75,7 +75,12 @@ def install_gvisor():
         subprocess.run(["tar", "-xjf", archive, "--no-same-owner", "-C", "/usr/local/bin"], check=True)
 
 
-def configure_runtime():
+def configure_runtime(gvisor_platform: str | None = None) -> None:
+    """在专用节点安装或更新 gVisor 配置，变更前检查运行中的容器。
+
+    Args:
+        gvisor_platform: 管理员选择的 gVisor 平台，默认保留节点已有设置。
+    """
     data = Path("/var/lib/docker")
     if not data.is_mount():
         raise ValueError("First prepare Docker's dedicated XFS volume")
@@ -89,12 +94,10 @@ def configure_runtime():
     profile = runtimes.setdefault("runsc", {"path": "/usr/local/bin/runsc"})
     if profile.get("path") != "/usr/local/bin/runsc":
         raise ValueError("Existing runsc profile uses a different runtime binary")
-    args = profile.setdefault("runtimeArgs", [])
-    for flag in ("--platform=systrap", "--overlay2=none"):
-        if any(x.startswith(flag.split("=")[0] + "=") and x != flag for x in args):
-            raise ValueError("Existing runsc profile has an incompatible isolation option")
-        if flag not in args:
-            args.append(flag)
+    args = runtime_args(profile.get("runtimeArgs", []), gvisor_platform)
+    if "--platform=kvm" in args and not Path("/dev/kvm").is_char_device():
+        raise ValueError("The gVisor KVM platform requires /dev/kvm")
+    profile["runtimeArgs"] = args
     features = config.setdefault("features", {})
     if features.get("containerd-snapshotter") is True:
         raise ValueError("A dedicated Docker node using the classic image store is required")
@@ -149,13 +152,14 @@ if __name__ == "__main__":
     create.add_argument("name", choices=("docker", "projects"))
     create.add_argument("target", type=Path)
     create.add_argument("--size-gib", type=int, help="New volume size in GiB (default: docker 6, projects 4)")
-    actions.add_parser("runtime")
+    runtime = actions.add_parser("runtime")
+    runtime.add_argument("--platform", choices=GVISOR_PLATFORMS, help="Select the gVisor platform")
     actions.add_parser("link-filesystem")
     args = parser.parse_args()
     if args.action == "volume":
         size = args.size_gib if args.size_gib is not None else (6 if args.name == "docker" else 4)
         volume(args.name, args.target, size)
     elif args.action == "runtime":
-        configure_runtime()
+        configure_runtime(args.platform)
     else:
         link_filesystem()

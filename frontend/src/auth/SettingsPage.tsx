@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { ArrowLeft, Boxes, UserRound } from "lucide-react"
+import { ArrowLeft, Boxes, SquareTerminal, UserRound } from "lucide-react"
 import { NavLink, useLocation } from "react-router"
 import "./settings.css"
 
@@ -25,6 +25,9 @@ export function SettingsPage({ onReturnToChat, children }: SettingsProps) {
           </NavLink>
           <NavLink to="/settings/models" replace state={state}>
             <Boxes aria-hidden="true" />模型
+          </NavLink>
+          <NavLink to="/settings/execution" replace state={state}>
+            <SquareTerminal aria-hidden="true" />执行环境
           </NavLink>
         </nav>
       </aside>

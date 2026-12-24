@@ -10,17 +10,19 @@ from .config import ROOT, Settings
 log = logging.getLogger(__name__)
 
 
-def forwarding(settings: Settings):
+def forwarding(settings: Settings) -> list[tuple[int, int]]:
     db = urlsplit(settings.database.dsn.get_secret_value())
-    fs = urlsplit(settings.filesystem.url)
-    if db.hostname != "127.0.0.1" or fs.hostname != "127.0.0.1" or not db.port or not fs.port:
-        raise ValueError("启用 SSH 时，DSN 和 Filesystem URL 需要显式指定 127.0.0.1 和本地端口")
-    if db.port == fs.port:
-        raise ValueError("数据库和文件服务需要不同的本地端口")
-    ports = [(db.port, settings.ssh.database_port), (fs.port, settings.ssh.filesystem_port)]
+    if db.hostname != "127.0.0.1" or not db.port:
+        raise ValueError("启用 SSH 时，DSN 需要显式指定 127.0.0.1 和本地端口")
+    ports = [(db.port, settings.ssh.database_port)]
+    if settings.filesystem.enabled:
+        fs = urlsplit(settings.filesystem.url)
+        if fs.hostname != "127.0.0.1" or not fs.port or fs.port == db.port:
+            raise ValueError("SSH Filesystem URL 需要独立的本机回环端口")
+        ports.append((fs.port, settings.ssh.filesystem_port))
     if settings.sandbox.enabled:
         sb = urlsplit(settings.sandbox.url)
-        if sb.hostname != "127.0.0.1" or not sb.port or sb.port in (db.port, fs.port):
+        if sb.hostname != "127.0.0.1" or not sb.port or any(sb.port == local for local, _ in ports):
             raise ValueError("SSH Sandbox URL 需要独立的本机回环端口")
         ports.append((sb.port, settings.ssh.sandbox_port))
     return ports

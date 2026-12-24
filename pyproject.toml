@@ -14,6 +14,8 @@ dependencies = [
     "uvicorn>=0.55,<1",
     "tzdata>=2026.6",
     "pillow>=11,<13",
+    "anyio>=4.12,<5",
+    "pywin32>=310 ; sys_platform == 'win32'",
 ]
 
 [dependency-groups]

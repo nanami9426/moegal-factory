@@ -80,8 +80,8 @@ def read_config(role):
     elif role == "sandbox":
         from sandbox_service.config import Settings
         Settings.load()
-    elif "CHANGE_ME" in config["database"]["dsn"] or config["filesystem"]["token"] in ("", "CHANGE_ME"):
-        raise ValueError(f"请在 {path} 填入真实数据库连接串和 Filesystem 令牌")
+    elif "CHANGE_ME" in config["database"]["dsn"]:
+        raise ValueError(f"请在 {path} 填入真实数据库连接串")
     return config
 
 
@@ -158,21 +158,25 @@ def status(role, config):
         good = False
     if role == "harness":
         db = urlsplit(config["database"]["dsn"])
-        fs = urlsplit(config["filesystem"]["url"])
         try:
             with socket.create_connection((db.hostname, db.port or 5432), timeout=3):
                 print(f"PostgreSQL {db.hostname}:{db.port or 5432} TCP 已连接")
         except OSError:
             print("PostgreSQL 未连通")
             good = False
-        try:
-            code = http_status(fs.hostname, fs.port, fs.path.rstrip("/") + "/health",
-                               config["filesystem"]["token"], fs.scheme == "https")
-            print(f"Filesystem {fs.hostname} HTTP {code}")
-            good = good and code == 200
-        except OSError:
-            print("Filesystem 未连通")
-            good = False
+        filesystem = config.get("filesystem", {})
+        if filesystem.get("token", "") in ("", "CHANGE_ME"):
+            print("云端 Filesystem 未配置")
+        else:
+            fs = urlsplit(filesystem.get("url", "http://127.0.0.1:5001"))
+            try:
+                code = http_status(fs.hostname, fs.port, fs.path.rstrip("/") + "/health",
+                                   filesystem["token"], fs.scheme == "https")
+                print(f"Filesystem {fs.hostname} HTTP {code}")
+                good = good and code == 200
+            except OSError:
+                print("Filesystem 未连通")
+                good = False
         if config.get("sandbox", {}).get("enabled"):
             sb = urlsplit(config["sandbox"]["url"])
             try:

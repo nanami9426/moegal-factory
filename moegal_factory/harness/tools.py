@@ -13,9 +13,11 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from filesystem_service.contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
 from ..chat.task_search import JobState
+from ..environment import ExecutionEnvironment, command_kind
+from ..jobs.windows import WindowsCommands
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadScope, Uploads
-from .shell import Execution, ShellTurn
+from .shell import Execution, ShellTurn, WindowsTurn
 from .images import ImageContext
 from .web import DeepSeekWeb, WebChanged, web_tools
 
@@ -55,6 +57,8 @@ async def prepare_tools(
     sandbox: httpx.AsyncClient | None,
     owner: str,
     executions: list[Execution],
+    environment: ExecutionEnvironment = "sandbox",
+    windows: WindowsCommands | None = None,
     on_change: Callable[[], Awaitable[None]] = _ignore_changes,
     jobs: "RunJobs | None" = None,
     active_shells: dict[ShellTurn, str] | None = None,
@@ -65,7 +69,7 @@ async def prepare_tools(
     web: DeepSeekWeb | None = None,
     on_web_change: WebChanged | None = None,
 ) -> AsyncGenerator[list[FunctionToolset], None]:
-    """为已鉴权的会话装配本轮工具，退出时释放本轮启动过的沙箱。"""
+    """只装配用户所选环境的命令工具，历史任务和文件工具独立于命令环境。"""
     toolsets: list[FunctionToolset] = []
     if files is not None:
         project_tools = FunctionToolset(instructions=(
@@ -105,10 +109,16 @@ async def prepare_tools(
 
         toolsets.append(project_tools)
 
-    scope = UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else session_id)
+    scope = UploadScope(
+        owner, "project" if files else "session", str(files.workspace_id) if files else session_id, environment,
+    )
     # 是否有附件属于运行数据，不应改变上游工具定义和缓存前缀。
     if uploads is not None:
-        uploaded = FunctionToolset(instructions="用户上传的文件是只读资料。使用 list_uploads 找到 ID，read_upload 分段读 UTF-8 原文。用沙箱处理历史附件前，核对 ID 和当前路径。")
+        uploaded = FunctionToolset(instructions=(
+            "用户上传的文件是只读资料。使用 list_uploads 找到 ID，read_upload 分段读 UTF-8 原文。"
+            "处理模型等二进制文件时，使用命令直接读取工作目录下的 user_upload/<文件名>，"
+            "不要改写原件。使用历史附件前，核对当前环境的文件列表和路径。"
+        ))
 
         @uploaded.tool_plain
         async def list_uploads() -> list:
@@ -129,40 +139,51 @@ async def prepare_tools(
 
         toolsets.append(uploaded)
 
-    shell = None
-    if sandbox is not None:
-        project = str(files.workspace_id) if files is not None else None
+    shell: ShellTurn | WindowsTurn | None = None
+    project = str(files.workspace_id) if files is not None else None
+    local = environment == "windows"
+    if local and windows is not None:
+        shell = WindowsTurn(windows, owner, project, executions, on_change, session_id=session_id, resuming=resuming)
+    elif not local and sandbox is not None:
         shell = ShellTurn(sandbox, owner, project, executions, on_change, session_id=session_id, resuming=resuming)
         if active_shells is not None:
             active_shells[shell] = session_id
+    if shell is not None:
         command_rules = []
-        if jobs is not None and jobs.can_submit_command:
+        can_submit = jobs is not None and jobs.can_submit(command_kind(environment))
+        if can_submit:
             command_rules.append("预计超过 60 秒的命令提交到后台。")
-        if project:
+        if local:
+            command_rules.append("每次命令启动独立的 PowerShell 进程。前后台共享本机工作目录，变量和当前路径更改不跨命令保留。")
+        elif project:
             command_rules.append("前台沙箱启动后独占项目工作区，本轮剩余的项目文件读写和记忆清理都通过该沙箱完成，修改或删除前先核对最新内容。")
         command_tools = FunctionToolset(sequential=True, instructions="".join(command_rules) or None)
 
-        @command_tools.tool_plain
+        @command_tools.tool_plain(description=(
+            "直接在本机 Windows 上执行 PowerShell，单次最长 60 秒，没有沙箱隔离。"
+            if local else "在 Linux 沙箱的 /workspace 执行 Bash，单次最长 60 秒。可使用 Python 3.11，联网节点可用 curl。同一回复复用前台沙箱，回复结束时回收。"
+        ))
         async def run_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                               description: Annotated[str, Field(max_length=64)] = "") -> dict:
-            """在 Linux 沙箱的 /workspace 执行 Bash，单次最长 60 秒。可使用 Python 3.11，联网节点可用 curl。
-            同一回复复用前台沙箱，回复结束时回收。
+            """在本轮选定的环境中执行命令。
 
             Args:
-                command: 完整 Bash 命令。
+                command: 当前环境支持的完整命令。
                 description: 用简短中文说明本次操作，例如“查看工作区文件”，包括重要的写入或删除操作。
             """
             return await shell.execute(command, description)
 
-        if jobs is not None and jobs.can_submit_command:
-            @command_tools.tool_plain
+        if jobs is not None and can_submit:
+            @command_tools.tool_plain(description=(
+                "直接在本机 Windows 后台执行 PowerShell，返回任务编号和中文回执，没有沙箱隔离。"
+                if local else "将 Bash 命令提交到独立的后台沙箱，返回任务编号和中文回执。项目任务共享项目文件，普通对话的临时目录随任务结束回收。"
+            ))
             async def submit_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                                      description: Annotated[str, Field(min_length=1, max_length=64)]) -> dict:
-                """将 Bash 命令提交到独立的后台沙箱，返回任务编号和中文回执。按回执告知用户提交状态。
-                项目任务共享项目文件，普通对话的临时目录随任务结束回收。提交后可继续处理其他事情或结束本轮。
+                """提交本轮命令，按回执告知用户提交状态。
 
                 Args:
-                    command: 完整 Bash 命令。
+                    command: 当前环境支持的完整命令。
                     description: 简短的中文任务名称。
                 """
                 return await jobs.submit(command, description)
@@ -231,7 +252,7 @@ async def prepare_tools(
 
                 Args:
                     id: list_uploads、list_images 或图片标签中的 ID。
-                    path: /workspace 内的相对路径，例如 render.png。与 id 二选一。
+                    path: 当前工作目录或项目内的相对路径，例如 render.png。与 id 二选一。
                 """
                 if (id is None) == (path is None):
                     raise ModelRetry("请提供 id 或 path，二选一。")
@@ -239,7 +260,7 @@ async def prepare_tools(
                     if id is not None:
                         return await images.attachment(id)
                     assert path is not None
-                    if path.startswith("/workspace/"):
+                    if not local and path.startswith("/workspace/"):
                         path = path.removeprefix("/workspace/")
                     if path.startswith("user_upload/"):
                         name = path.removeprefix("user_upload/")
@@ -247,12 +268,14 @@ async def prepare_tools(
                         if ref is None:
                             raise WorkspaceError(404, "上传原件不存在。")
                         return await images.attachment(UUID(ref.id))
-                    if shell is not None and shell.started:
+                    if isinstance(shell, ShellTurn) and shell.started:
                         data = await shell.read_image(path)
                     elif files is not None:
                         data = await files.read_image(path)
+                    elif isinstance(shell, WindowsTurn):
+                        data = await shell.read_image(path)
                     else:
-                        raise WorkspaceError(422, "没有工作区，请先在本轮运行沙箱命令或提供附件 ID。")
+                        raise WorkspaceError(422, "未找到工作目录，请先执行命令或提供附件 ID。")
                     return list(await images.snapshot(path, data))
 
         toolsets.append(image_tools)
@@ -263,7 +286,7 @@ async def prepare_tools(
     try:
         yield toolsets
     finally:
-        if shell is not None:
+        if isinstance(shell, ShellTurn):
             try:
                 await shell.close()
             finally:

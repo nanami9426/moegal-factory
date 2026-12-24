@@ -1,9 +1,70 @@
+import { open, unlink } from "node:fs/promises"
 import { expect } from "@playwright/test"
 import { chooseModel, flash, pro, sessionFrom, test, turnRoute } from "./chat-fixture"
+
+for (const localProject of [true, false]) {
+  test(`uses the actual upload location for large models (local project: ${localProject})`, async ({ page }, testInfo) => {
+    const project = { id: crypto.randomUUID(), name: "场景", execution_environment: localProject ? "windows" : "sandbox" }
+    const preferences = { environment: localProject ? "sandbox" : "windows", windows_available: true, sandbox_available: true }
+    const size = 32 * 1024 ** 2 + 1
+    const path = testInfo.outputPath("scene.glb")
+    // 用磁盘文件模拟浏览器选取大模型，避免通过 Playwright 序列化整个文件。
+    const file = await open(path, "wx")
+    try { await file.truncate(size) } finally { await file.close() }
+    const uploaded: string[] = []
+    const uploadBase = "/workspaces/" + project.id + "/uploads"
+    await page.route("/auth/execution-environment", route => route.fulfill({ json: preferences }))
+    await page.route("/workspaces", route => route.fulfill({ json: [project] }))
+    await page.route("**/workspaces/*/files?**", route => route.fulfill({ json: [] }))
+    await page.route(uploadBase, route => route.fulfill({ json: [] }))
+    await page.route(/\/(?:uploads\/drafts|workspaces\/[^/]+\/uploads)\?/, route => {
+      const { pathname, searchParams } = new URL(route.request().url())
+      expect(searchParams.get("size")).toBe(String(size))
+      expect(searchParams.get("execution_environment")).toBe("windows")
+      if (pathname === "/uploads/drafts") {
+        expect(searchParams.get("workspace_id")).toBe(localProject ? project.id : null)
+      }
+      uploaded.push(pathname)
+      return route.fulfill({ status: 201, json: {
+        id: crypto.randomUUID(), name: "scene.glb", size, execution_environment: "windows",
+      } })
+    })
+    try {
+      await page.goto("/g/" + project.id)
+      const composer = page.getByRole("form", { name: "发送聊天消息" })
+      await expect(composer.getByRole("button", { name: "上传文件" })).toBeEnabled()
+      const limit = "云端单文件上限为 32 MiB。"
+      await composer.getByLabel("选择上传文件").setInputFiles(path)
+      if (localProject) await expect(composer.getByRole("button", { name: "发送消息" })).toBeEnabled()
+      else {
+        await expect(composer.getByText(limit, { exact: false })).toBeVisible()
+        await composer.getByRole("button", { name: "移除 scene.glb" }).click()
+      }
+      await page.getByRole("button", { name: "查看项目文件" }).click()
+      const panel = page.getByRole("dialog", { name: "项目文件" })
+      await panel.getByRole("button", { name: "user_upload/" }).click()
+      await panel.getByLabel("选择上传文件").setInputFiles(path)
+      if (localProject) await expect.poll(() => uploaded).toEqual(["/uploads/drafts", uploadBase])
+      else await expect(panel.getByText(limit, { exact: false })).toBeVisible()
+      await page.getByRole("button", { name: "关闭项目文件" }).click()
+      await page.getByRole("button", { name: "新对话", exact: true }).click()
+      await expect(composer.getByRole("button", { name: "移除 scene.glb" })).toHaveCount(0)
+      await composer.getByLabel("选择上传文件").setInputFiles(path)
+      if (localProject) await expect(composer.getByText(limit, { exact: false })).toBeVisible()
+      else await expect(composer.getByRole("button", { name: "发送消息" })).toBeEnabled()
+      expect(uploaded).toEqual(localProject ? ["/uploads/drafts", uploadBase] : ["/uploads/drafts"])
+    } finally {
+      await unlink(path)
+    }
+  })
+}
 
 test("uploads a binary draft, restores it on reload and sends it without text", async ({ page, history }) => {
   const ref = { id: crypto.randomUUID(), name: "设定.bin", size: 3 }
   await page.route("**/uploads/drafts?**", async route => {
+    const query = new URL(route.request().url()).searchParams
+    expect(query.has("workspace_id")).toBe(false)
+    expect(query.get("execution_environment")).toBe("sandbox")
     expect(route.request().postDataBuffer()).toEqual(Buffer.from([0, 42, 255]))
     await route.fulfill({ status: 201, json: ref })
   })
@@ -231,6 +292,8 @@ test("drops multiple files, retries a failed upload and removes a draft", async 
   await page.route("**/uploads/drafts/*", route => route.fulfill({ status: 204 }))
   await page.goto("/")
   const form = page.getByRole("form", { name: "发送聊天消息" })
+  // 等待账号的上传位置确认后再模拟拖放。
+  await expect(form.getByRole("button", { name: "上传文件" })).toBeEnabled()
   const files = await page.evaluateHandle(() => {
     const transfer = new DataTransfer()
     for (const name of ["A.txt", "B.txt"]) transfer.items.add(new File(["x"], name))

@@ -321,9 +321,11 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
   white-space: pre; overflow-wrap: normal; font: inherit;
 }
 .command-input { color: #f4f5f6; }
+.command-environment { margin-bottom: .3rem; color: #bdc1c6; font-size: .78rem; }
 .command-input dd { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1ch; }
 .command-prompt { color: #9ad6a4; user-select: none; }
 .command-prompt::before { content: "$"; }
+.command-prompt[data-environment=windows]::before { content: "PS>"; }
 .command-result { margin-top: .5rem; border-top: 1px solid #686c72; padding-top: .5rem; }
 .command-result dd + dt, .command-result dl + .command-truncated { margin-top: .35rem; }
 .command-error { color: #ffaaa2; font-weight: 600; }

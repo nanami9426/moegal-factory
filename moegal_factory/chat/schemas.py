@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from ..environment import ExecutionEnvironment
 from ..workspaces.uploads import UploadRef
 
 from ..harness.shell import Execution
@@ -41,6 +42,7 @@ class TaskNotice(BaseModel):
 
 
 class BackgroundTask(BaseModel):
+    execution_environment: ExecutionEnvironment = "sandbox"
     kind: str = "shell"
     list_hidden: bool = False
     ended_by_user: bool = False
@@ -65,6 +67,7 @@ class ToolActivity(BaseModel):
 
 
 class Turn(BaseModel):
+    execution_environment: ExecutionEnvironment = "sandbox"
     attachments: list[UploadRef] = Field(default_factory=list)
     activity: list[ToolActivity] = Field(default_factory=list)
     web_cards: list[WebCard] = Field(default_factory=list, exclude_if=lambda cards: not cards)
@@ -100,6 +103,7 @@ class Turn(BaseModel):
 
 
 class QueuedMessage(BaseModel):
+    execution_environment: ExecutionEnvironment = "sandbox"
     attachments: list[UploadRef] = Field(default_factory=list)
     id: str
     user: str

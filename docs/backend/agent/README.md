@@ -26,12 +26,14 @@
 | Harness 已连接上传服务（包括暂时没有原件） | `list_uploads`、`read_upload` | 按当前归属列出原件，无原件时返回空列表；按 ID 和字节位置分段读取时仍核对归属。[附件读取示例](../filesystem/uploads.md#按-id-读取原件) |
 | 所有聊天模型 | `list_images` | 按页列出本会话的图号、轮次、附件 ID、快照及删除标记。 |
 | 已配置 DeepSeek 官方地址和密钥 | `web_search`、`web_fetch` | 各聊天模型都可[搜索公开资料、阅读原文并引用来源](web.md)，无需绑定项目或启用沙箱。 |
-| 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。首次启动前台沙箱前走文件网关，启动后走同一容器的只读接口。 |
-| Harness 已启用 Sandbox | `run_command` | 交给本轮前台沙箱，命令输出直接返回模型。[工作目录与租约](../sandbox/README.md#工作目录与租约) |
-| 已启用 Sandbox 且本轮有任务协调器 | `submit_command` | 通过沙箱执行器提交后台 Bash 命令。 |
+| 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。云端启动前台沙箱后走同一容器的只读接口。Windows 从项目或普通聊天的本机工作目录读取。 |
+| 所选环境支持命令 | `run_command` | 在[云端沙箱](../sandbox/README.md#工作目录与租约)使用 Bash，或在[本机 Windows](../../../native_worker/README.md) 使用 PowerShell，直接返回命令输出。 |
+| 所选环境支持后台命令 | `submit_command` | 提交到本轮对应的后台执行器，返回任务编号和状态。 |
 | 有可用执行器，或当前会话已有任务记录 | `list_tasks`、`search_tasks`、`get_task_result` | 跟踪和回查本会话任务。未连接执行器时仍能读取已保存的结果。[历史回查示例](tasks.md#找回上周导出的警告) |
 
 [工具装配](../../../moegal_factory/harness/tools.py)按可用能力加入各组工具。[工作区测试](../../../tests/test_workspaces.py)和[联网测试](../../../tests/test_web_tools.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。
+
+[ChatRun](../../../moegal_factory/harness/run.py) 在每轮指令中写明用户选定的执行环境、可用性和目录规则。[工具装配](../../../moegal_factory/harness/tools.py) 只提供对应的命令工具。环境不可用时仍会告知模型用户选择了哪里。切换环境后可检查两轮指令和工具描述，或运行[执行环境测试](../../../tests/test_execution_environment.py)。
 
 在[对话轨迹](../../frontend/trajectory.md)里展开一次上游请求，可以对照 `tools` 和模型输入。Responses 的指令可见于 `instructions` 或 `input`，Chat Completions 的指令位于 `messages`。例如启用沙箱后台命令时，指令告诉模型把预计超过 60 秒的命令交给后台，`get_task_result` 的工具描述说明怎样传 `wait=true`。图片指令约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。
 

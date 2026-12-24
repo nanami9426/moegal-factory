@@ -43,6 +43,9 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(flash, pro)
         self.assertIsNot(flash, monitors.for_run("s", "flash", "Flash", False, True))
         self.assertIsNot(pro, monitors.for_run("another", "pro", "Pro", False, True))
+        local = monitors.for_run("s", "flash", "Flash", False, True, environment="windows")
+        self.assertIs(local, monitors.for_run("s", "flash", "Flash", False, True, environment="windows"))
+        self.assertIsNot(local, monitors.for_run("s", "flash", "Flash", False, True, environment="sandbox"))
 
     async def test_more_than_one_hundred_productive_requests(self):
         calls = []

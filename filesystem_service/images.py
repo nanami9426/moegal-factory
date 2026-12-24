@@ -1,6 +1,7 @@
 """上传原件与视觉请求共用的图片校验和标准化。"""
 
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image, ImageOps
 
@@ -39,13 +40,37 @@ def _open(data: bytes) -> tuple[Image.Image, str, bool]:
         raise WorkspaceError(415, "无法解码图片，请重新导出。") from exc
 
 
-def inspect_image(data: bytes) -> dict[str, str | int]:
-    """识别真实图片格式；普通二进制文件照常保存，损坏图片保留错误标记。"""
+def inspect_upload(path: Path, size: int, *, local: bool) -> dict[str, str | int]:
+    """按文件头识别上传图片，让大模型等普通文件始终按流处理。
+
+    Args:
+        path: 已收齐且尚未发布的原件路径。
+        size: 实际写入的字节数。
+        local: 本机原件超出视觉处理上限时保留为普通附件。
+    """
+    if size > MAX_SOURCE_BYTES:
+        return {}
+    with path.open("rb") as stream:
+        if not _signature(stream.read(12)):
+            return {}
+        stream.seek(0)
+        return inspect_image(stream.read(size), oversized_as_file=local)
+
+
+def inspect_image(data: bytes, *, oversized_as_file: bool = False) -> dict[str, str | int]:
+    """识别真实图片格式，损坏图片保留错误标记。
+
+    Args:
+        data: 待检查的附件字节。
+        oversized_as_file: 对超出解码安全上限的图片跳过视觉处理，按普通文件保存。
+    """
     if not _signature(data):
         return {}
     try:
         image, mime, _ = _open(data)
     except WorkspaceError as exc:
+        if oversized_as_file and (exc.status == 413 or isinstance(exc.__cause__, Image.DecompressionBombError)):
+            return {}
         return {"image_error": str(exc)}
     return {"media_type": mime, "width": image.width, "height": image.height}
 

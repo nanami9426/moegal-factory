@@ -19,6 +19,8 @@ from pydantic_ai_harness import DetectLoops, WarnOnCacheBusts
 from pydantic_ai_harness.detect_loops import DetectedLoop, LoopDetectedError
 from typing import TYPE_CHECKING
 
+from ..environment import ExecutionEnvironment
+
 if TYPE_CHECKING:
     from ..chat.jobs import RunJobs
 
@@ -96,7 +98,9 @@ class CacheMonitors:
     """按会话和当前模型/权限配置监测缓存，主动切换配置时重新建立基线。"""
 
     def __init__(self) -> None:
-        self.monitors: OrderedDict[str, tuple[tuple[str, str, bool, bool, bool], WarnOnCacheBusts]] = OrderedDict()
+        self.monitors: OrderedDict[
+            str, tuple[tuple[str, str, bool, bool, bool, ExecutionEnvironment], WarnOnCacheBusts]
+        ] = OrderedDict()
 
     def for_run(
         self,
@@ -104,10 +108,11 @@ class CacheMonitors:
         model_id: str,
         model_name: str,
         project: bool,
-        sandbox: bool,
+        commands_available: bool,
         tasks: bool = False,
+        environment: ExecutionEnvironment = "sandbox",
     ) -> WarnOnCacheBusts:
-        identity = (model_id, model_name, project, sandbox, tasks)
+        identity = (model_id, model_name, project, commands_available, tasks, environment)
         prior = self.monitors.get(session)
         if prior is None or prior[0] != identity:
             prior = (identity, WarnOnCacheBusts())

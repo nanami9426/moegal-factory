@@ -5,6 +5,7 @@ from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel, StringConstraints
 
 from ..auth.routes import CurrentUser
+from ..environment import ExecutionEnvironment
 from filesystem_service.contracts import DirectoryEntry, TextFile
 from .store import Workspace
 
@@ -13,6 +14,7 @@ router = APIRouter(prefix="/workspaces", tags=["项目"])
 
 class CreateWorkspace(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    execution_environment: ExecutionEnvironment | None = None
 
 
 @router.get("")
@@ -23,7 +25,9 @@ async def list_workspaces(request: Request, user: CurrentUser) -> list[Workspace
 @router.post("", status_code=201)
 async def create_workspace(body: CreateWorkspace, request: Request, user: CurrentUser,
                            idempotency_key: Annotated[UUID | None, Header()] = None) -> Workspace:
-    return await request.app.state.workspaces.create(user.id, body.name, idempotency_key)
+    return await request.app.state.workspaces.create(
+        user.id, body.name, idempotency_key, execution_environment=body.execution_environment,
+    )
 
 
 @router.delete("/{workspace_id}", status_code=204, summary="永久删除项目及其聊天和文件")

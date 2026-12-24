@@ -11,6 +11,53 @@ for (const mobile of [false, true]) {
   test.describe(mobile ? "mobile project navigation" : "desktop project navigation", () => {
     test.use(mobile ? { viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true } : {})
 
+    test("filters projects by location without switching chats, uploads or normal history", async ({ page, history }) => {
+      const local = { id: crypto.randomUUID(), name: "建模", execution_environment: "windows" }
+      const legacy = { id: crypto.randomUUID(), name: "云端旧项目" }
+      await page.route("**/workspaces", route => route.fulfill({ json: [local, legacy] }))
+      await page.route("**/auth/execution-environment", route => route.fulfill({ json: {
+        environment: "sandbox", windows_available: true, sandbox_available: true,
+      } }))
+      const original = history.save("本机聊天", "完成")
+      Object.assign(original, { workspace_id: local.id })
+      history.save("普通聊天示例", "上次的回复")
+      const path = "/g/" + local.id + "/c/" + original.session_id
+      await page.goto(path)
+      await expect(page.locator(".project-location")).toContainText("本机 Windows · 无沙箱隔离")
+      const draft = page.getByRole("textbox", { name: "消息" })
+      await draft.fill("待处理")
+      if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
+      const nav = page.getByRole("navigation", { name: "聊天导航" })
+      const filter = nav.getByRole("button", { name: "筛选项目" })
+      const model = nav.getByRole("button", { name: local.name, exact: true })
+      const cloud = nav.getByRole("button", { name: legacy.name, exact: true })
+      await expect(model).toHaveAccessibleDescription("本机 Windows")
+      await expect(cloud).toHaveAccessibleDescription("云端沙箱")
+      async function select(label: string) {
+        await filter.click()
+        await page.getByRole("menuitemradio", { name: label }).click()
+        await expect(filter).toHaveAccessibleDescription(label)
+        await expect(nav.getByRole("link", { name: "普通聊天示例" })).toBeVisible()
+        await expect(page).toHaveURL(path)
+      }
+      await select("云端项目")
+      await expect(model).toHaveCount(0)
+      await expect(cloud).toBeVisible()
+      await expect(nav.getByRole("link", { name: "本机聊天" })).toHaveCount(0)
+      await select("本机项目")
+      await expect(cloud).toHaveCount(0)
+      await expect(nav.getByRole("link", { name: "本机聊天" })).toHaveAttribute("aria-current", "page")
+      await nav.getByRole("button", { name: "创建项目", exact: true }).click()
+      const dialog = page.getByRole("dialog", { name: "创建项目" })
+      await expect(dialog.getByRole("radio", { name: "本机 Windows" })).toBeChecked()
+      await dialog.getByRole("button", { name: "取消" }).click()
+      await select("全部项目")
+      await expect(model).toBeVisible()
+      await expect(cloud).toBeVisible()
+      if (mobile) await nav.getByRole("button", { name: "关闭历史侧栏" }).click()
+      await expect(draft).toHaveValue("待处理")
+    })
+
     test("groups chats and sends the current draft to the selected project", async ({ page, history }) => {
       const projects = [{ id: crypto.randomUUID(), name: "夏日" }, { id: crypto.randomUUID(), name: "冬夜" }]
       await page.route("**/workspaces", route => route.fulfill({ json: projects }))
@@ -146,6 +193,110 @@ for (const mobile of [false, true]) {
     })
   })
 }
+
+test("creates projects at the chosen location and remembers the default separately", async ({ page }) => {
+  const projects: { id: string; name: string; execution_environment: string }[] = []
+  await page.route("**/auth/execution-environment", route => route.fulfill({ json: {
+    environment: "windows", windows_available: true, sandbox_available: true,
+  } }))
+  await page.route("**/workspaces", route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: projects })
+    const project = { ...route.request().postDataJSON(), id: crypto.randomUUID() }
+    projects.push(project)
+    return route.fulfill({ status: 201, json: project })
+  })
+  await page.goto("/")
+  const trigger = page.getByRole("button", { name: "创建项目", exact: true })
+  const dialog = page.getByRole("dialog", { name: "创建项目" })
+  await trigger.click()
+  await expect(dialog.getByRole("radio", { name: "本机 Windows" })).toBeChecked()
+  await dialog.getByRole("radio", { name: "云端沙箱" }).click()
+  await dialog.getByLabel("项目名称").fill("分镜")
+  await dialog.getByRole("button", { name: "创建", exact: true }).click()
+  await expect(page.locator(".project-location")).toHaveText("云端沙箱")
+  expect(projects[0].execution_environment).toBe("sandbox")
+  await page.getByRole("button", { name: "筛选项目" }).click()
+  await page.getByRole("menuitemradio", { name: "本机项目" }).click()
+  await expect(page.getByText("暂无本机项目")).toBeVisible()
+  await trigger.click()
+  await dialog.getByLabel("项目名称").fill("模型")
+  await dialog.getByRole("button", { name: "创建", exact: true }).click()
+  await expect(page.locator(".project-location")).toContainText("本机 Windows")
+  expect(projects[1].execution_environment).toBe("windows")
+  await expect(page.getByRole("button", { name: "模型", exact: true })).toHaveAccessibleDescription("本机 Windows")
+  await chooseProject(page, "分镜")
+  await expect(page.locator(".project-location")).toHaveText("云端沙箱")
+  await chooseProject(page, "普通聊天")
+  await expect(page.getByRole("button", { name: /本机 Windows.*无沙箱隔离/ })).toBeVisible()
+})
+
+test("keeps uploaded drafts in their original location and passes the project to the upload endpoint", async ({ page, history }) => {
+  const local = { id: crypto.randomUUID(), name: "建模", execution_environment: "windows" }
+  const other = { id: crypto.randomUUID(), name: "云端" }
+  await page.route("**/workspaces", route => route.fulfill({ json: [local, other] }))
+  await page.route("**/uploads/drafts?**", route => {
+    const query = new URL(route.request().url()).searchParams
+    expect(query.get("workspace_id")).toBe(local.id)
+    expect(query.get("execution_environment")).toBe("windows")
+    return route.fulfill({ status: 201, json: {
+      id: crypto.randomUUID(), name: query.get("name"), size: 3, execution_environment: "windows",
+    } })
+  })
+  await page.route(turnRoute, route => {
+    const body = route.request().postDataJSON()
+    const tid = new URL(route.request().url()).pathname.split("/").at(-1)!
+    const detail = history.save(body.message, "已收到本机模型", flash, sessionFrom(route), tid)
+    Object.assign(detail, { workspace_id: local.id })
+    detail.turns[0].attachments = [{ id: body.attachment_ids[0], name: "head.glb", size: 3, execution_environment: "windows" }]
+    return route.fulfill({ status: 202, json: detail })
+  })
+  await page.goto("/g/" + local.id)
+  const file = { name: "head.glb", mimeType: "application/octet-stream", buffer: Buffer.from([0, 42, 255]) }
+  await page.getByLabel("选择上传文件").setInputFiles(file)
+  await expect(page.getByRole("button", { name: "移除 head.glb" })).toBeVisible()
+  const send = page.getByRole("button", { name: "发送消息" })
+  await chooseProject(page, other.name)
+  await expect(page.getByRole("alert")).toContainText("已上传到本机 Windows")
+  await expect(send).toBeDisabled()
+  await page.reload()
+  await expect(page.getByRole("alert")).toContainText("请切回原位置")
+  await chooseProject(page, local.name)
+  await expect(page.getByRole("alert")).toHaveCount(0)
+  await send.click()
+  await expect(page.getByText("已收到本机模型")).toBeVisible()
+  await page.getByLabel("选择上传文件").setInputFiles({ ...file, name: "other.glb" })
+  await expect(page.getByRole("button", { name: "移除 other.glb" })).toBeVisible()
+})
+
+test("does not send an in-flight local project upload to a newly selected cloud project", async ({ page }) => {
+  const local = { id: crypto.randomUUID(), name: "本地建模", execution_environment: "windows" }
+  const cloud = { id: crypto.randomUUID(), name: "云端项目", execution_environment: "sandbox" }
+  await page.route("**/workspaces", route => route.fulfill({ json: [local, cloud] }))
+  let finish!: () => void
+  const delayed = new Promise<void>(resolve => { finish = resolve })
+  const uploads: string[] = []
+  await page.route("**/uploads/drafts?**", async route => {
+    const query = new URL(route.request().url()).searchParams
+    uploads.push(String(query.get("workspace_id")))
+    await delayed
+    await route.fulfill({ status: 201, json: {
+      id: crypto.randomUUID(), name: "pending.glb", size: 3, execution_environment: "windows",
+    } })
+  })
+  await page.goto("/g/" + local.id)
+  await page.getByLabel("选择上传文件").setInputFiles({
+    name: "pending.glb", mimeType: "application/octet-stream", buffer: Buffer.from([0, 42, 255]),
+  })
+  try {
+    await expect.poll(() => uploads).toEqual([local.id])
+    await chooseProject(page, cloud.name)
+  } finally {
+    finish()
+  }
+  await expect(page.getByRole("alert")).toContainText("已上传到本机 Windows")
+  await expect(page.getByRole("button", { name: "发送消息" })).toBeDisabled()
+  expect(uploads).toEqual([local.id])
+})
 
 test("keeps the project draft when its destination changes and reloads from the URL", async ({ page }) => {
   const summer = { id: crypto.randomUUID(), name: "夏日" }

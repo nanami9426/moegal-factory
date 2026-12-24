@@ -14,6 +14,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import RunContext, ToolDefinition
 from typing import Any, Callable, Awaitable, TYPE_CHECKING
 
+from ..environment import COMMAND_KINDS, ExecutionEnvironment, command_kind
 from ..jobs.executors import JobRequest
 from ..jobs.queue import ACTIVE, TERMINAL, JobQueue, request_from_row, task_view
 from ..harness.policy import ExecutionPaused, TaskWaitPart
@@ -44,7 +45,7 @@ class TaskEvent(DataCapabilityPart[str], namespace="moegal", tag="background_tas
             return self
         data.pop("original_request", None)
         data["compacted"] = True
-        if data.get("kind", "shell") == "shell" and isinstance(result := data.get("result"), dict):
+        if data.get("kind", "shell") in COMMAND_KINDS and isinstance(result := data.get("result"), dict):
             result.pop("stdout", None)
             stderr = result.pop("stderr", None)
             if data["state"] != "completed" and isinstance(stderr, str) and stderr.strip():
@@ -76,6 +77,7 @@ class RunJobs(AbstractCapability):
         prompt: 用户原始提问。
         on_registered: 登记任务后更新网页活动记录的回调。
         timezone: 用户当地 IANA 时区。
+        environment: 提问接纳时的执行环境。
     """
     def __init__(
         self,
@@ -89,7 +91,9 @@ class RunJobs(AbstractCapability):
         on_registered: Callable[[str], Awaitable[None]] | None = None,
         *,
         timezone: str = "UTC",
+        environment: ExecutionEnvironment = "sandbox",
     ) -> None:
+        self.environment = environment
         self.on_registered = on_registered
         self.queue, self.owner, self.key, self.tid = queue, owner, key, tid
         self.project = str(files.workspace_id) if files else None
@@ -128,12 +132,11 @@ class RunJobs(AbstractCapability):
     async def submit(self, command: str, description: str) -> dict:
         if "\x00" in command or "\x00" in description or not command.strip() or not description.strip():
             return {"error": "请提供有效的命令和任务名称。"}
-        return await self._submit("shell", {"command": command}, description)
+        return await self._submit(command_kind(self.environment), {"command": command}, description)
 
-    @property
-    def can_submit_command(self) -> bool:
-        """本轮是否有接收后台命令的沙箱。"""
-        return self.queue.executors.backend_for("shell") is not None
+    def can_submit(self, kind: str) -> bool:
+        """检查当前账号和项目是否可用服务端指定的任务类型。"""
+        return self.queue.executors.allows(kind, self.owner, self.project, self.environment)
 
     async def submit_task(
         self,
@@ -148,8 +151,8 @@ class RunJobs(AbstractCapability):
             payload: 专用工具校验过的 JSON 参数。
             description: 给用户看的任务名称。
         """
-        if kind == "shell":
-            return {"error": "命令只能通过沙箱命令工具提交。"}
+        if kind in COMMAND_KINDS:
+            return {"error": "命令只能通过当前环境的命令工具提交。"}
         if not description.strip() or "\x00" in description or not isinstance(payload, dict):
             return {"error": "请提供有效的任务参数和名称。"}
         return await self._submit(kind, payload, description)
@@ -161,7 +164,7 @@ class RunJobs(AbstractCapability):
                 await self.on_registered(job)
             task = task_view(await self.queue.scoped(self.owner, self.key, job))
             return {"id": job, "state": task["state"], "message": "此任务在恢复前已登记，请查询已有结果。"}
-        if self.queue.executors.backend_for(kind) is None:
+        if not self.can_submit(kind):
             return {"error": "未启用该任务的执行器。"}
         count = self.occurrences.get(identity, 0)
         self.occurrences[identity] = count + 1
@@ -169,7 +172,9 @@ class RunJobs(AbstractCapability):
         token = identity[1] if kind == "shell" else identity
         job = str(uuid5(NAMESPACE_URL, json.dumps([self.owner, self.key, self.tid, token, count])))
         request = JobRequest(job, self.owner, self.key, self.project, kind, description.strip(), payload)
-        await self.queue.register(request, tid=self.tid, model=self.model, prompt=self.prompt)
+        await self.queue.register(
+            request, tid=self.tid, model=self.model, prompt=self.prompt, environment=self.environment,
+        )
         if self.on_registered:
             await self.on_registered(job)
         row = await self.queue.sync(job)
@@ -193,7 +198,7 @@ class RunJobs(AbstractCapability):
             if row["state"] not in ACTIVE:
                 continue
             task = task_view(row)
-            item = {k: task[k] for k in ("id", "description", "created", "started", "state")}
+            item = {k: task[k] for k in ("id", "description", "created", "started", "state", "execution_environment")}
             if task["started"]:
                 item["elapsed_seconds"] = max(0, int(time.time() - task["started"]))
                 try:
@@ -250,7 +255,7 @@ class RunJobs(AbstractCapability):
             if task["state"] in TERMINAL:
                 self.waiting.discard(job_id)
                 self.seen[job_id] = 2
-            result = {k: task[k] for k in ("id", "description", "state", "ended_by_user", "result")}
+            result = {k: task[k] for k in ("id", "description", "state", "ended_by_user", "result", "execution_environment")}
             if job_id in self.waiting:
                 result["message"] = "任务仍在运行；Harness 将在任务结束后自动通知，请结束本轮等待。"
             return result
@@ -272,6 +277,7 @@ class RunJobs(AbstractCapability):
                     outcome.update(ended_by="user", message="用户已手动结束此任务。")
                 updates.append((2, outcome))
             for stage, value in updates:
+                value["execution_environment"] = task["execution_environment"]
                 if task["kind"] != "shell":
                     value["kind"] = task["kind"]
                 content = json.dumps({"description": row["description"], **value}, ensure_ascii=False)

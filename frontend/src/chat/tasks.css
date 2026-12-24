@@ -36,6 +36,9 @@
 .task-activity-link { text-align: start; }
 .task-activity-link .command-icon, .task-activity-link .command-status { color: var(--task-color); }
 .task-name { font-size: .87rem; overflow-wrap: anywhere; line-height: 1.45; }
+.task-location { flex: none; margin-left: auto; color: #756d79; }
+.task-location svg { width: .95rem; height: .95rem; }
+.task-environment { color: #59525d; font-size: .82rem; }
 
 .task-dot { flex: none; height: .4rem; width: .4rem; border-radius: 50%; background: var(--task-color); }
 [data-tone=active] { --task-color: #745489; }

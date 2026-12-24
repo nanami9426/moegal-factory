@@ -2,8 +2,9 @@ import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from ..environment import ExecutionEnvironment, selected_environment, set_environment
 from ..models.capabilities import Effort
 from ..models.selection import available_models, chat_catalog, resolve_choice
 from .avatar import MAX_AVATAR_BYTES, normalize_avatar
@@ -31,6 +32,16 @@ class ModelVisibility(BaseModel):
 class ModelEffort(BaseModel):
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024, pattern=r"^[^\x00]+$")]
     reasoning_effort: Effort | None
+
+
+class EnvironmentChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    environment: ExecutionEnvironment
+
+
+class EnvironmentStatus(EnvironmentChoice):
+    windows_available: bool
+    sandbox_available: bool
 
 
 def current_token(request: Request) -> str:
@@ -83,6 +94,41 @@ async def login(body: Credentials, request: Request, response: Response) -> Acco
 @router.get("/me")
 async def me(request: Request, user: CurrentUser) -> Account:
     return await request.app.state.auth.account(user)
+
+
+def _environment_status(
+    request: Request,
+    environment: ExecutionEnvironment,
+) -> EnvironmentStatus:
+    sessions = request.app.state.sessions
+    return EnvironmentStatus(
+        environment=environment,
+        windows_available=sessions.windows_available(),
+        sandbox_available=sessions.sandbox is not None,
+    )
+
+
+@router.get("/execution-environment", summary="查询账号选择的执行环境和当前可用性")
+async def get_execution_environment(request: Request, user: CurrentUser) -> EnvironmentStatus:
+    environment = await selected_environment(request.app.state.auth.pool, user.id)
+    return _environment_status(request, environment)
+
+
+@router.put("/execution-environment", summary="为后续提问选择执行环境")
+async def put_execution_environment(
+    body: EnvironmentChoice,
+    request: Request,
+    user: CurrentUser,
+) -> EnvironmentStatus:
+    """保存登录账号的选择，即使对应环境暂时不可用。
+
+    Args:
+        body: 用户选择的环境，不接受账号、执行路径或权限设置。
+        request: 提供当前服务的执行能力和账号存储。
+        user: 当前登录账号。
+    """
+    await set_environment(request.app.state.auth.pool, user.id, body.environment)
+    return _environment_status(request, body.environment)
 
 
 @router.put("/model-visibility", summary="设置聊天模型选择框中的隐藏项")

@@ -37,6 +37,7 @@ async def test_services(root: Path | None = None, *, model: Model | None = None)
             ),
         )
         with TemporaryDirectory() as folder:
+            settings.native.workspace_root = Path(folder) / "windows"
             fs = create_app(root or Path(folder), "test-service")
 
             def client(_):

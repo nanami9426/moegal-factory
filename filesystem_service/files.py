@@ -83,6 +83,7 @@ class WorkspaceFiles:
     lock: Lock
 
     shared_storage: bool = False
+    inline_uploads: bool = False
 
     def locked(self, *, removing=False):
         return gateway_lock(self.root, self.owner, self.workspace_id, self.lock, self.shared_storage, removing)
@@ -107,7 +108,7 @@ class WorkspaceFiles:
 
     @contextmanager
     def target(self, parts, *, make_parents=False):
-        if parts and parts[0] == "user_upload":
+        if not self.inline_uploads and parts and parts[0] == "user_upload":
             folder = upload_folder(self.root, "project", self.owner, self.workspace_id)
             yield folder.joinpath(*parts[1:])
             return
@@ -150,7 +151,8 @@ class WorkspaceFiles:
             with self.open_directory(target) as directory:
                 entries = self._entries(directory)
                 folder = upload_folder(self.root, "project", self.owner, self.workspace_id)
-                if path in {"", "."} and folder.is_dir() and not any(e.name == "user_upload" for e in entries):
+                if (not self.inline_uploads and path in {"", "."} and folder.is_dir()
+                        and not any(e.name == "user_upload" for e in entries)):
                     entries.insert(0, DirectoryEntry(name="user_upload", kind="directory"))
                 return entries
 

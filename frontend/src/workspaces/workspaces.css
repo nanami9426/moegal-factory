@@ -1,5 +1,14 @@
 .project-heading { display: flex; align-items: center; justify-content: space-between; margin: 1.15rem .3rem .3rem .7rem; }
-.project-heading .history-heading { margin: 0; }
+.project-heading .history-heading { margin: 0 .3rem 0 0; }
+.project-filter {
+  display: inline-flex; gap: .3rem; align-items: center; margin-right: auto; justify-content: center;
+  padding: .35rem; min-height: 1.95rem; min-width: 1.95rem; border-radius: .55rem;
+  color: #756f76; font-size: .76rem;
+}
+.project-filter svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
+.project-filter[data-filtered=true] { color: var(--plum); background: #ebe4ef; padding-inline: .48rem; }
+.project-filter:hover, .project-filter[aria-expanded=true] { color: var(--plum); background: #e6dfe9; }
+.model-menu.project-filter-menu { min-width: 9.5rem; }
 .create-project, .project-disclosure { display: inline-flex; align-items: center; border-radius: .55rem; }
 .create-project { gap: .2rem; padding: .4rem .45rem; color: var(--plum); font-size: .78rem; }
 .create-project svg { width: .85rem; height: .85rem; }
@@ -14,12 +23,29 @@
 .project-disclosure:focus-visible, .create-project:focus-visible, .project-action:focus-visible { outline-offset: -2px; }
 .project-chats { margin-inline-start: 1.15rem; padding-inline-start: .35rem; border-inline-start: 1px solid #dcd6dd; }
 button.project-choice { max-width: min(16rem, 40%); }
-.project-dialog label { display: grid; gap: .5rem; margin-top: 1rem; font-size: .88rem; }
-.project-dialog input { width: 100%; border: 1px solid #cfc6d1; border-radius: .55rem; padding: .6rem .7rem; }
-.project-dialog input:focus { outline: 2px solid var(--plum); outline-offset: 1px; }
+.project-name, .project-environment { margin-top: 1rem; font-size: .88rem; }
+.project-name { display: grid; gap: .5rem; }
+.project-name input { width: 100%; border: 1px solid #cfc6d1; border-radius: .55rem; padding: .6rem .7rem; }
+.project-name input:focus, .project-environment label:focus-within { outline: 2px solid var(--plum); outline-offset: 1px; }
+.project-environment > div { display: flex; gap: .55rem; margin: .5rem 0; }
+.project-environment label {
+  display: flex; flex: 1; align-items: center; justify-content: center; gap: .4rem;
+  min-height: 2.75rem; border: 1px solid #d9d2dc; border-radius: .55rem; cursor: pointer;
+}
+.project-environment label:has(input:checked) { border-color: var(--plum); background: #f7f3fa; color: var(--plum); }
+.project-environment input { accent-color: var(--plum); cursor: inherit; }
+.project-environment svg { width: 1rem; height: 1rem; }
+.project-environment p { font-size: .8rem; }
+.project-environment .project-warning { color: #8a5223; }
+.project-dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+@media (width < 370px) {
+  .project-environment svg { display: none; }
+  .project-environment label { gap: .25rem; font-size: .8rem; }
+}
 .modal-actions .confirm-create { background: var(--plum); color: white; }
 @media (max-width: 767px) {
-  .project-disclosure, .create-project { min-height: 2.75rem; }
+  .project-disclosure, .create-project, .project-filter { min-height: 2.75rem; }
+  .project-filter { min-width: 2.75rem; }
   .rail-icon.project-action { width: 2.75rem; height: 2.75rem; }
 }
 .file-path, .project-files header { display: flex; align-items: center; gap: .45rem; }

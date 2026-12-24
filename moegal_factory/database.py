@@ -22,6 +22,10 @@ async def initialize(pool: asyncpg.Pool):
                 model_id text NOT NULL, effort text NOT NULL,
                 PRIMARY KEY (user_id, model_id)
             );
+            CREATE TABLE IF NOT EXISTS user_execution_preferences (
+                user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                environment text NOT NULL CHECK (environment IN ('sandbox', 'windows'))
+            );
             CREATE TABLE IF NOT EXISTS login_sessions (
                 digest text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id), expires bigint NOT NULL
             );
@@ -33,6 +37,9 @@ async def initialize(pool: asyncpg.Pool):
                 id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id), name text NOT NULL,
                 created_at timestamptz NOT NULL, state text NOT NULL CHECK (state IN ('creating','active','removing'))
             );
+            -- 旧项目和上传原件始终存放在文件服务上，账号的当前偏好不参与迁移。
+            ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS execution_environment text NOT NULL
+                DEFAULT 'sandbox' CHECK (execution_environment IN ('sandbox','windows'));
             CREATE INDEX IF NOT EXISTS workspaces_owner ON workspaces(owner_id, created_at);
             CREATE TABLE IF NOT EXISTS moegal_deleted_workspaces (id text PRIMARY KEY, owner_id text NOT NULL);
             CREATE TABLE IF NOT EXISTS moegal_deleted_sessions (session_id text PRIMARY KEY, owner text NOT NULL);
@@ -44,14 +51,42 @@ async def initialize(pool: asyncpg.Pool):
             );
             CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_request ON moegal_uploads(owner,request_key);
             ALTER TABLE moegal_uploads ADD COLUMN IF NOT EXISTS image_info jsonb;
+            ALTER TABLE moegal_uploads ADD COLUMN IF NOT EXISTS execution_environment text NOT NULL
+                DEFAULT 'sandbox' CHECK (execution_environment IN ('sandbox','windows'));
             CREATE INDEX IF NOT EXISTS moegal_upload_scope ON moegal_uploads(owner,kind,scope);
-            CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_name ON moegal_uploads(owner,kind,scope,lower(name));
+            CREATE UNIQUE INDEX IF NOT EXISTS moegal_upload_name_per_environment
+                ON moegal_uploads(owner,kind,scope,execution_environment,lower(name));
+            DROP INDEX IF EXISTS moegal_upload_name;
             CREATE TABLE IF NOT EXISTS moegal_session_upload_dirs (
-                owner text NOT NULL, session_id text PRIMARY KEY
+                owner text NOT NULL, session_id text NOT NULL,
+                execution_environment text NOT NULL DEFAULT 'sandbox' CHECK (execution_environment IN ('sandbox','windows')),
+                PRIMARY KEY(owner,session_id,execution_environment)
             );
             CREATE TABLE IF NOT EXISTS moegal_upload_cleanup (
-                owner text NOT NULL, session_id text NOT NULL, PRIMARY KEY(owner,session_id)
+                owner text NOT NULL, session_id text NOT NULL,
+                execution_environment text NOT NULL DEFAULT 'sandbox' CHECK (execution_environment IN ('sandbox','windows')),
+                PRIMARY KEY(owner,session_id,execution_environment)
             );
+            -- 普通聊天可在两处各有一个目录，升级时保留旧的待清理记录。
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='moegal_session_upload_dirs'::regclass
+                               AND attname='execution_environment' AND NOT attisdropped) THEN
+                    ALTER TABLE moegal_session_upload_dirs
+                        ADD COLUMN execution_environment text NOT NULL DEFAULT 'sandbox'
+                            CHECK (execution_environment IN ('sandbox','windows')),
+                        DROP CONSTRAINT moegal_session_upload_dirs_pkey,
+                        ADD PRIMARY KEY(owner,session_id,execution_environment);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='moegal_upload_cleanup'::regclass
+                               AND attname='execution_environment' AND NOT attisdropped) THEN
+                    ALTER TABLE moegal_upload_cleanup
+                        ADD COLUMN execution_environment text NOT NULL DEFAULT 'sandbox'
+                            CHECK (execution_environment IN ('sandbox','windows')),
+                        DROP CONSTRAINT moegal_upload_cleanup_pkey,
+                        ADD PRIMARY KEY(owner,session_id,execution_environment);
+                END IF;
+            END $$;
             CREATE TABLE IF NOT EXISTS moegal_chat_stops (
                 session_id text NOT NULL, id text NOT NULL, owner text NOT NULL,
                 confirmed_at timestamptz NOT NULL,

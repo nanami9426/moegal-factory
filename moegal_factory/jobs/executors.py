@@ -3,19 +3,24 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import ConfigDict, JsonValue
+
+from .results import TaskResult
 
 
-class ExecutorSnapshot(BaseModel):
+class ExecutorSnapshot(TaskResult):
     """执行器可写入会话的状态字段。时间统一为 Unix 秒，结果限 JSON 对象。"""
 
-    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+    # 兼容沙箱附带的其他节点字段，仍只持久化共同契约中的内容。
+    model_config = ConfigDict(extra="ignore")
     id: str | None = None
     state: str
     queued: bool = False
     created: float | None = None
     admitted: float | None = None
     started: float | None = None
+    finished: float | None = None
+    log_tail: list[dict[str, JsonValue]] | None = None
     result: dict[str, JsonValue] | None = None
 
 
@@ -31,6 +36,7 @@ class JobRequest:
         kind: 工具在服务端指定的任务类型。
         description: 用于任务面板和历史查询的简短说明。
         payload: 由对应工具校验过的 JSON 参数，不包含模型密钥或原始提问。
+        previous: 上次已持久化的执行器快照，首次提交时为空。
     """
 
     id: str
@@ -40,6 +46,7 @@ class JobRequest:
     kind: str
     description: str
     payload: dict[str, Any]
+    previous: ExecutorSnapshot | None = None
 
 
 class ExecutorUnavailable(Exception):

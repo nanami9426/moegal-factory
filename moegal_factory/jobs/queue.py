@@ -10,8 +10,11 @@ from weakref import WeakValueDictionary
 import asyncpg
 from fastapi import HTTPException
 
+from ..environment import COMMAND_KINDS, ExecutionEnvironment, backend_environment
+from ..workspaces.store import Workspaces
 from .executors import ExecutorSnapshot, ExecutorUnavailable, JobRejected, JobRequest
 from .registry import ExecutorRegistry
+from .results import publish
 
 ACTIVE = {"submitting", "queued", "starting", "running"}
 TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
@@ -20,7 +23,10 @@ logger = logging.getLogger(__name__)
 
 def request_from_row(row: asyncpg.Record) -> JobRequest:
     """从已登记的记录还原任务。升级前的命令继续沿用原 command 列。"""
-    payload = {"command": row["command"]} if row["kind"] == "shell" else json.loads(row["payload"])
+    payload = {"command": row["command"]} if row["kind"] in COMMAND_KINDS else json.loads(row["payload"])
+    previous = None
+    if row["kind"] != "shell" and row["state"] != "submitting":
+        previous = ExecutorSnapshot.model_validate({**json.loads(row["snapshot"]), "state": row["state"]})
     return JobRequest(
         id=row["id"],
         owner=row["owner"],
@@ -29,6 +35,7 @@ def request_from_row(row: asyncpg.Record) -> JobRequest:
         kind=row["kind"],
         description=row["description"],
         payload=payload,
+        previous=previous,
     )
 
 
@@ -37,6 +44,7 @@ def task_view(row: asyncpg.Record) -> dict:
     return {
         "id": row["id"],
         "kind": row.get("kind", "shell"),
+        "execution_environment": backend_environment(row.get("backend", "sandbox")),
         "command": row["command"],
         "description": row["description"],
         "state": row["state"],
@@ -61,6 +69,7 @@ class JobQueue:
         notify: 任务状态变化时通知对应会话。
         notice_position: 获取终态通知在对话中的显示位置。
         on_terminal: 任务首次进入终态后的轨迹回调。
+        workspaces: 接收执行器显式返回的项目产物。
     """
 
     def __init__(
@@ -70,19 +79,24 @@ class JobQueue:
         notify: Callable[[str], None],
         notice_position: Callable[[str], dict] | None = None,
         on_terminal: Callable[[asyncpg.Record], None] | None = None,
+        *,
+        workspaces: Workspaces | None = None,
     ) -> None:
         self.pool = pool
         self.executors = executors
         self.notify = notify
         self.notice_position = notice_position
         self.on_terminal = on_terminal
+        self.workspaces = workspaces
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.waiters: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
         self.poll_slots = asyncio.Semaphore(8)
 
-    async def available(self, owner: str, key: str) -> bool:
+    async def available(
+        self, owner: str, key: str, project: str | None = None, environment: ExecutionEnvironment = "sandbox",
+    ) -> bool:
         """没有启用执行器时，已有任务的会话仍可读取快照、消费通知。"""
-        if self.executors.enabled:
+        if self.executors.available(owner, project, environment):
             return True
         return await self.pool.fetchval(
             "SELECT EXISTS(SELECT 1 FROM moegal_jobs WHERE owner=$1 AND session_id=$2 AND NOT discarded)",
@@ -107,6 +121,7 @@ class JobQueue:
         tid: str,
         model: str,
         prompt: str,
+        environment: ExecutionEnvironment = "sandbox",
     ) -> None:
         """先校验会话和项目，在执行器收到任务前持久化路由及参数。
 
@@ -115,12 +130,15 @@ class JobQueue:
             tid: 提交任务的轮次 ID。
             model: 任务完成后续答所用的模型。
             prompt: 原始提问，只保存在 Harness。
+            environment: 本轮提问接纳时用户选择的执行环境。
         """
         backend = self.executors.backend_for(request.kind)
         if backend is None:
             raise HTTPException(503, "未启用该任务的执行器。")
+        if not self.executors.allows(request.kind, request.owner, request.project, environment):
+            raise HTTPException(403, "当前执行环境或项目无法使用此任务类型。")
         owner, key, project = request.owner, request.session_id, request.project
-        shell = request.kind == "shell"
+        shell = request.kind in COMMAND_KINDS
         command = request.payload["command"] if shell else ""
         payload = json.dumps({} if shell else request.payload, allow_nan=False)
         async with self.pool.acquire() as db, db.transaction():
@@ -129,9 +147,15 @@ class JobQueue:
                 raise HTTPException(410, "会话已删除。")
             if await db.fetchval("SELECT 1 FROM moegal_chat_stops WHERE session_id=$1 AND outcome='stopping'", key):
                 raise HTTPException(409, "会话正在中止。")
-            if project and not await db.fetchval("""SELECT 1 FROM workspaces WHERE id=$1 AND owner_id=$2
-                                                    AND state='active' FOR SHARE""", project, owner):
-                raise HTTPException(410, "项目已删除。")
+            if project:
+                location = await db.fetchval(
+                    """SELECT execution_environment FROM workspaces WHERE id=$1 AND owner_id=$2
+                       AND state='active' FOR SHARE""", project, owner,
+                )
+                if not location:
+                    raise HTTPException(410, "项目已删除。")
+                if location != environment:
+                    raise HTTPException(409, "任务执行环境与项目位置不一致。")
             await db.execute(
                 """INSERT INTO moegal_jobs(
                        id,owner,session_id,turn_id,project,model,prompt,command,description,backend,kind,payload)
@@ -168,7 +192,12 @@ class JobQueue:
             raise ValueError("无效的执行器状态。")
         if response.id is not None and response.id != request.id:
             raise ValueError("执行器返回了其他任务的回执。")
-        snapshot = response.model_dump(exclude_unset=True)
+        snapshot = response.model_dump(exclude_unset=True, exclude={"artifacts"})
+        if response.artifacts and response.state == "completed" and not row["discarded"]:
+            snapshot["result"] = await publish(
+                self.workspaces, request.owner, request.project, request.id, response,
+                environment=backend_environment(row["backend"]),
+            )
         if row["cancel_requested"] and not row["discarded"] and response.state == "cancelled":
             snapshot["ended_by_user"] = True
         return snapshot
@@ -193,6 +222,7 @@ class JobQueue:
             state = snapshot["state"]
             if row["discarded"] and state in TERMINAL:
                 await self.pool.execute("DELETE FROM moegal_jobs WHERE id=$1 AND discarded", job)
+                self.executors.committed(row["backend"], job, state)
                 return None
             if snapshot != json.loads(row["snapshot"]) or row["cancel_requested"]:
                 notice = None
@@ -209,6 +239,7 @@ class JobQueue:
                 if updated is None:
                     # 保留并发中止、完成或删除操作已经写入的状态。
                     return await self.pool.fetchrow("SELECT * FROM moegal_jobs WHERE id=$1", job)
+                self.executors.committed(row["backend"], job, state)
                 if self.on_terminal and row["state"] not in TERMINAL and state in TERMINAL and not updated["discarded"]:
                     self.on_terminal(updated)
                 row = updated
