@@ -164,6 +164,32 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse({"run_command", "submit_command"} & self.tools["默认环境"])
         self.assertFalse(list(self.root.iterdir()))
 
+    async def test_recent_chat_filter_tracks_the_last_started_user_turn(self) -> None:
+        async def recent() -> str:
+            row, = (await self.client.get("/sessions")).raise_for_status().json()["sessions"]
+            return row["last_execution_environment"]
+
+        await self.choose("windows")
+        result = (await self.client.post("/chat", json={"message": "普通会话"})).raise_for_status().json()
+        session = "/sessions/" + result["session_id"]
+        await self.choose("sandbox")
+        self.assertEqual(await recent(), "windows")
+        renamed = (await self.client.patch(session, json={"title": "改名保留归属"})).raise_for_status().json()
+        self.assertEqual(renamed["last_execution_environment"], "windows")
+        tid = await self.submit(session, "等待")
+        try:
+            await asyncio.wait_for(self.pending.wait(), 5)
+            self.assertEqual(await recent(), "sandbox")
+            detail = (await self.client.get(session)).raise_for_status().json()
+            self.assertEqual(detail["last_execution_environment"], "sandbox")
+        finally:
+            self.release.set()
+        await self.finished(session, tid)
+        self.assertEqual(await recent(), "sandbox")
+        await self.choose("windows")
+        await self.finished(session, await self.submit(session, "再次使用本机"))
+        self.assertEqual(await recent(), "windows")
+
     @unittest.skipUnless(get_shell_path(), "需要 Windows PowerShell 执行真实本机命令")
     async def test_local_model_draft_tools_and_commands_share_files_without_cloud(self) -> None:
         await self.harness.aclose()
@@ -278,6 +304,7 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
             tid = await self.submit(session, "本机后台读取", create=True)
             task, = (await self.finished(session, tid))["tasks"]
             await self.choose("sandbox")
+            await self.finished(session, await self.submit(session, "云端普通提问"))
             self.release.set()
             async with asyncio.timeout(10):
                 while (await manager.jobs.sync(task["id"]))["state"] not in TERMINAL:
@@ -286,6 +313,9 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
             wake = await self.finished(session, wake_id(task["id"]))
         self.assertTrue(wake["task_update"])
         self.assertEqual(wake["execution_environment"], "windows")
+        recent, = (await self.client.get("/sessions")).raise_for_status().json()["sessions"]
+        self.assertEqual(recent["last_execution_environment"], "sandbox")
+        self.assertEqual((await self.client.get(session)).json()["last_execution_environment"], "sandbox")
         self.assertIn("本机 Windows", self.instructions[wake["user"]])
         self.assertEqual((await self.client.get(PREFERENCES)).json()["environment"], "sandbox")
         self.assertFalse(self.requests)

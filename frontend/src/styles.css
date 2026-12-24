@@ -343,7 +343,7 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 @media (width < 768px) {
   .sidebar-rail, .desktop-sidebar { display: none; }
   .mobile-only { display: inline-flex; }
-  .masthead { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) minmax(2.75rem, max-content); height: 3.65rem; padding: 0 .65rem; }
+  .masthead { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) minmax(2.75rem, max-content); height: 3.65rem; padding: 0 .65rem; gap: .25rem; }
   .thread-title { text-align: center; }
   .rail-icon { width: 2.75rem; height: 2.75rem; }
   .history-row, .sidebar-new { min-height: 2.75rem; }
@@ -360,6 +360,11 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
   button.send-button { width: 2.75rem; height: 2.75rem; }
   button.composer-picker, .model-menu [role=menuitemradio] { min-height: 2.75rem; }
   .user-bubble { max-width: 90%; }
+}
+@media (width < 420px) {
+  .masthead { padding-inline: .25rem; gap: .125rem; }
+  .masthead .chat-toolbar { gap: 0; }
+  .masthead .chat-toolbar .rail-icon { width: 2.25rem; }
 }
 @media (max-height: 540px) {
   .monogram--hero { width: 2.85rem; margin-bottom: .4rem; }

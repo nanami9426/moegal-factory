@@ -6,8 +6,8 @@ import type { useSessions } from "./use-sessions"
 import { AccountMenu } from "@/auth/account-menu"
 import { executionNames, type ExecutionEnvironment } from "@/auth/session"
 import { SettingsPage } from "@/auth/SettingsPage"
-import { CreateProjectDialog, ProjectFilterMenu } from "@/workspaces/projects"
-import type { useProjects } from "@/workspaces/use-projects"
+import { CreateProjectDialog, LocationFilterMenu } from "@/workspaces/projects"
+import type { ProjectFilter, useProjects } from "@/workspaces/use-projects"
 import { ProjectActions } from "@/workspaces/project-actions"
 import { FilePanel } from "@/workspaces/file-panel"
 import "@/workspaces/workspaces.css"
@@ -31,6 +31,7 @@ interface ShellProps {
   defaultEnvironment?: ExecutionEnvironment
   composerRef: RefObject<HTMLTextAreaElement | null>
   fileRevision: string
+  executionNotice?: ReactNode
   taskPanel: ReactNode
   traceButton: ReactNode
   children: ReactNode
@@ -49,18 +50,28 @@ function HomeLink({ onHome }: { onHome: () => void }) {
   )
 }
 
-interface SidebarProps extends Omit<ShellProps, "children" | "workspaceId" | "fileRevision" | "taskPanel" | "traceButton" | "onReturnToChat"> {
+interface SidebarProps extends Omit<ShellProps,
+  "children" | "workspaceId" | "fileRevision" | "executionNotice" | "taskPanel" | "traceButton" | "onReturnToChat"
+> {
+  chatFilter: ProjectFilter
+  setChatFilter: (filter: ProjectFilter) => void
   onCloseDrawer?: () => void
   expanded: Set<string>
   onToggleProject: (id: string) => void
 }
 
 function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects, expanded,
-  onToggleProject, onCreated, composerRef, defaultEnvironment }: SidebarProps) {
+  onToggleProject, onCreated, composerRef, defaultEnvironment, chatFilter, setChatFilter }: SidebarProps) {
   const navId = useId()
   const groups = new Map<string | null, SessionSummary[]>()
   for (const session of history.sessions) {
     const key = session.workspace_id ?? null
+    if (!key && chatFilter !== "all") {
+      // 新对话在服务端确认前暂用当前偏好。早期会话没有环境字段，默认归入云端。
+      const location = history.savedIds.has(session.session_id)
+        ? session.last_execution_environment ?? "sandbox" : defaultEnvironment
+      if (location !== chatFilter) continue
+    }
     const group = groups.get(key)
     if (group) group.push(session)
     else groups.set(key, [session])
@@ -87,7 +98,7 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
         <section aria-labelledby={navId + "-projects"}>
           <div className="project-heading">
             <h2 className="history-heading" id={navId + "-projects"}>项目</h2>
-            <ProjectFilterMenu filter={projects.filter} setFilter={projects.setFilter} />
+            <LocationFilterMenu target="项目" filter={projects.filter} setFilter={projects.setFilter} />
             <CreateProjectDialog create={projects.create} onCreated={onCreated} composerRef={composerRef}
               defaultEnvironment={projects.filter === "all" ? defaultEnvironment : projects.filter} />
           </div>
@@ -119,9 +130,13 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
           })}
         </section>
         <section aria-labelledby={navId + "-recent"}>
-          <h2 className="history-heading" id={navId + "-recent"}>最近</h2>
+          <div className="project-heading">
+            <h2 className="history-heading" id={navId + "-recent"}>最近</h2>
+            <LocationFilterMenu target="普通聊天" filter={chatFilter} setFilter={setChatFilter} />
+          </div>
           {!groups.has(null) && !history.error && <p className="history-status">
-            {history.loading ? "正在读取历史…" : "还没有普通聊天"}
+            {history.loading ? "正在读取历史…" : chatFilter === "all" ? "还没有普通聊天" :
+              chatFilter === "windows" ? "暂无本机聊天" : "暂无云端聊天"}
           </p>}
           {historyRows(groups.get(null))}
         </section>
@@ -131,8 +146,10 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
   )
 }
 
-export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettings, onReturnToChat, children,
-  workspaceId, projects, defaultEnvironment, composerRef, onCreated, fileRevision, taskPanel, traceButton }: ShellProps) {
+export function ChatShell({
+  history, activeId, onHome, onNew, onDelete, onSettings, onReturnToChat, children,
+  workspaceId, projects, defaultEnvironment, composerRef, onCreated, fileRevision, executionNotice, taskPanel, traceButton,
+}: ShellProps) {
   const settings = !!onReturnToChat
   const project = projects.items.find(p => p.id === workspaceId)
   const [collapsed, setCollapsed] = useState(false)
@@ -141,6 +158,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettin
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(desktopQuery).matches)
   const [expanded, setExpanded] = useState(new Set<string>())
+  const [chatFilter, setChatFilter] = useState<ProjectFilter>("all")
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
   const title = history.sessions.find(session => session.session_id === activeId)?.title
@@ -201,7 +219,8 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettin
   // 设置独占整个窗口，但保留聊天侧栏的折叠状态和已展开项目。
   if (onReturnToChat) return <SettingsPage onReturnToChat={onReturnToChat}>{children}</SettingsPage>
 
-  const sidebarProps = { history, activeId, expanded, projects, defaultEnvironment, composerRef, onSettings, onToggleProject: toggleProject,
+  const sidebarProps = { history, activeId, expanded, projects, defaultEnvironment, chatFilter, setChatFilter,
+    composerRef, onSettings, onToggleProject: toggleProject,
     onCreated: projectCreated, onNew: startChat, onDelete: deleteSession }
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {
@@ -224,6 +243,7 @@ export function ChatShell({ history, activeId, onHome, onNew, onDelete, onSettin
             <Dialog.Trigger aria-label="打开历史侧栏" className="rail-icon mobile-only"><PanelLeft /></Dialog.Trigger>
             <span className="thread-title" title={title}>{title ?? (activeId ? "聊天对话" : "新对话")}</span>
             <div className="chat-toolbar">
+              {executionNotice}
               {traceButton}
               {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)}
                 workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? project?.name ?? "当前项目" : title || "本对话"}

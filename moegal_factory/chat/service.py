@@ -216,9 +216,11 @@ class Sessions:
         titling = set(self._titles)
         live_sessions = {key for key, _ in self._live}
         records = await self.store.list_conversations(scope=owner)
+        locations = await self.store.last_user_environments(records)
         summaries = []
         for record in records:
             item = session_summary(record, self._live, self._titles)
+            item.last_execution_environment = locations[record.conversation_id]
             if not (record.metadata or {}).get("moegal_manual_title") and (
                 record.conversation_id in titling or (record.head_id is None and record.conversation_id in live_sessions)
             ):
@@ -245,7 +247,9 @@ class Sessions:
             if task := self._titles.pop(key, None):
                 task.cancel()
             self._notify(key)
-            return session_summary(updated, self._live, self._titles)
+            summary = session_summary(updated, self._live, self._titles)
+            summary.last_execution_environment = (await self.store.last_user_environments([updated]))[key]
+            return summary
 
     async def _detail(self, record: ConversationRecord) -> SessionDetail:
         entries = await self.store.read_history(record.head_id)

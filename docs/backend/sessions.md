@@ -89,6 +89,7 @@ Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保
 - **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。存在执行检查点时，恢复已确认的工具结果，允许继续调用新工具。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)
 - **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`；未指定时使用部署配置的默认模型。`GET /models` 列出上游可选模型和网页默认选择。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
 - **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后由配置的默认模型按问答生成中文标题并推送。命名失败时保留临时标题。
+- **普通聊天筛选**　列表、详情和改名回执的 `last_execution_environment` 表示最近一次已开始处理的用户提问的位置。排队中的提问和后台任务自动续答不改变归类，没有位置记录的旧轮次按 `sandbox` 处理。切换账号偏好后，先检查旧会话归类，再发一条新消息验证它随新轮次更新。[批量查询](../../moegal_factory/chat/store.py) · [执行环境测试](../../tests/test_execution_environment.py)
 
 模型目录中的 `provider_id`、`provider_name` 用于[模型设置页](../frontend/chat.md#设置模型显示)的供应商分组。聊天页只显示模型短名称，同名模型用序号区分。所有模型都使用 `供应商ID::模型ID`；提交聊天时传目录返回的完整 `id`，不用自行拼接显示名称。部分目录获取失败时仍返回其他可用模型，并通过 `unavailable_providers` 提示失败的供应商。[多供应商配置](../operations/deployment.md#同时接入多个供应商)
 

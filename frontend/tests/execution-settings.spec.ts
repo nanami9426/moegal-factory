@@ -36,6 +36,9 @@ test("saves the account choice and updates the original draft and another tab", 
   await page.goto("/")
   const draft = page.getByRole("textbox", { name: "消息" })
   await draft.fill("未发出的提问")
+  const notice = page.locator(".masthead .chat-toolbar > .execution-notice:first-child")
+  await expect(notice).toHaveText("云端沙箱")
+  await expect(page.locator(".composer-dock .execution-notice")).toHaveCount(0)
   await openSettings(page)
   const cloud = page.getByRole("radio", { name: "云端沙箱" })
   const local = page.getByRole("radio", { name: "本机 Windows" })
@@ -49,11 +52,27 @@ test("saves the account choice and updates the original draft and another tab", 
   await expect(local).toBeChecked()
   await page.getByRole("button", { name: "返回聊天" }).click()
   await expect(draft).toHaveValue("未发出的提问")
-  await page.getByRole("button", { name: /本机 Windows.*无沙箱隔离/ }).click()
+  await expect(notice).toHaveText("本机 Windows · 无沙箱隔离")
+  await notice.click()
   await cloud.click()
   await expect(cloud).toBeChecked()
   await expect(other.getByRole("button", { name: /本机 Windows/ })).toHaveCount(0)
+  await expect(other.locator(".masthead .execution-notice")).toHaveText("云端沙箱")
   expect(saved).toEqual(["windows", "sandbox"])
+})
+
+test("keeps the environment beside the toolbar icons on a narrow screen", async ({ page, context, history }) => {
+  const { data } = await configure(context)
+  data.environment = "windows"
+  const chat = history.save("标题很长的普通聊天，用来检查窄屏下顶栏的布局", "完成")
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.goto("/c/" + chat.session_id)
+  const header = page.locator(".masthead")
+  await expect(header.locator(".execution-notice")).toContainText("本机 Windows")
+  await expect(header.getByRole("button", { name: "对话轨迹" })).toBeVisible()
+  await expect(header.locator(".task-trigger")).toBeInViewport({ ratio: 1 })
+  await expect(header.locator(".thread-title")).toBeVisible()
+  expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 })
 
 test("waits for the preference to save before sending a draft", async ({ page, context }) => {

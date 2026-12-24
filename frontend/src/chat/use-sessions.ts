@@ -20,11 +20,14 @@ export function useSessions(subscribedId: string | null) {
     setSessions(rows => rows.filter(row => row.session_id !== id))
   }, [])
 
-  const upsert = useCallback(({ session_id, workspace_id, title, updated_at, title_pending }: SessionSummary) => {
+  const upsert = useCallback(({
+    session_id, workspace_id, last_execution_environment, title, updated_at, title_pending,
+  }: SessionSummary) => {
     if (removed.current.has(session_id)) return
     lastUpdate.current.set(session_id, ++revision.current)
     setSessions(rows => byActivity([
-      { session_id, workspace_id, title, updated_at, title_pending }, ...rows.filter(row => row.session_id !== session_id),
+      { session_id, workspace_id, last_execution_environment, title, updated_at, title_pending },
+      ...rows.filter(row => row.session_id !== session_id),
     ]))
   }, [])
 

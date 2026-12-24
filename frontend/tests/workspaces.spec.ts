@@ -23,7 +23,7 @@ for (const mobile of [false, true]) {
       history.save("普通聊天示例", "上次的回复")
       const path = "/g/" + local.id + "/c/" + original.session_id
       await page.goto(path)
-      await expect(page.locator(".project-location")).toContainText("本机 Windows · 无沙箱隔离")
+      await expect(page.locator(".masthead .project-location")).toContainText("本机 Windows · 无沙箱隔离")
       const draft = page.getByRole("textbox", { name: "消息" })
       await draft.fill("待处理")
       if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
@@ -56,6 +56,39 @@ for (const mobile of [false, true]) {
       await expect(cloud).toBeVisible()
       if (mobile) await nav.getByRole("button", { name: "关闭历史侧栏" }).click()
       await expect(draft).toHaveValue("待处理")
+    })
+
+    test("filters recent chats independently of project location and the next execution", async ({ page, history }) => {
+      const local = history.save("本机历史", "完成")
+      Object.assign(local, { last_execution_environment: "windows" })
+      history.save("旧版云端历史", "完成")
+      await page.goto("/c/" + local.session_id)
+      await expect(page.locator(".masthead .execution-notice")).toHaveText("云端沙箱")
+      const draft = page.getByRole("textbox", { name: "消息" })
+      await draft.fill("保留草稿")
+      if (mobile) await page.getByRole("button", { name: "打开历史侧栏" }).click()
+      const nav = page.getByRole("navigation", { name: "聊天导航" })
+      const filter = nav.getByRole("button", { name: "筛选普通聊天" })
+      const windows = nav.getByRole("link", { name: "本机历史" })
+      const cloud = nav.getByRole("link", { name: "旧版云端历史" })
+      async function choose(name: string) {
+        await filter.click()
+        await page.getByRole("menuitemradio", { name, exact: true }).click()
+        await expect(filter).toHaveAccessibleDescription(name)
+      }
+      await choose("云端聊天")
+      await expect(cloud).toBeVisible()
+      await expect(windows).toHaveCount(0)
+      await choose("本机聊天")
+      await expect(windows).toHaveAttribute("aria-current", "page")
+      await expect(cloud).toHaveCount(0)
+      await expect(nav.getByRole("button", { name: "筛选项目" })).toHaveAccessibleDescription("全部项目")
+      await choose("全部聊天")
+      await expect(cloud).toBeVisible()
+      await expect(windows).toBeVisible()
+      if (mobile) await nav.getByRole("button", { name: "关闭历史侧栏" }).click()
+      await expect(draft).toHaveValue("保留草稿")
+      await expect(page.locator(".masthead .execution-notice")).toHaveText("云端沙箱")
     })
 
     test("groups chats and sends the current draft to the selected project", async ({ page, history }) => {

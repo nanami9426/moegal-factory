@@ -49,21 +49,21 @@ export function ExecutionNotice({ preferences, project, environment, open }: {
   open: () => void
 }) {
   const { status, saving, error } = preferences
-  const local = environment === "windows"
-  if (project) {
-    if (!environment) return null
-    const available = local ? status?.windows_available : status?.sandbox_available
-    const Icon = local ? Monitor : Cloud
-    return <p className="execution-notice project-location" data-warning={local || available === false}
-      title="项目创建时已确定位置">
-      <Icon aria-hidden="true" />{executionNames[environment]}
-      {available === false ? " · 命令不可用" : local ? " · 无沙箱隔离" : ""}
-    </p>
+  if (!project && (error || saving)) {
+    return <button type="button" className="execution-notice" data-warning="true" onClick={open} title="打开执行环境设置">
+      <TriangleAlert aria-hidden="true" />{error ? "执行环境未确认" : "正在保存执行环境…"}
+    </button>
   }
-  if (!error && !saving && !local && status?.sandbox_available !== false) return null
-  const notice = error ? "执行环境未确认" : saving ? "正在保存执行环境…" :
-    local ? (status?.windows_available ? "本机 Windows · 无沙箱隔离" : "本机 Windows · 命令不可用") : "云端沙箱 · 命令不可用"
-  return <button type="button" className="execution-notice" onClick={open} title="打开执行环境设置">
-    <TriangleAlert aria-hidden="true" />{notice}
-  </button>
+  if (!environment) return null
+  const local = environment === "windows"
+  const available = local ? status?.windows_available : status?.sandbox_available
+  const detail = available === false ? "命令不可用" : local ? "无沙箱隔离" : ""
+  const Icon = !project && detail ? TriangleAlert : local ? Monitor : Cloud
+  const label = <>
+    <Icon aria-hidden="true" />
+    <span>{executionNames[environment]}{detail && <span className="execution-detail"><span> · </span>{detail}</span>}</span>
+  </>
+  return project
+    ? <span className="execution-notice project-location" data-warning={!!detail} title="项目创建时已确定位置">{label}</span>
+    : <button type="button" className="execution-notice" data-warning={!!detail} onClick={open} title="打开执行环境设置">{label}</button>
 }

@@ -102,6 +102,7 @@ export interface Turn {
 export interface SessionSummary {
   session_id: string
   workspace_id?: string | null
+  last_execution_environment?: ExecutionEnvironment
   title: string
   updated_at: string
   title_pending: boolean
@@ -167,6 +168,7 @@ export function isSummary(value: unknown): value is SessionSummary {
   return !!value && typeof value === "object"
     && "session_id" in value && typeof value.session_id === "string"
     && (!("workspace_id" in value) || value.workspace_id == null || typeof value.workspace_id === "string")
+    && (!("last_execution_environment" in value) || value.last_execution_environment === "windows" || value.last_execution_environment === "sandbox")
     && "title" in value && typeof value.title === "string"
     && "updated_at" in value && typeof value.updated_at === "string"
     && Number.isFinite(Date.parse(value.updated_at))

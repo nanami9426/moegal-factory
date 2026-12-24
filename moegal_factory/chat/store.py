@@ -2,6 +2,7 @@ import json
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime
 
 import asyncpg
 from pydantic_ai import AgentRunResult, Conversation
@@ -10,6 +11,7 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, ToolRe
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 from filesystem_service.contracts import WorkspaceError
+from ..environment import ExecutionEnvironment
 from ..harness.compaction import ContextCompaction
 from ..harness.policy import turn_suffix
 from .history import first_title, user_text
@@ -153,6 +155,55 @@ class ChatStore(PostgresConversationStore):
         if context.staged:
             await db.executemany("INSERT INTO moegal_trace_commits VALUES($1,$2) ON CONFLICT DO NOTHING",
                                  [(key, event.header["id"]) for event in context.staged])
+
+    async def last_user_environments(
+        self,
+        records: Sequence[ConversationRecord],
+    ) -> dict[str, ExecutionEnvironment]:
+        """批量读取会话最近一次用户提问的位置，避免逐条加载完整历史。
+
+        Args:
+            records: 已按账号筛选的会话记录，包含当时的历史末端和未完成轮次。
+
+        Returns:
+            会话 ID 到执行位置的映射。没有位置标记的早期轮次沿用云端。
+        """
+        heads = [record.head_id for record in records if record.head_id]
+        completed = {}
+        if heads:
+            # 通常只需读取末端。自动续答不算新提问，重试旧轮次还要比较原提问时间。
+            rows = await self._pool.fetch("""
+                WITH RECURSIVE history(head, parent, meta) AS (
+                    SELECT e.id, e.parent_id, m.message::json -> 'metadata'
+                    FROM moegal_conv_entries e JOIN moegal_conv_messages m USING (sha256)
+                    WHERE e.id = ANY($1::text[])
+                    UNION ALL
+                    SELECT h.head, e.parent_id, m.message::json -> 'metadata'
+                    FROM history h JOIN moegal_conv_entries e ON e.id = h.parent
+                    JOIN moegal_conv_messages m USING (sha256)
+                    WHERE h.meta ->> 'moegal_model' IS NULL OR h.meta ->> 'moegal_task_update' = 'true'
+                       OR h.meta ->> 'moegal_attempt' <> '1'
+                )
+                SELECT DISTINCT ON (head) head, meta ->> 'moegal_execution_environment' AS environment,
+                       coalesce(meta ->> 'moegal_sent_at', meta ->> 'moegal_prompted_at')::timestamptz AS sent_at
+                FROM history WHERE meta ->> 'moegal_model' IS NOT NULL
+                    AND meta ->> 'moegal_task_update' IS DISTINCT FROM 'true'
+                ORDER BY head, sent_at DESC NULLS LAST
+            """, heads)
+            completed = {row["head"]: row for row in rows}
+        locations: dict[str, ExecutionEnvironment] = {}
+        for record in records:
+            last = completed.get(record.head_id)
+            location = last["environment"] if last else None
+            since = last["sent_at"] if last else None
+            for turn in (record.metadata or {}).get("moegal_turns", {}).values():
+                if turn.get("task_update"):
+                    continue
+                started = datetime.fromisoformat(turn["created_at"])
+                if since is None or started > since:
+                    location, since = turn.get("execution_environment"), started
+            locations[record.conversation_id] = "windows" if location == "windows" else "sandbox"
+        return locations
 
     async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
         rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records

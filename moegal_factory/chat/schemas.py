@@ -20,6 +20,7 @@ from .task_search import JobState
 class SessionSummary(BaseModel):
     session_id: UUID
     workspace_id: UUID | None = None
+    last_execution_environment: ExecutionEnvironment = "sandbox"
     title: str
     updated_at: datetime
     title_pending: bool
@@ -127,6 +128,15 @@ class SessionDetail(SessionSummary):
     unattached_tasks: list[BackgroundTask] = Field(default_factory=list)
     tasks_pending: bool = False
     turns: list[Turn]
+
+    @model_validator(mode="after")
+    def track_user_environment(self) -> "SessionDetail":
+        """详情和流式快照按最近的用户轮次归类，忽略后台任务的自动续答。"""
+        for turn in reversed(self.turns):
+            if not turn.task_update:
+                self.last_execution_environment = turn.execution_environment
+                break
+        return self
 
 
 class MessageInput(BaseModel):

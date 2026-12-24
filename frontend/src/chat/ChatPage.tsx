@@ -159,6 +159,8 @@ function ChatView({ workspaceId, sessionId, settings }: {
 
   return (
     <ChatShell {...shellProps}
+      executionNotice={<ExecutionNotice preferences={environment} project={!!chat.workspaceId}
+        environment={activeEnvironment} open={() => openSettings("execution")} />}
       traceButton={chat.sessionId && chat.verified && <button type="button" className="rail-icon" ref={traceTrigger}
         aria-label="对话轨迹" title="对话轨迹" aria-expanded={traceSession === chat.sessionId}
         onClick={() => { setSelectedId(null); setTraceSession(traceSession === chat.sessionId ? null : chat.sessionId) }}><ListTree /></button>}
@@ -221,8 +223,6 @@ function ChatView({ workspaceId, sessionId, settings }: {
             unchanged: "当前没有可进一步压缩的历史。", failed: "上下文压缩失败，可用 /compact 重试。",
             completed: "上下文已压缩。",
           }[chat.compactionStatus]}</p>}
-          <ExecutionNotice preferences={environment} project={!!chat.workspaceId} environment={activeEnvironment}
-            open={() => openSettings("execution")} />
           <ChatComposer key={"composer-" + chat.sessionId}
             draft={chat.draft} attachments={chat.attachments} setAttachments={chat.setAttachments} busy={chat.busy} submitting={chat.submitting}
             canCompact={!!chat.sessionId && !chat.compactPending && chat.turns.some(t => t.status !== "failed")}

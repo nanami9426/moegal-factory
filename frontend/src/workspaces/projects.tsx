@@ -1,34 +1,37 @@
 import { useRef, useState, type FormEvent, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronDown, Cloud, Folders, ListFilter, MessageCircle, Monitor, Plus } from "lucide-react"
+import { ChevronDown, Cloud, Folders, Funnel, MessageCircle, Monitor, Plus } from "lucide-react"
 import { executionNames, type ExecutionEnvironment } from "@/auth/session"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu"
 import { InputGroupButton } from "../components/ui/input-group"
 import type { ProjectFilter, useProjects } from "./use-projects"
 
-const filters = [
-  { value: "all", label: "全部项目", icon: Folders },
-  { value: "windows", label: "本机项目", icon: Monitor },
-  { value: "sandbox", label: "云端项目", icon: Cloud },
-] as const
-
-export function ProjectFilterMenu({ filter, setFilter }: {
+export function LocationFilterMenu({ target, filter, setFilter }: {
+  target: "项目" | "普通聊天"
   filter: ProjectFilter
   setFilter: (filter: ProjectFilter) => void
 }) {
-  const title = filters.find(option => option.value === filter)!.label
+  const name = "筛选" + target
+  const suffix = target === "项目" ? "项目" : "聊天"
+  const filters = [
+    { value: "all", label: "全部", icon: target === "项目" ? Folders : MessageCircle },
+    { value: "windows", label: "本机", icon: Monitor },
+    { value: "sandbox", label: "云端", icon: Cloud },
+  ] as const
+  const label = filters.find(option => option.value === filter)!.label
+  const title = label + suffix
   return <DropdownMenu>
     <DropdownMenuTrigger className="project-filter" data-filtered={filter !== "all"}
-      aria-label="筛选项目" aria-description={title} title={"筛选项目 · " + title}>
-      <ListFilter aria-hidden="true" />
-      {filter !== "all" && <span>{filter === "windows" ? "本机" : "云端"}</span>}
+      aria-label={name} aria-description={title} title={name + " · " + title}>
+      <Funnel aria-hidden="true" />
+      {filter !== "all" && <span>{label}</span>}
     </DropdownMenuTrigger>
-    <DropdownMenuContent className="model-menu project-filter-menu" aria-label="筛选项目" align="start">
+    <DropdownMenuContent className="model-menu project-filter-menu" aria-label={name} align="start">
       <DropdownMenuRadioGroup value={filter} onValueChange={setFilter}>
         {filters.map(({ value, label, icon: Icon }) =>
           <DropdownMenuRadioItem key={value} value={value} closeOnClick>
-            <Icon aria-hidden="true" />{label}
+            <Icon aria-hidden="true" />{label + suffix}
           </DropdownMenuRadioItem>)}
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
