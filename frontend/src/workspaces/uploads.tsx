@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import "./uploads.css"
-import { Download, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
+import { ChevronDown, ChevronRight, Download, Folder, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
 import { useAccount, type ExecutionEnvironment } from "@/auth/session"
 import type { UploadRef } from "@/chat/session"
 
@@ -180,18 +180,22 @@ export function ImageThumbnail({ file, endpoint, fallback, caption }: {
   </>
 }
 
-export function UploadManager({ base, revision, environment }: {
+export function UploadManager({ base, revision, environment, visible, defaultExpanded }: {
   base: string
   revision: string
-  environment?: ExecutionEnvironment
+  environment: ExecutionEnvironment
+  visible: boolean
+  defaultExpanded: boolean
 }) {
   const { request } = useAccount()
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [items, setItems] = useState<UploadRef[]>([])
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
   const [deleting, setDeleting] = useState<string | null>(null)
   const transfers = useTransfers(base, () => setReload(n => n + 1), { environment })
   useEffect(() => {
+    if (!visible || !expanded) return
     const abort = new AbortController()
     request(base, { signal: abort.signal }).then(async response => {
       if (!response.ok) throw new Error()
@@ -202,7 +206,7 @@ export function UploadManager({ base, revision, environment }: {
       }
     }).catch(() => { if (!abort.signal.aborted) setError("暂时无法读取上传文件。") })
     return () => abort.abort()
-  }, [request, base, revision, reload, environment])
+  }, [request, base, revision, reload, environment, visible, expanded])
   async function remove(item: UploadRef) {
     try {
       const response = await request(base + "/" + item.id, { method: "DELETE" })
@@ -212,16 +216,26 @@ export function UploadManager({ base, revision, environment }: {
       window.dispatchEvent(new Event("moegal-upload-deleted"))
     } catch { setError("删除失败，请重试。") }
   }
-  return <section className="upload-manager" onDragOver={transfers.drag} onDrop={transfers.drop}>
-    <div className="upload-heading"><strong>user_upload/</strong>{transfers.button}
-      <button className="rail-icon" type="button" aria-label="刷新上传文件" onClick={() => setReload(n => n + 1)}><RotateCcw size={16} /></button></div>
+  // 浏览子目录时保留组件和上传请求，避免中断正在传输的原件。
+  if (!visible) return null
+  return <section className="upload-manager" onDragOver={transfers.drag}
+    onDrop={event => { setExpanded(true); transfers.drop(event) }}>
+    <div className="upload-heading">
+      <button className="upload-folder" type="button" aria-expanded={expanded}
+        onClick={() => { setDeleting(null); setExpanded(!expanded) }}>
+        <Folder size={17} />user_upload/{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+      </button>
+      {expanded && transfers.button}
+      {expanded && <button className="rail-icon" type="button" aria-label="刷新上传文件"
+        onClick={() => setReload(n => n + 1)}><RotateCcw size={16} /></button>}
+    </div>
     {transfers.status}
-    {error && <p role="alert">{error}</p>}
-    {items.length === 0 && !error && <p>暂无上传文件</p>}
-    <ul>{items.map(item => <li key={item.id}><span>{item.name}<small>{fileSize(item.size)}</small></span>
+    {expanded && error && <p role="alert">{error}</p>}
+    {expanded && items.length === 0 && !error && <p>暂无上传文件</p>}
+    {expanded && <ul>{items.map(item => <li key={item.id}><span>{item.name}<small>{fileSize(item.size)}</small></span>
       <a href={base + "/" + item.id} download={item.name} aria-label={"下载 " + item.name}><Download size={16} /></a>
       {deleting === item.id ? <><button type="button" onClick={() => void remove(item)}>确认删除</button>
         <button type="button" onClick={() => setDeleting(null)}>取消</button></> :
-        <button type="button" aria-label={"删除 " + item.name} onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>
+        <button type="button" aria-label={"删除 " + item.name} onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>}
   </section>
 }

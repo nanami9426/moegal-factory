@@ -396,5 +396,9 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.requests)
         folder = self.root / "sessions" / self.owner / session.split("/")[-1]
         self.assertTrue((folder / "shared.txt").is_file())
+        self.assertEqual((await self.client.get(session + "/files")).json(), [])
+        await self.choose("windows")
+        saved = await self.client.get(session + "/file", params={"path": "shared.txt"})
+        self.assertIn("本机验证", saved.raise_for_status().json()["content"])
         (await self.client.delete(session)).raise_for_status()
         self.assertFalse(folder.exists())

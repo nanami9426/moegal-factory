@@ -12,7 +12,7 @@ import asyncpg
 from fastapi import HTTPException
 
 from ..environment import COMMAND_KINDS, ExecutionEnvironment, backend_environment
-from ..workspaces.store import Workspaces
+from ..workspaces.store import Workspaces, register_session_directory
 from .executors import ExecutorSnapshot, ExecutorUnavailable, JobRejected, JobRequest
 from .registry import ExecutorRegistry
 from .results import publish
@@ -164,6 +164,9 @@ class JobQueue:
                     raise HTTPException(410, "项目已删除。")
                 if location != environment:
                     raise HTTPException(409, "任务执行环境与项目位置不一致。")
+            elif shell:
+                # 后台任务即使从未上传过附件，也会单独创建持久化工作区。
+                await register_session_directory(db, owner, key, environment)
             await db.execute(
                 """INSERT INTO moegal_jobs(
                        id,owner,session_id,turn_id,project,model,prompt,command,description,backend,kind,payload)

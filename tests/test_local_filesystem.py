@@ -19,6 +19,7 @@ from filesystem_service.images import inspect_image
 from filesystem_service.local import LocalStorage
 from filesystem_service.uploads import MAX_UPLOAD
 from moegal_factory.workspaces.client import WorkspaceFiles
+from moegal_factory.workspaces.store import Workspaces
 from moegal_factory.workspaces.local import local_client
 from moegal_factory.workspaces.uploads import Uploads, UploadScope
 
@@ -97,7 +98,7 @@ class LocalFilesystemTests(IsolatedAsyncioTestCase):
         db = pool.acquire.return_value.__aenter__.return_value
         db.transaction = MagicMock()
         db.fetchval = AsyncMock(return_value=1)
-        uploads = Uploads(pool, None, local_client=self.api)
+        uploads = Uploads(Workspaces(pool, None, local_client=self.api))
         scope = UploadScope(str(self.owner), "session", str(self.scope), "windows")
         with (
             path.open("rb") as stream,

@@ -3,7 +3,8 @@ import os
 import stat
 import urllib.request
 import shutil
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from threading import Lock
 from uuid import UUID
@@ -13,7 +14,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .contracts import WorkspaceError
+from .contracts import DirectoryEntry, FileVersion, Kind, TextFile, WorkspaceError
 from .config import Settings
 from .files import WorkspaceFiles, file_errors, safe_stat
 from .local import LocalStorage
@@ -60,6 +61,9 @@ def create_app(
             raise ValueError("Missing filesystem service token")
         if not storage:
             app.state.root.mkdir(parents=True, exist_ok=True)
+            sessions = app.state.root / ".sessions"
+            sessions.mkdir(mode=0o700, exist_ok=True)
+            safe_stat(sessions)
             migrate_names(app.state.root, workspace)
         yield
 
@@ -71,9 +75,9 @@ def create_app(
 
     @api.get("/health")
     def health():
-        return {"service": "filesystem"}
+        return {"service": "filesystem", "capabilities": ["session_workspaces"]}
 
-    locks: WeakValueDictionary[UUID, Lock] = WeakValueDictionary()
+    locks: WeakValueDictionary[tuple[Kind, UUID, UUID], Lock] = WeakValueDictionary()
     registry_lock = Lock()
 
     @api.exception_handler(WorkspaceError)
@@ -87,78 +91,93 @@ def create_app(
             status = 404 if isinstance(exc, FileNotFoundError) else 503
             return JSONResponse({"detail": "无法访问本机文件，请检查文件是否存在或被占用。"}, status_code=status)
 
-        @api.delete("/sessions/{owner}/{session}", status_code=204)
-        def remove_session(owner: UUID, session: UUID) -> Response:
-            storage.remove("session", owner, session)
-            return Response(status_code=204)
+    def workspace(owner: UUID, scope: UUID, kind: Kind = "project") -> WorkspaceFiles:
+        """按归属选择独立的锁、文件命名空间和沙箱租约。
 
-    def workspace(owner: UUID, project: UUID):
+        Args:
+            owner: 账号编号。
+            scope: 项目或普通聊天编号。
+            kind: 由路由指定的工作区类型。
+        """
         with registry_lock:
-            lock = locks.setdefault(project, Lock())
+            lock = locks.setdefault((kind, owner, scope), Lock())
+        base = api.state.root
         if storage:
-            storage.directory("projects")
+            base = storage.directory(f"{kind}s")
+        elif kind == "session":
+            base = base / ".sessions"
+            safe_stat(base)
         return WorkspaceFiles(
-            api.state.root, str(owner), project, lock,
+            base, str(owner), scope, lock, kind=kind,
             shared_storage=bool(api.state.quota_url), inline_uploads=storage is not None,
         )
 
-    api.include_router(upload_router(storage))
-    base = "/workspaces/{owner}/{project}"
-
-    def apply_quota(owner, project):
+    def apply_quota(kind: Kind, owner: UUID, scope: UUID) -> None:
         if api.state.quota_url:
-            url = f"{api.state.quota_url}/quota/{owner}/{project}"
+            action = "quota" if kind == "project" else "session-quota"
+            url = f"{api.state.quota_url}/{action}/{owner}/{scope}"
             request = urllib.request.Request(url, method="PUT", headers={
                 "Authorization": "Bearer " + api.state.quota_token})
             try:
                 with urllib.request.urlopen(request, timeout=5):
                     pass
             except OSError:
-                raise WorkspaceError(503, "项目配额设置失败。") from None
+                raise WorkspaceError(503, "工作区配额设置失败。") from None
 
-    @api.put(base, status_code=204)
-    def ensure(owner: UUID, project: UUID):
-        files = workspace(owner, project)
+    def ensure(kind: Kind, owner: UUID, scope: UUID) -> Response:
+        files = workspace(owner, scope, kind)
         with files.locked(), file_errors():
             if storage:
-                storage.workspace("project", owner, project, create=True)
+                storage.workspace(kind, owner, scope, create=True)
                 return Response(status_code=204)
-            if (files.root / ".removed" / str(owner) / str(project)).exists():
-                raise WorkspaceError(410, "项目已删除。")
+            files.check_active()
             safe_stat(files.root)
             parent = files.root / str(owner)
-            parent.mkdir(exist_ok=True)
+            parent.mkdir(mode=0o700, exist_ok=True)
             safe_stat(parent)
-            target = parent / str(project)
-            target.mkdir(exist_ok=True)
+            target = parent / str(scope)
+            target.mkdir(mode=0o700, exist_ok=True)
             safe_stat(target)
-            apply_quota(owner, project)
+            apply_quota(kind, owner, scope)
         return Response(status_code=204)
 
-    def ensure_upload_project(owner, project):
-        files = workspace(owner, project)
-        files._path([])
-        # 目录可能在上一次设置配额时已创建，发布前仍需确认 XFS 项目号。
-        apply_quota(owner, project)
+    @contextmanager
+    def upload_scope(kind: Kind, owner: UUID, scope: UUID) -> Iterator[None]:
+        """上传预留和发布与工作区删除互斥，避免迟到的请求重建上传区。
 
-    api.state.ensure_upload_project = ensure_upload_project
+        Args:
+            kind: 项目或普通聊天。
+            owner: 账号编号。
+            scope: 目标工作区编号。
+        """
+        files = workspace(owner, scope, kind)
+        # 原件独立挂载，无需等待前台沙箱释放。新聊天收件时可能还没有工作目录。
+        with files.lock, file_errors():
+            if kind == "project":
+                files._path([])
+                apply_quota(kind, owner, scope)
+            else:
+                files.check_active()
+            yield
 
-    @api.delete(base, status_code=204)
-    def remove(owner: UUID, project: UUID):
-        files = workspace(owner, project)
+    api.state.upload_scope = upload_scope
+    api.include_router(upload_router(storage))
+
+    def remove(kind: Kind, owner: UUID, scope: UUID) -> Response:
+        files = workspace(owner, scope, kind)
         with files.locked(removing=True), file_errors():
             parent = files.root / str(owner)
-            target = parent / str(project)
-            marker = files.root / ".removed" / str(owner) / str(project)
+            target = parent / str(scope)
+            marker = files.root / ".removed" / str(owner) / str(scope)
             if storage:
-                storage.directory("projects", ".removed", str(owner), create=True)
+                storage.directory(f"{kind}s", ".removed", str(owner), create=True)
                 if not storage.check_file(marker):
                     marker.touch(exist_ok=False)
-                storage.remove("project", owner, project)
+                storage.remove(kind, owner, scope)
                 return Response(status_code=204)
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch(exist_ok=True)
-            originals = upload_folder(files.root, "project", owner, project).parent
+            originals = upload_folder(api.state.root, kind, owner, scope).parent
             if originals.exists():
                 shutil.rmtree(originals)
             try:
@@ -180,23 +199,49 @@ def create_app(
             shutil.rmtree(target)
         return Response(status_code=204)
 
-    @api.get(base + "/files")
-    def listing(owner: UUID, project: UUID, path: str = ""):
-        return workspace(owner, project).list_directory(path)
+    def bind(kind: Kind, base: str) -> None:
+        """提供相同的工作区接口，权限由注册时确定的归属决定。
 
-    @api.get(base + "/file")
-    def read(owner: UUID, project: UUID, path: str):
-        return workspace(owner, project).read_file(path)
+        Args:
+            kind: 项目或普通聊天。
+            base: 带 owner 和 scope 两个路径参数的固定前缀。
+        """
+        @api.put(base, status_code=204)
+        def create(owner: UUID, scope: UUID) -> Response:
+            return ensure(kind, owner, scope)
 
-    @api.get(base + "/image")
-    def image(owner: UUID, project: UUID, path: str):
-        return Response(workspace(owner, project).read_image(path), media_type="application/octet-stream")
+        @api.delete(base, status_code=204)
+        def delete(owner: UUID, scope: UUID) -> Response:
+            return remove(kind, owner, scope)
 
-    @api.put(base + "/file")
-    def write(owner: UUID, project: UUID, body: WriteText):
-        return workspace(owner, project).write_file(body.path, body.content, body.expected_version)
+        @api.get(base + "/files")
+        def listing(owner: UUID, scope: UUID, path: str = "") -> list[DirectoryEntry]:
+            files = workspace(owner, scope, kind)
+            try:
+                return files.list_directory(path)
+            except WorkspaceError as exc:
+                # 仅打开普通聊天面板时不必创建工作目录或申请配额。
+                if exc.status == 404 and kind == "session" and path in {"", "."}:
+                    return []
+                raise
 
-    @api.delete(base + "/memory-file", status_code=204)
+        @api.get(base + "/file")
+        def read(owner: UUID, scope: UUID, path: str) -> TextFile:
+            return workspace(owner, scope, kind).read_file(path)
+
+        @api.get(base + "/image")
+        def image(owner: UUID, scope: UUID, path: str) -> Response:
+            data = workspace(owner, scope, kind).read_image(path)
+            return Response(data, media_type="application/octet-stream")
+
+        @api.put(base + "/file")
+        def write(owner: UUID, scope: UUID, body: WriteText) -> FileVersion:
+            return workspace(owner, scope, kind).write_file(body.path, body.content, body.expected_version)
+
+    bind("project", "/workspaces/{owner}/{scope}")
+    bind("session", "/sessions/{owner}/{scope}")
+
+    @api.delete("/workspaces/{owner}/{project}/memory-file", status_code=204)
     def delete_memory_file(owner: UUID, project: UUID, path: str, expected_version: str) -> Response:
         workspace(owner, project).delete_memory_file(path, expected_version)
         return Response(status_code=204)

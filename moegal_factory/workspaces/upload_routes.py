@@ -9,8 +9,7 @@ from starlette.background import BackgroundTask
 from filesystem_service.contracts import WorkspaceError
 from filesystem_service.images import normalize_image
 from ..auth.routes import CurrentUser
-from ..chat.workspace import bound_workspace
-from ..environment import ExecutionEnvironment, selected_environment
+from ..environment import ExecutionEnvironment
 from .uploads import UploadRef, UploadScope
 
 router = APIRouter(tags=["上传文件"])
@@ -76,19 +75,12 @@ async def scope_for(resource: str, key: UUID, request: Request, owner: str) -> U
     """
     sessions = request.app.state.sessions
     if resource == "workspaces":
-        project = key
+        files = await sessions.workspaces.open(owner, key)
     elif resource == "sessions":
-        record = await sessions.store.owned_record(str(key), owner)
-        if not record:
-            raise WorkspaceError(404, "上传目录不存在。")
-        project = bound_workspace(record)
-        if not project:
-            environment = await selected_environment(sessions.uploads.pool, owner)
-            return UploadScope(owner, "session", str(key), environment)
+        files = await sessions.workspace_for_session(owner, key)
     else:
         raise WorkspaceError(404, "上传目录不存在。")
-    files = await sessions.workspaces.open(owner, project)
-    return UploadScope(owner, "project", str(project), files.execution_environment)
+    return UploadScope(owner, files.kind, str(files.workspace_id), files.execution_environment)
 
 
 base = "/{resource}/{key}/uploads"

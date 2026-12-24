@@ -17,10 +17,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from .contracts import WorkspaceError
+from .contracts import Kind, WorkspaceError
 from .files import file_errors, path_parts, safe_stat, upload_folder
 from .images import MAX_SOURCE_BYTES, inspect_upload
-from .local import Kind, LocalStorage
+from .local import LocalStorage
 
 MAX_UPLOAD = 32 * 1024 * 1024
 SCOPE_LIMIT = 256 * 1024 * 1024
@@ -201,8 +201,9 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
             reserved = upload_folder(root, kind, owner, UUID(scope)).parent / (str(item) + ".part")
             unpublished = reserved.exists()
             reserved.unlink(missing_ok=True)
-            if unpublished and kind == "session":
+            if unpublished and kind == "session" and not (root / ".sessions" / str(owner) / scope).exists():
                 # 尚未创建会话的草稿也可能在事务回滚时释放最后一份预留。
+                # 已建立的普通工作区可能有沙箱挂载着空原件目录，留给会话删除时处理。
                 folder = reserved.parent / "user_upload"
                 if folder.is_dir() and not any(folder.iterdir()) and not any(reserved.parent.glob("*.part")):
                     with suppress(OSError):
@@ -226,7 +227,6 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
 
     base = "/uploads/{kind}/{owner}/{scope}"
 
-    @router.put(base + "/{item}/reservation", status_code=204)
     def reserve(
         kind: Kind, owner: UUID, scope: UUID, item: UUID, request: Request, name: str | None = None,
     ) -> Response:
@@ -242,8 +242,6 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
         """
         root = request.app.state.root
         release(root, owner, item)
-        if kind == "project":
-            request.app.state.ensure_upload_project(owner, scope)
         if storage:
             if not storage.check_file(storage.draft(owner, item)):
                 raise WorkspaceError(404, "草稿已删除或过期。")
@@ -269,11 +267,15 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
             raise
         return Response(status_code=204)
 
-    @router.put(base + "/{item}", status_code=204)
-    def publish(kind: Kind, owner: UUID, scope: UUID, item: UUID, name: str, request: Request):
+    @router.put(base + "/{item}/reservation", status_code=204)
+    def reserve_upload(
+        kind: Kind, owner: UUID, scope: UUID, item: UUID, request: Request, name: str | None = None,
+    ) -> Response:
+        with request.app.state.upload_scope(kind, owner, scope):
+            return reserve(kind, owner, scope, item, request, name)
+
+    def publish(kind: Kind, owner: UUID, scope: UUID, item: UUID, name: str, request: Request) -> Response:
         if storage:
-            if kind == "project":
-                request.app.state.ensure_upload_project(owner, scope)
             folder = storage.uploads(kind, owner, scope, create=True)
             storage.publish(storage.draft(owner, item), folder / upload_name(name))
             return Response(status_code=204)
@@ -286,6 +288,13 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
                 reserve(kind, owner, scope, item, request)
             os.replace(prepared, target)
         return Response(status_code=204)
+
+    @router.put(base + "/{item}", status_code=204)
+    def publish_upload(
+        kind: Kind, owner: UUID, scope: UUID, item: UUID, name: str, request: Request,
+    ) -> Response:
+        with request.app.state.upload_scope(kind, owner, scope):
+            return publish(kind, owner, scope, item, name, request)
 
     @router.get(base + "/file")
     def download(

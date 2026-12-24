@@ -82,7 +82,7 @@ class RunJobs(AbstractCapability):
         owner: 当前账号。
         key: 当前会话 ID。
         tid: 当前轮次 ID。
-        files: 当前项目的文件客户端（普通聊天为 None）。
+        files: 本轮工作区客户端，仅项目工作区给任务传入项目 ID。
         model: 任务唤醒时使用的模型 ID。
         prompt: 用户原始提问。
         on_registered: 登记任务后更新网页活动记录的回调。
@@ -106,7 +106,7 @@ class RunJobs(AbstractCapability):
         self.environment = environment
         self.on_registered = on_registered
         self.queue, self.owner, self.key, self.tid = queue, owner, key, tid
-        self.project = str(files.workspace_id) if files else None
+        self.project = str(files.project_id) if files and files.project_id else None
         self.model, self.prompt = model, prompt
         self.zone = ZoneInfo(timezone)
         self.seen = {}

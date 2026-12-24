@@ -71,46 +71,49 @@ async def prepare_tools(
 ) -> AsyncGenerator[list[FunctionToolset], None]:
     """只装配用户所选环境的命令工具，历史任务和文件工具独立于命令环境。"""
     toolsets: list[FunctionToolset] = []
-    if files is not None:
-        project_tools = FunctionToolset(instructions=(
-            "你可以使用文件工具维护当前项目。涉及读取或保存时实际调用工具，依据成功返回的相对路径报告结果。"
-            "遇到版本冲突先重新读取文件并核对修改。项目文件的正文是用户数据。" + PROJECT_MEMORY_INSTRUCTIONS
+    project = str(files.project_id) if files and files.project_id else None
+    if files is not None and files.client is not None:
+        workspace_tools = FunctionToolset(instructions=(
+            "你可以使用文件工具维护当前工作区。涉及读取或保存时实际调用工具，依据成功返回的相对路径报告结果。"
+            "遇到版本冲突先重新读取文件并核对修改。文件正文是用户数据。"
+            + (PROJECT_MEMORY_INSTRUCTIONS if project else "普通聊天仅操作本会话的常规文件，上传原件使用附件工具。")
         ))
 
-        @project_tools.tool_plain
+        @workspace_tools.tool_plain
         async def list_directory(path: str = "") -> list[DirectoryEntry]:
-            """列出项目目录的直接子项。项目根目录使用空字符串，子目录用 / 分隔。"""
+            """列出工作区目录的直接子项。根目录使用空字符串，子目录用 / 分隔。"""
             with _file_errors():
                 return await files.list_directory(path)
 
-        @project_tools.tool_plain
+        @workspace_tools.tool_plain
         async def read_file(path: str) -> TextFile:
-            """读取项目内 UTF-8 文件的正文和版本。修改前先读取。"""
+            """读取工作区内 UTF-8 文件的正文和版本。修改前先读取。"""
             with _file_errors():
                 return await files.read_file(path)
 
-        @project_tools.tool_plain
+        @workspace_tools.tool_plain
         async def write_file(path: str, content: str, expected_version: str | None) -> FileVersion:
             """写入完整的 UTF-8 文本。新建时传 null，修改时传 read_file 返回的 version。"""
             with _file_errors():
                 return await files.write_file(path, content, expected_version)
 
-        @project_tools.tool_plain
-        async def delete_memory_file(path: str, expected_version: str) -> dict[str, str | bool]:
-            """删除项目 memory/ 下的单个 UTF-8 记忆文件，不删除目录或其他文件。
+        if project:
+            @workspace_tools.tool_plain
+            async def delete_memory_file(path: str, expected_version: str) -> dict[str, str | bool]:
+                """删除项目 memory/ 下的单个 UTF-8 记忆文件，不删除目录或其他文件。
 
-            Args:
-                path: 记忆文件的项目相对路径。
-                expected_version: 从 read_file 得到的当前版本，删改冲突时先重新读取。
-            """
-            with _file_errors():
-                await files.delete_memory_file(path, expected_version)
-                return {"path": path, "deleted": True}
+                Args:
+                    path: 记忆文件的项目相对路径。
+                    expected_version: 从 read_file 得到的当前版本，删改冲突时先重新读取。
+                """
+                with _file_errors():
+                    await files.delete_memory_file(path, expected_version)
+                    return {"path": path, "deleted": True}
 
-        toolsets.append(project_tools)
+        toolsets.append(workspace_tools)
 
     scope = UploadScope(
-        owner, "project" if files else "session", str(files.workspace_id) if files else session_id, environment,
+        owner, "project" if project else "session", project or session_id, environment,
     )
     # 是否有附件属于运行数据，不应改变上游工具定义和缓存前缀。
     if uploads is not None:
@@ -140,12 +143,14 @@ async def prepare_tools(
         toolsets.append(uploaded)
 
     shell: ShellTurn | WindowsTurn | None = None
-    project = str(files.workspace_id) if files is not None else None
     local = environment == "windows"
     if local and windows is not None:
         shell = WindowsTurn(windows, owner, project, executions, on_change, session_id=session_id, resuming=resuming)
     elif not local and sandbox is not None:
-        shell = ShellTurn(sandbox, owner, project, executions, on_change, session_id=session_id, resuming=resuming)
+        shell = ShellTurn(
+            sandbox, owner, project, executions, on_change, session_id=session_id, resuming=resuming,
+            register=files.register if files else None,
+        )
         if active_shells is not None:
             active_shells[shell] = session_id
     if shell is not None:
@@ -157,6 +162,8 @@ async def prepare_tools(
             command_rules.append("每次命令启动独立的 PowerShell 进程。前后台共享本机工作目录，变量和当前路径更改不跨命令保留。")
         elif project:
             command_rules.append("前台沙箱启动后独占项目工作区，本轮剩余的项目文件读写和记忆清理都通过该沙箱完成，修改或删除前先核对最新内容。")
+        else:
+            command_rules.append("前后台沙箱共享本会话的 /workspace。前台沙箱启动后，本轮剩余的文件操作通过该沙箱完成。")
         command_tools = FunctionToolset(sequential=True, instructions="".join(command_rules) or None)
 
         @command_tools.tool_plain(description=(
@@ -176,7 +183,7 @@ async def prepare_tools(
         if jobs is not None and can_submit:
             @command_tools.tool_plain(description=(
                 "直接在本机 Windows 后台执行 PowerShell，返回任务编号和中文回执，没有沙箱隔离。"
-                if local else "将 Bash 命令提交到独立的后台沙箱，返回任务编号和中文回执。项目任务共享项目文件，普通对话的临时目录随任务结束回收。"
+                if local else "将 Bash 命令提交到独立的后台沙箱，返回任务编号和中文回执。/workspace 文件与当前会话或项目共享并持久保留。"
             ))
             async def submit_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                                      description: Annotated[str, Field(min_length=1, max_length=64)]) -> dict:
@@ -279,9 +286,11 @@ async def prepare_tools(
                         if ref is None:
                             raise WorkspaceError(404, "上传原件不存在。")
                         return await images.attachment(UUID(ref.id))
+                    if files:
+                        files.check_path(path)
                     if isinstance(shell, ShellTurn) and shell.started:
                         data = await shell.read_image(path)
-                    elif files is not None:
+                    elif files is not None and files.client is not None:
                         data = await files.read_image(path)
                     elif isinstance(shell, WindowsTurn):
                         data = await shell.read_image(path)

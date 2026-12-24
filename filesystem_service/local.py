@@ -5,13 +5,10 @@ import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 from uuid import UUID
 
-from .contracts import WorkspaceError
+from .contracts import Kind, WorkspaceError
 from .files import safe_stat
-
-Kind = Literal["project", "session"]
 
 
 @dataclass(frozen=True)
@@ -55,7 +52,7 @@ class LocalStorage:
         *,
         create: bool = False,
     ) -> Path:
-        """统一文件服务和本机命令的工作目录，拒绝重新创建已删除的项目。
+        """统一文件服务和本机命令的工作目录，拒绝重新创建已删除的工作区。
 
         Args:
             kind: 项目或普通聊天。
@@ -63,13 +60,15 @@ class LocalStorage:
             scope: 对应的项目或会话编号。
             create: 是否在第一次写入或执行命令时创建目录。
         """
-        if create and kind == "project":
-            marker = self.directory("projects", ".removed", str(owner)) / str(scope)
+        if create:
+            marker = self.directory(f"{kind}s", ".removed", str(owner)) / str(scope)
             if self.check_file(marker):
-                raise WorkspaceError(410, "项目已删除。")
+                raise WorkspaceError(410, "项目已删除。" if kind == "project" else "聊天已删除。")
         return self.directory(f"{kind}s", str(owner), str(scope), create=create)
 
     def uploads(self, kind: Kind, owner: UUID, scope: UUID, *, create: bool = False) -> Path:
+        if create:
+            self.workspace(kind, owner, scope, create=True)
         return self.directory(f"{kind}s", str(owner), str(scope), "user_upload", create=create)
 
     def remove(self, kind: Kind, owner: UUID, scope: UUID) -> None:

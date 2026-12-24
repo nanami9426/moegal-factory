@@ -7,13 +7,13 @@
 ## 启动本地 Harness
 
 1. 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。在仓库根目录运行 `python deploy.py harness init`。
-2. 编辑生成的 `harness.toml`，填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串和[上游模型的 API 地址、Key 和默认模型](docs/operations/deployment.md#上游模型配置)。数据库账号需要建表权限。仅使用本机工作区时，Filesystem 令牌可以留空。云端项目和云端上传需要配置 Filesystem，云端命令还需启用 Sandbox。让 Agent 用 curl 访问网页或 API，见[沙箱联网配置](sandbox_service/README.md#让沙箱命令联网)。首次部署和远程连接见[部署与开发验证](docs/operations/deployment.md)。
+2. 编辑生成的 `harness.toml`，填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串和[上游模型的 API 地址、Key 和默认模型](docs/operations/deployment.md#上游模型配置)。数据库账号需要建表权限。仅使用本机工作区时，Filesystem 令牌可以留空。云端工作区和云端上传需要配置 Filesystem，云端命令还需启用 Sandbox。让 Agent 用 curl 访问网页或 API，见[沙箱联网配置](sandbox_service/README.md#让沙箱命令联网)。首次部署和远程连接见[部署与开发验证](docs/operations/deployment.md)。
 3. 运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[聊天网页](http://127.0.0.1:5000/)创建账号，或查看[运行时 API 文档](http://127.0.0.1:5000/docs)。
 4. 在另一个终端运行 `python deploy.py harness status` 检查连接。
 
 登录后在[设置 → 执行环境](docs/frontend/chat.md#选择执行环境)选择普通聊天和新项目的默认位置。创建项目时也能直接指定「本机 Windows」或「云端沙箱」。位置一经创建就固定。左侧栏的[筛选项目](docs/frontend/projects.md#创建与筛选项目)可按位置切换项目列表。
 
-本机项目的文件面板、Agent 文件工具与 PowerShell 共用同一目录。从网页上传模型后，命令可直接读取 `user_upload/模型.glb`。本机和云端不自动同步文件。[工作区位置与验证](docs/backend/filesystem/README.md#本机与云端工作区)
+普通聊天和项目都有[文件面板](docs/frontend/projects.md)。Agent 文件工具、前台命令和后台命令共用工作目录，上传的模型可从 `user_upload/模型.glb` 读取。普通聊天在本机和云端各自保存文件，切换环境不会复制文件。云端沙箱回收后，`/workspace` 中的文件仍然保留。同一项目的聊天共享文件。[工作区位置与验证](docs/backend/filesystem/README.md#本机与云端工作区)
 
 **所有登录用户都能选择本机 Windows。** 在装有 PowerShell 的 Windows 上运行 Harness 时，[Native Worker](native_worker/README.md) 直接以 Harness 的系统账号运行命令，没有沙箱隔离。这里的本机指运行 Harness 的电脑。
 

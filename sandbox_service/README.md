@@ -4,20 +4,34 @@
 
 | 聊天位置 | 沙箱内的 /workspace | 回复结束后 |
 |---|---|---|
-| 普通会话 | 空目录，同一轮命令共享 | 回收整个容器 |
+| 普通会话 | 读写挂载账号和会话独享的目录 | 回收容器，文件保留到删除该聊天 |
 | 项目会话 | 读写挂载 Filesystem 上该用户的项目目录 | 回收容器，项目文件保留，包括删除和失败命令已写入的内容 |
 
-前台工具 `run_command` 每轮复用一个沙箱。节点默认允许两个前台沙箱并行，可在 `[sandbox]` 设置正整数 `foreground_slots`，重启 Sandbox 生效。普通聊天各用各的临时目录，不同项目也可同时执行。同一项目每次只允许一个前台沙箱持有工作区；在它释放之前，网页文件面板可能提示工作区正在使用。
+前台工具 `run_command` 每轮复用一个沙箱。节点默认允许两个前台沙箱并行，可在 `[sandbox]` 设置正整数 `foreground_slots`，重启 Sandbox 生效。不同普通聊天和不同项目可同时执行。同一工作区每次只允许一个前台沙箱占用，释放前网页文件面板可能提示工作区正在使用。
 
-当前台名额已满或项目被占用时，节点返回带 `Retry-After` 的 HTTP 409。Harness 在最多 5 分钟内用原命令编号再次申请。命令登记后的冲突或网络中断不会触发自动重发。前台沙箱从首次获得名额起每轮最多 5 分钟、16 条命令，每条最多 60 秒，每个账号每小时最多 60 条。每条命令从 `/workspace` 启动 Bash，内置 Python 3.11 和 curl。stdout、stderr 各保留前 8 KiB。
+当前台名额已满或工作区被占用时，节点返回带 `Retry-After` 的 HTTP 409。Harness 在最多 5 分钟内用原命令编号再次申请。命令登记后的冲突或网络中断不会触发自动重发。前台沙箱从首次获得名额起每轮最多 5 分钟、16 条命令，每条最多 60 秒，每个账号每小时最多 60 条。每条命令从 `/workspace` 启动 Bash，内置 Python 3.11 和 curl。stdout、stderr 各保留前 8 KiB。
 
 Agent 的 `read_image` 可通过内部 `GET /turns/{owner}/{turn}/image?path=render.png` 观察正在使用的前台沙箱中的图片。路径限于 `/workspace` 内的普通文件，不跟随链接，不通过文本命令输出传输图片；原件上限 32 MiB。调用不新建容器，节点核对轮次归属、有效期、容器身份和挂载后才读取。升级视觉工具需同步更新 Sandbox、Harness 和 Filesystem。[视觉 Agent 工具](../docs/backend/agent/README.md#本轮有哪些工具)
 
-耗时命令使用 `submit_command(command, description)`。每个任务有独立容器，网络模式与前台命令一致。项目任务直接读写同一项目目录，普通对话的临时文件仅在该任务内可用。节点默认允许 10 个后台任务并行，超出后按提交顺序排队。可在 `[sandbox]` 设置 `background_slots` 和 `background_seconds`，后者默认 3600 秒，从命令开始执行算起。
+耗时命令使用 `submit_command(command, description)`。每个任务有独立容器，网络模式与前台命令一致。前后台容器读写同一工作目录，可通过文件交接结果。同时处理多个任务时应选用不同输出路径，避免相互覆盖。节点默认允许 10 个后台任务并行，超出后按提交顺序排队。可在 `[sandbox]` 设置 `background_slots` 和 `background_seconds`，后者默认 3600 秒，从命令开始执行算起。
 
 有空位时工具返回任务编号和“已提交”。排队时先返回“正在排队”，获得空位时再向原会话发送一次“已提交”。`list_tasks()` 可查看本会话执行中、排队中的任务及最近输出。展开聊天中的任务行可读日志、查看退出码或取消任务。Harness 把结果送进下一次模型请求，会话空闲时会自动续答，浏览器可以关闭。
 
 节点将队列和每个任务最近的 128 个日志块写入 SQLite。Harness 将提交记录和待送达事件存入 PostgreSQL，与会话历史一起确认送达。Harness 重启后会继续检查同一个任务编号。沙箱服务重启后会回收执行中的容器、报告中断并继续调度排队任务。
+
+## 普通聊天工作区
+
+[工作区定位](workspace.py)按账号和会话编号选择 `.sessions/<账号 ID>/<会话 ID>/`。项目聊天优先使用项目目录。首次执行命令可直接建立普通聊天目录，后续轮次、[后台任务](jobs.py)和文件面板都能读取。普通聊天的上传原件保留在 `.uploads/session/<账号 ID>/<会话 ID>/user_upload/`，即使目录为空也单独只读挂载。仅缺少项目和会话编号的旧版内部命令请求沿用临时目录。
+
+只有 `/workspace` 中的文件随会话保留。容器内的临时软件安装、进程和 `/tmp` 仍随容器回收。失败或取消前已经写入的文件也可能保留。要验证持久化，在云端普通聊天执行 `echo example > first.txt`，下一轮执行 `cat first.txt`。新开普通聊天执行 `test ! -e first.txt` 应返回 0。
+
+[协调器](app.py)与文件网关通过 `.sessions/.leases/` 同步操作。前台轮次持有 `.busy`，后台任务各持一个 `.job.*`，两者可以并行。删除聊天等全部挂载释放后再清理目录。网关的删除标记保存在 `.sessions/.removed/`，防止迟到的命令重新创建该目录。升级时排空任务，同步更新 Sandbox、Filesystem 和 Harness，先启动 Sandbox 再启动 Filesystem。此前已经回收的临时文件无法恢复。
+
+## 为什么取消后工作区仍在使用
+
+容器启动期间取消命令时，节点可能还没收到容器编号。为避免迟到的容器继续访问已删除的目录，节点会暂时保留名额和挂载标记。前台在未发现容器时等到本轮获准启动后 355 秒，后台等到任务获准启动后 `background_seconds + 180` 秒，默认 63 分钟。到期后节点再次确认容器已回收，再释放标记。期间删除工作区可能返回 409，Harness 会重试清理。
+
+[协调器](app.py)先把轮次或任务编号写入同目录的 `.pending`，落盘后再原子改名为挂载标记。中断遗留的 `.pending` 不阻止访问。启动时发现旧版遗留的空 `.busy`，节点会在该工作区没有待回收轮次后清理。可在仓库根目录执行 `python -m unittest tests.test_session_sandbox` 验证中断、重启和取消时的行为。
 
 ## 新机部署
 
@@ -85,20 +99,20 @@ sudo python3 deploy.py sandbox status
 | `sandbox_service/sandbox.toml` | 协调器的回环地址、服务令牌、私有控制面端口、运行镜像、Filesystem 账号、宿主项目卷的位置。模板见 [sandbox.example.toml](sandbox.example.toml)。 |
 | `sandbox_service/.local/` | 自动生成的 OpenSandbox 控制面配置、元数据和轮次/命令登记库。随项目私有配置一同备份。 |
 | `filesystem_service/filesystem.toml` | 文件根目录和服务令牌。`link-filesystem` 填入仅能设置配额的内部凭证及地址。 |
-| 外部 XFS 工作区 | 用户/项目目录、删除标记、租约和项目配额编号数据库。每个项目默认最多 256 MiB、16384 个 inode，可调整硬配额。备份整个卷。 |
+| 外部 XFS 工作区 | 项目目录、普通会话目录、原件、删除标记、租约和配额编号数据库。每个工作区默认最多 256 MiB、16384 个 inode。备份整个卷，包含隐藏目录。 |
 | `/var/lib/moegal-sandbox/*.xfs` | 使用项目工具新建的固定大小卷镜像。Docker 镜像/可写层与用户工作区分卷。 |
 
 ### 调整节点资源
 
-在 `sandbox.toml` 的现有 `[sandbox]` 段中，可按主机容量配置以下正整数。省略字段时保留表中的默认值。修改配置后等待当前任务结束，重启协调器；原件与项目文件仍共用项目硬配额。
+在 `sandbox.toml` 的现有 `[sandbox]` 段中，可按主机容量配置以下正整数。省略字段时保留表中的默认值。修改配置后等待当前任务结束，重启协调器。项目原件与项目文件共用项目硬配额。普通聊天各有独立的工作目录硬配额，原件仍受 Harness 单独管理的[上传限额](../docs/backend/filesystem/uploads.md#上传大小和可用空间)约束。文件网关通过受限令牌调用 `PUT /session-quota/{owner}/{session}` 为已创建的聊天目录分配配额。
 
 | 配置项 | 默认值 | 用途 |
 | --- | ---: | --- |
 | `cpu_millis` | 500 | 单容器 CPU 额度（1000 为 1 核）。 |
 | `memory_mib` | 512 | 单容器内存，单位 MiB。 |
 | `disk_mib` | 128 | 单容器可写层硬配额，单位 MiB。 |
-| `project_mib` | 256 | 每项目 XFS 硬配额，单位 MiB。 |
-| `project_inodes` | 16384 | 每项目 inode 硬配额（文件、目录等）。 |
+| `project_mib` | 256 | 每个项目或普通聊天工作目录的 XFS 硬配额，单位 MiB。 |
+| `project_inodes` | 16384 | 每个项目或普通聊天工作目录的 inode 硬配额（文件、目录等）。 |
 | `foreground_slots` / `background_slots` | 2 / 10 | 前台、后台的独立并发名额。 |
 
 这些额度由[节点配置](config.py)读取，[运行时](runtime.py)同时用于创建容器、核验实际限制及设置项目配额。[冒烟测试](smoke.py)按当前配置验证卷内能正常写入，并拒绝超额写入。上传、命令时长、输出和进程数限制保持不变。
@@ -150,8 +164,8 @@ sudo sandbox_service/.venv/bin/python -m sandbox_service.smoke
 
 ## 运维与验收
 
-`python3 deploy.py sandbox start` 在前台启动，`install` 更新常驻服务，`status` 检查带鉴权的协调器。更新时拉取 Git、重新运行 `install`，用 `journalctl -u moegal-sandbox` 查看启动与回收错误。执行节点将项目工作目录挂到 `/workspace`，将原件目录独立只读挂到 `/workspace/user_upload/`。普通聊天传入会话 ID，已有原件时使用该会话的只读目录。协调器在执行命令前核对挂载的来源、目的和读写标志。工作区与项目上传原件使用同一 XFS 项目配额号。前后台冒烟用例包含普通聊天及项目中的原件读取、复制、覆盖、改名和删除检查。升级需同步更新文件网关，见 [Filesystem 升级说明](../filesystem_service/README.md#上传原件与升级)。
+`python3 deploy.py sandbox start` 在前台启动，`install` 更新常驻服务，`status` 检查带鉴权的协调器。更新时拉取 Git、重新运行 `install`，用 `journalctl -u moegal-sandbox` 查看启动与回收错误。执行节点将工作目录挂到 `/workspace`，将原件目录独立只读挂到 `/workspace/user_upload/`。协调器在执行命令前核对挂载的来源、目的和读写标志。升级需同步更新文件网关，见 [Filesystem 升级说明](../filesystem_service/README.md#上传原件与升级)。
 
-运行上面的 `smoke` 会创建两个一次性项目，使用真实容器验证隔离、持久化、硬配额和退出码，最后清理测试目录。
+运行上面的 [smoke](smoke.py) 会创建一次性项目和会话，使用真实容器验证原件只读、跨轮次和前后台的文件交接、隔离、硬配额和退出码，最后清理测试目录。
 
 OpenSandbox Server 和 SDK 固定为 1.3.0，负责创建、限时和销毁容器。协调器通过宿主 Docker exec 管道收取输出。每次执行前会核验实际连接的网络、gVisor、非特权身份、无 capabilities、挂载源和配置的 CPU、内存、写层额度，以及固定的 128 个 PID 限制。控制面和协调器都只监听执行节点的回环地址。命令标识先落盘再执行，Harness 不自动重发结果不明的命令。协调器启动时回收遗留容器，确认清理后才释放项目租约。

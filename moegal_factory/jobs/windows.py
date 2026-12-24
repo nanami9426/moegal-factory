@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import UUID
 
+from filesystem_service.contracts import WorkspaceError
 from filesystem_service.files import WorkspaceFiles
 from filesystem_service.local import LocalStorage
 from native_worker.powershell import run_powershell
@@ -34,7 +35,10 @@ class WindowsCommands:
         """
         key = UUID(project or session)
         directory = self.storage.workspace("project" if project else "session", UUID(owner), key)
-        return WorkspaceFiles(directory.parent.parent, str(UUID(owner)), key, Lock(), inline_uploads=True)
+        return WorkspaceFiles(
+            directory.parent.parent, str(UUID(owner)), key, Lock(), inline_uploads=True,
+            kind="project" if project else "session",
+        )
 
     async def execute(
         self,
@@ -56,9 +60,15 @@ class WindowsCommands:
             timeout: 本次执行的秒数上限。
             on_output: 后台任务的增量日志接收器。
         """
-        await self.workspaces.prepare_windows_command(owner, session, project)
+        if project:
+            files = await self.workspaces.open(owner, UUID(project))
+            if files.execution_environment != "windows":
+                raise WorkspaceError(409, "云端项目不能运行本机命令。")
+        else:
+            files = self.workspaces.session_files(owner, session, "windows")
+            await files.prepare_session()
         cwd = await asyncio.to_thread(
             self.storage.workspace, "project" if project else "session", UUID(owner),
-            UUID(project or session), create=True,
+            UUID(project or session),
         )
         return await run_powershell(command, cwd, timeout=timeout, on_output=on_output)

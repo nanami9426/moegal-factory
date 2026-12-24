@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -14,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .config import STATE, Settings
 from .jobs import BackgroundJobs
+from .workspace import Workspace, ensure_directory
 
 log = logging.getLogger(__name__)
 
@@ -51,39 +53,52 @@ class Coordinator:
         self.quota_db = sqlite3.connect(runtime.config.root / ".quota.sqlite", isolation_level=None)
         self.quota_db.execute("""CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, owner TEXT,
                               project TEXT, UNIQUE(owner,project))""")
-        directory = runtime.config.root / ".leases"
-        directory.mkdir(mode=0o700, exist_ok=True)
-        os.chown(directory, runtime.uid, runtime.gid)
-        self.leases = directory
+        root = runtime.config.root
+        for path in (root / ".leases", root / ".sessions", root / ".sessions" / ".leases"):
+            ensure_directory(path, runtime.uid, runtime.gid)
+        # 旧版可能在创建 .busy 后、写入轮次前被强制停止。只在节点启动时查找一次。
+        self._empty_markers: set[Path] = {
+            marker
+            for base in (root, root / ".sessions")
+            for marker in (base / ".leases").glob("*.busy")
+            if marker.stat().st_size == 0
+        }
         self.jobs = BackgroundJobs(self)
 
     def row(self, turn):
         return self.db.execute("SELECT * FROM turns WHERE turn=?", (turn,)).fetchone()
 
-    def lease(self, owner, project):
-        return self.leases / f"{owner}.{project}"
+    def acquire(self, workspace: Workspace, turn: str, *, background: bool = False) -> None:
+        """与文件网关串行核对目录和删除状态，再登记持久的挂载标记。
 
-    def job_marker(self, owner, project, job):
-        return self.leases / f"{owner}.{project}.job.{job}"
-
-    def acquire(self, owner, project, turn, *, background=False):
+        Args:
+            workspace: 在项目或普通聊天中选定的工作区。
+            turn: 前台轮次或后台任务编号。
+            background: 后台任务只阻止删除，前台轮次另需持有独占标记。
+        """
         import fcntl
-        path = self.lease(owner, project)
-        with path.open("a+b") as lock:
+        with workspace.lease.open("a+b") as lock:
             os.fchown(lock.fileno(), self.runtime.uid, self.runtime.gid)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise HTTPException(409, "工作区正在使用。") from None
-            self.runtime.project(owner, project)
-            marker = self.job_marker(owner, project, turn) if background else path.with_name(path.name + ".busy")
+            marker = workspace.job_marker(turn) if background else workspace.busy
+            if marker.exists():
+                raise HTTPException(409, "工作区正在使用。")
+            self.runtime.quota(self.quota_db, workspace, create_session=True)
+            # 同一工作区共用一把锁。中途退出最多遗留 .pending，不会被网关识别为挂载标记。
+            pending = workspace.lease.with_name(workspace.lease.name + ".pending")
+            pending.unlink(missing_ok=True)
             try:
-                with marker.open("x") as stream:
+                with pending.open("x", encoding="ascii") as stream:
                     stream.write(turn)
                     stream.flush()
                     os.fsync(stream.fileno())
-            except FileExistsError:
-                raise HTTPException(409, "工作区正在使用。") from None
+                pending.replace(marker)
+            except BaseException:
+                pending.unlink(missing_ok=True)
+                raise
 
     async def retire(self, row):
         if not row or row["closed"] == 1:
@@ -103,9 +118,8 @@ class Coordinator:
             output("docker", "rm", "-f", *ids)
         if self.runtime.containers(turn):
             raise RuntimeError("Container removal incomplete")
-        if row["project"]:
-            path = self.lease(row["owner"], row["project"])
-            marker = path.with_name(path.name + ".busy")
+        if workspace := self.runtime.workspace(row["owner"], row["project"], row["session"]):
+            marker = workspace.busy
             if marker.exists() and marker.read_text() == turn:
                 marker.unlink()
         self.db.execute("UPDATE turns SET closed=1 WHERE turn=?", (turn,))
@@ -114,6 +128,17 @@ class Coordinator:
         for row in self.db.execute("SELECT * FROM turns WHERE closed<>1").fetchall():
             if row["turn"] not in self.tasks and (recovery or row["closed"] == -1 or time.time() > row["started"] + 300):
                 await self.retire(row)
+        if self._empty_markers:
+            # 启动请求可能还在途中，等该工作区所有轮次都确认回收后再解锁。
+            active = {
+                workspace.busy
+                for row in self.db.execute("SELECT * FROM turns WHERE closed<>1")
+                if (workspace := self.runtime.workspace(row["owner"], row["project"], row["session"]))
+            }
+            for marker in self._empty_markers - active:
+                if marker.exists() and marker.stat().st_size == 0:
+                    marker.unlink()
+                self._empty_markers.remove(marker)
         cutoff = time.time() - 86400
         self.db.execute("DELETE FROM calls WHERE turn IN (SELECT turn FROM turns WHERE closed=1 AND started<?)", (cutoff,))
         self.db.execute("DELETE FROM turns WHERE closed=1 AND started<?", (cutoff,))
@@ -145,7 +170,10 @@ class Coordinator:
             WHERE owner=? AND calls.started>?""", (owner, time.time()-3600)).fetchone()
         if count >= 60 or self.db.execute("SELECT count(*) FROM calls WHERE turn=?", (turn,)).fetchone()[0] >= 16:
             raise HTTPException(429, "本轮或本小时命令次数已达上限。")
-        directory = self.runtime.project(owner, project) if project else None
+        workspace = self.runtime.workspace(owner, project, session)
+        directory = workspace.directory if workspace else None
+        if row and workspace:
+            workspace.check()
         if not row:
             # 从检查到登记轮次之间没有 await；新轮次占名额，复用已打开的轮次无需再占一个。
             if project and self.db.execute("SELECT 1 FROM turns WHERE owner=? AND project=? AND closed<>1",
@@ -153,14 +181,12 @@ class Coordinator:
                 raise HTTPException(409, "另一个前台沙箱正在使用此项目。", headers={"Retry-After": "2"})
             if self.db.execute("SELECT count(*) FROM turns WHERE closed<>1").fetchone()[0] >= self.runtime.config.foreground_slots:
                 raise HTTPException(409, "节点的前台沙箱名额已满。", headers={"Retry-After": "2"})
-            if project:
-                self.runtime.quota(self.quota_db, owner, project)
-            uploads = self.runtime.upload_source(owner, project, session)
+            uploads = workspace.uploads if workspace else None
             self.db.execute("INSERT INTO turns(turn,owner,project,session,upload_source,started) VALUES(?,?,?,?,?,?)",
                             (turn, owner, project, session, str(uploads) if uploads else None, time.time()))
             try:
-                if project:
-                    self.acquire(owner, project, turn)
+                if workspace:
+                    self.acquire(workspace, turn)
             except HTTPException as exc:
                 # 网关持锁时尚未登记命令，也没有容器或租约，可安全地再次申请同一轮次。
                 self.db.execute("DELETE FROM turns WHERE turn=?", (turn,))
@@ -241,7 +267,7 @@ async def lifespan(api):
 
 def authorize(request: Request, authorization: str = Header(default="")):
     token = app.state.token
-    if request.url.path.startswith("/quota/"):
+    if request.url.path.startswith(("/quota/", "/session-quota/")):
         limited = hashlib.sha256(("quota/" + token).encode()).hexdigest()
         if secrets.compare_digest(authorization.encode(), ("Bearer " + limited).encode()):
             return
@@ -258,13 +284,31 @@ def health():
         app.state.manager.runtime.check()
     except Exception:
         raise HTTPException(503, "沙箱运行环境不可用。") from None
-    return {"service": "sandbox", "capabilities": ["background_jobs"]}
+    return {"service": "sandbox", "capabilities": ["background_jobs", "session_workspaces"]}
 
 
 @app.put("/quota/{owner}/{project}")
 async def quota(owner: UUID, project: UUID):
     manager = app.state.manager
-    manager.runtime.quota(manager.quota_db, str(owner), str(project))
+    workspace = Workspace(manager.runtime.config.root, str(owner), "project", str(project))
+    manager.runtime.quota(manager.quota_db, workspace)
+    return Response(status_code=204)
+
+
+@app.put("/session-quota/{owner}/{session}")
+async def session_quota(owner: UUID, session: UUID) -> Response:
+    """文件网关已持锁并建好目录，只分配该会话的独立配额。
+
+    Args:
+        owner: 所属账号 ID。
+        session: 普通会话 ID。
+    """
+    manager = app.state.manager
+    workspace = Workspace(manager.runtime.config.root, str(owner), "session", str(session))
+    try:
+        manager.runtime.quota(manager.quota_db, workspace)
+    except FileNotFoundError:
+        raise HTTPException(404, "会话工作区不可用。") from None
     return Response(status_code=204)
 
 
@@ -297,7 +341,10 @@ async def read_image(owner: UUID, turn: UUID, path: str):
         raise HTTPException(409, "本轮已有操作正在执行。")
     manager.tasks[key] = asyncio.current_task()
     try:
-        directory = manager.runtime.project(row["owner"], row["project"]) if row["project"] else None
+        workspace = manager.runtime.workspace(row["owner"], row["project"], row["session"])
+        if workspace:
+            workspace.check()
+        directory = workspace.directory if workspace else None
         container = manager.runtime.inspect(key, row["sid"], directory, uploads=row["upload_source"])
         data = await manager.runtime.read_image(container, path)
         return Response(data, media_type="application/octet-stream")

@@ -2,7 +2,7 @@
 
 [项目 Wiki](../README.md)
 
-第一次部署先准备 PostgreSQL，再启动 Harness。云端项目还需要 Filesystem。在 Windows 上可直接执行本机 PowerShell 命令。需要在云端或 WSL 执行命令时，接入 Sandbox。Harness 可以前台运行，Linux 常驻服务使用 systemd。
+第一次部署先准备 PostgreSQL，再启动 Harness。云端工作区需要 Filesystem。在 Windows 上可直接执行本机 PowerShell 命令。需要在云端或 WSL 执行命令时，接入 Sandbox。Harness 可以前台运行，Linux 常驻服务使用 systemd。
 
 ## 本地启动
 
@@ -16,7 +16,7 @@ python deploy.py harness init
 
 1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串和[上游模型配置](#上游模型配置)。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
 2. 在根目录运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[默认网页](http://127.0.0.1:5000/) 或 [FastAPI 接口文档](http://127.0.0.1:5000/docs)。Linux 可将命令里的 `python` 换成 `python3`。
-3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、已配置的 Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，登录后打开项目，写入并预览一个项目文件。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
+3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、已配置的 Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，可按[工作区验证示例](../backend/filesystem/README.md#面板和-agent-如何访问同一文件)跨轮读取云端文件。升级时同步更新 Harness、[Filesystem](../../filesystem_service/README.md) 和 [Sandbox](../../sandbox_service/README.md)，`status` 会核对两端服务是否都声明 `session_workspaces`。旧服务即使返回 HTTP 200，也会提示需要更新。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
 
 ## 选择执行环境
 
@@ -29,7 +29,7 @@ python deploy.py harness init
 
 **本机 Windows 指运行 Harness 的电脑。** 使用浏览器访问 Linux 上的 Harness 时，无法由此调用浏览器所在电脑的 PowerShell。本机命令没有沙箱隔离，所有登录用户都能以 Harness 的 Windows 系统账号权限访问和修改本机文件、调用已安装的软件和硬件。请只向可信用户提供这台 Windows 上的服务。将云端沙箱设为默认值不会阻止用户选择本机。
 
-Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目编号共享目录，普通聊天按会话分目录。工作目录只决定命令的起始位置。本机项目的文件工具、上传和命令共用工作目录，上传原件位于 `user_upload/`。本机与云端需要分别备份，不自动同步。[本机与云端工作区](../backend/filesystem/README.md#本机与云端工作区) · [本机目录和进程管理](../../native_worker/README.md) · [偏好接口和可用性](../backend/sessions.md#执行环境偏好)
+Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目编号共享目录，普通聊天按会话分目录。工作目录只决定命令的起始位置。本机普通聊天和项目的文件工具、上传和命令都共用各自的工作目录，上传原件位于 `user_upload/`。本机与云端需要分别备份，不自动同步。[本机与云端工作区](../backend/filesystem/README.md#本机与云端工作区) · [本机目录和进程管理](../../native_worker/README.md) · [偏好接口和可用性](../backend/sessions.md#执行环境偏好)
 
 ## 配置位置
 
@@ -39,7 +39,7 @@ Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目�
 | --- | --- |
 | `harness.toml` 的 `[server]` | 网页与 API 的监听主机和端口、对外站点来源 `public_origin`、HTTPS Cookie 开关 `secure_cookie`。 |
 | `[database]` | `dsn` 连接正式库，`test_dsn` 用于独立测试库。连接串中的密码按 URL 规则编码。 |
-| `[filesystem]` | 云端项目和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
+| `[filesystem]` | 云端工作区和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
 | `[sandbox]` | `enabled` 控制云端沙箱连接，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
 | `[native]`、`[native.tasks]` | `workspace_root` 指定 Windows 命令目录根路径，`timeout_seconds` 和 `max_concurrency` 设置本机后台任务时限和并发数。可选登记专用程序，默认任务表为空。[配置与进程验证](../../native_worker/README.md) |

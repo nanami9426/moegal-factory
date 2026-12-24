@@ -6,6 +6,7 @@ import os
 import pwd
 import re
 import socket
+import sqlite3
 import signal
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from opensandbox.config import ConnectionConfig
 from opensandbox.models.sandboxes import Host, SandboxImageSpec, Volume
 
 from .config import EGRESS_NETWORK, STATE, runtime_args
+from .workspace import Workspace
 
 
 def resolver_mount(config):
@@ -67,49 +69,54 @@ class Runtime:
                 or image_user != self.identity or self.uid == 0):
             raise RuntimeError("Docker storage, gVisor runtime or sandbox image user is misconfigured")
 
-    def project(self, owner, project):
-        root = self.config.root
-        directory = root / str(owner) / str(project)
-        if (directory.resolve() != directory or not directory.is_dir()
-                or (root / ".removed" / str(owner) / str(project)).exists()):
-            raise FileNotFoundError("Project unavailable")
-        return directory
-
-    def upload_source(self, owner, project, session=None):
-        """定位原件的唯一宿主机来源，普通聊天只在已有原件目录时挂载。
+    def workspace(
+        self,
+        owner: str,
+        project: str | None,
+        session: str | None,
+    ) -> Workspace | None:
+        """优先使用项目，同项目下的会话共享目录。无两个 ID 的旧请求使用临时容器。
 
         Args:
             owner: 已验证的账号 UUID。
             project: 绑定的项目 UUID，普通聊天为空。
             session: 普通聊天的会话 UUID。
         """
-        if not (project or session):
-            return None
-        directory = self.config.root / ".uploads" / ("project" if project else "session") / owner / (project or session) / "user_upload"
-        if directory.resolve() != directory:
-            raise RuntimeError("Invalid upload directory")
-        return directory if directory.is_dir() else None
+        if project:
+            return Workspace(self.config.root, owner, "project", project)
+        if session:
+            return Workspace(self.config.root, owner, "session", session)
+        return None
 
-    def quota(self, db, owner, project):
-        directory = self.project(owner, project)
+    def quota(
+        self,
+        db: sqlite3.Connection,
+        workspace: Workspace,
+        *,
+        create_session: bool = False,
+    ) -> None:
+        """为当前工作区准备目录并核实 XFS 限额。调用方须持有网关租约锁。
+
+        Args:
+            db: 卷上的配额编号数据库。
+            workspace: 当前任务或网关选定的工作区。
+            create_session: 允许命令按需创建尚不存在的普通聊天目录。
+        """
         quota_volume(self.config.root)
+        directory = workspace.directory
         if not re.fullmatch(r"[/A-Za-z0-9_.-]+", str(directory)):
             raise ValueError("Unsupported workspace root for XFS project setup")
-        db.execute("INSERT OR IGNORE INTO projects(owner,project) VALUES(?,?)", (owner, project))
-        number, = db.execute("SELECT id FROM projects WHERE owner=? AND project=?", (owner, project)).fetchone()
-        number += 10000
+        workspace.prepare(self.uid, self.gid, create_session=create_session)
+        number = workspace.quota_number(db)
         def quota(command):
             answer = output("xfs_quota", "-x", "-c", command, self.config.root)
             return answer
         quota(f"limit -p bhard={self.config.project_mib}m ihard={self.config.project_inodes} {number}")
-        # 原件与临时发布副本使用同一 XFS 项目号，宿主机目录不暴露在可写项目卷中。
-        parent = self.config.root
-        for component in (".uploads", "project", owner, project, "user_upload"):
-            parent = parent / component
-            if not parent.is_dir():
-                parent.mkdir(mode=0o700, exist_ok=True)
-                os.chown(parent, self.uid, self.gid)
-        for tree in (directory, parent.parent):
+        # 项目原件与临时发布副本继续共用项目硬配额，普通聊天的上传容量仍由 Harness 独立管理。
+        trees = [directory]
+        if workspace.kind == "project":
+            trees.append(workspace.uploads.parent)
+        for tree in trees:
             attrs = output("xfs_io", "-r", "-c", "stat", tree)
             if f"fsxattr.projid = {number}\n" not in attrs:
                 quota(f"project -s -p {tree} {number}")

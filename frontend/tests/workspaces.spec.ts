@@ -345,6 +345,40 @@ test("keeps the project draft when its destination changes and reloads from the 
   await expect(page.getByRole("button", { name: "选择项目，当前为 冬夜" })).toBeVisible()
 })
 
+test("keeps uploads available during a sandbox lease and refreshes ordinary chat files on mobile", async ({
+  page, history,
+}) => {
+  const chat = history.save("检查会话文件", "完成")
+  const base = "/sessions/" + chat.session_id
+  await page.setViewportSize({ width: 320, height: 700 })
+  let busy = true
+  await page.route(base + "/files?**", route => busy
+    ? route.fulfill({ status: 409, json: { detail: "沙箱正在使用工作区。" } })
+    : route.fulfill({ json: [
+      { name: "memory", kind: "directory" }, { name: "user_upload", kind: "directory" },
+      { name: "检查.md", kind: "file" },
+    ] }))
+  await page.route(base + "/uploads", route => route.fulfill({ json: [
+    { id: crypto.randomUUID(), name: "原始模型.glb", size: 10 },
+  ] }))
+  await page.goto("/c/" + chat.session_id)
+  await page.getByRole("button", { name: "查看本对话文件" }).click()
+  const panel = page.getByRole("dialog", { name: "本对话文件" })
+  await expect(panel.getByRole("alert")).toHaveText("沙箱正在使用工作区。")
+  const download = panel.getByRole("link", { name: "下载 原始模型.glb" })
+  await expect(download).toBeVisible()
+  const uploads = panel.getByRole("button", { name: /user_upload/ })
+  await uploads.click()
+  await expect(download).toBeHidden()
+  busy = false
+  await panel.getByRole("button", { name: "刷新文件" }).click()
+  await expect(panel.getByRole("button", { name: "检查.md" })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "memory" })).toHaveCount(0)
+  await uploads.click()
+  await expect(download).toBeVisible()
+  await expect(panel.getByRole("button", { name: "刷新上传文件" })).toBeInViewport({ ratio: 1 })
+})
+
 test("previews project memory with the existing read-only file panel", async ({ page, history }) => {
   const project = { id: crypto.randomUUID(), name: "动画项目" }
   const session = history.save("记住帧率", "已保存记忆")
@@ -368,6 +402,14 @@ test("previews project memory with the existing read-only file panel", async ({ 
   await expect(panel.getByLabel("文件正文")).toHaveText("- [动画规范](animation.md)：帧率。")
   await expect(panel.getByRole("textbox")).toHaveCount(0)
   await expect(panel.getByRole("button", { name: /编辑|删除|保存/ })).toHaveCount(0)
+  await panel.getByRole("button", { name: "关闭项目文件" }).click()
+  const entry = page.getByRole("group", { name: "记住帧率", exact: true })
+  await entry.hover()
+  await entry.getByRole("button", { name: "对话选项" }).click()
+  await page.getByRole("menuitem", { name: "删除对话" }).click()
+  await expect(page.getByRole("alertdialog")).toHaveAccessibleDescription(
+    "将永久删除「记住帧率」。项目文件、上传原件和项目记忆会保留。",
+  )
 })
 
 test("replays a pending first turn in its original project after switching projects and reloading", async ({ page, history }) => {

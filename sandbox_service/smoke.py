@@ -1,4 +1,4 @@
-"""On-host integration checks in two disposable projects. Run with the coordinator venv."""
+"""On-host checks in disposable projects and chats. Run with the coordinator venv."""
 import base64
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -65,11 +65,15 @@ def main():
                            headers={"Authorization": "Bearer " + filesystem.token})
     owner, other, project, foreign = (str(uuid4()) for _ in range(4))
     paths = [config.root / owner / project, config.root / other / foreign]
-    example_session = str(uuid4())
+    # 项目与聊天故意使用相同编号，验证两套路径、租约、删除范围互不影响。
+    example_session, sibling_session = project, str(uuid4())
+    session_url = f"/sessions/{owner}/{example_session}"
+    session_dir = config.root / ".sessions" / owner / example_session
     private = config.root / ".uploads" / "session" / owner / example_session / "user_upload"
     shared = config.root / ".uploads" / "project" / owner / project / "user_upload"
     turns = []
     background = f"/jobs/{owner}/{uuid4()}"
+    session_job = f"/jobs/{owner}/{uuid4()}"
     def new(who):
         path = f"/turns/{who}/{uuid4()}"
         turns.append(path)
@@ -111,6 +115,31 @@ def main():
         assert execute(fresh, "test ! -e temporary").json()["exit_code"] == 0
         close(fresh)
         assert execute(new(other), "true", project).status_code == 404
+
+        # 没有上传或网关预创建时，首条命令也能建立持久目录，原件挂载点仍然只读。
+        initial = new(owner)
+        write = (
+            "set -eu; test -d user_upload; if touch user_upload/not-allowed; then exit 7; fi; "
+            "echo persistent > first.txt; "
+            f"printf '%s' '{image}' | base64 -d > render.png"
+        )
+        check = execute(initial, write, session=example_session).raise_for_status().json()
+        assert check["exit_code"] == 0, check
+        assert session_dir.stat().st_uid == user.pw_uid and not (paths[0] / "first.txt").exists()
+        assert not (private / "not-allowed").exists()
+        assert gateway.delete(session_url).status_code == 409
+        assert client.get(initial + "/image", params={"path": "render.png"}).content == base64.b64decode(image)
+        conflict = execute(new(owner), "true", session=example_session)
+        assert conflict.status_code == 409 and "Retry-After" in conflict.headers
+        quota = execute(initial, f"fallocate -l {config.project_mib + 1}M over-limit", session=example_session).json()
+        assert quota["exit_code"] != 0 and any(msg in quota["stderr"].lower() for msg in ("quota", "no space")), quota
+        close(initial)
+        gateway.put(session_url).raise_for_status()
+        saved = gateway.get(session_url + "/file", params={"path": "first.txt"}).raise_for_status().json()
+        assert saved["content"] == "persistent\n", saved
+        isolated = new(owner)
+        assert execute(isolated, "test ! -e first.txt", session=sibling_session).json()["exit_code"] == 0
+        close(isolated)
         for kind, scope, originals in (("session", example_session, private), ("project", project, shared)):
             publish_original(gateway, owner, kind, scope)
             sample = originals / "original.bin"
@@ -125,6 +154,7 @@ def main():
             "|| rm user_upload/original.bin || touch user_upload/new; then exit 9; fi"
         )
         reading = new(owner)
+        assert execute(reading, "cat first.txt", session=example_session).json()["stdout"] == "persistent\n"
         assert execute(reading, check_original, session=example_session).json()["exit_code"] == 0
         close(reading)
         persistent = new(owner)
@@ -173,15 +203,22 @@ def main():
             time.sleep(.2)
         assert job["state"] == "completed" and job["result"]["stdout"] == "started\nreleased\n", job
         assert client.put(background, json=body).json() == job
-        session_job = f"/jobs/{owner}/{uuid4()}"
+        # 后台任务读取前台保存的文件，文件区可在新容器和后续轮次之间复用。
         client.put(session_job, json={"session": example_session, "description": "验证会话原件和网络",
-                                      "command": check_original + "\n" + probe}).raise_for_status()
+                                      "command": check_original + "; cp first.txt background.txt\n" + probe}).raise_for_status()
         deadline = time.monotonic() + 45
         while (job := client.get(session_job).json())["state"] in {"queued", "starting", "running"}:
             assert time.monotonic() < deadline, job
             time.sleep(.1)
         assert job["state"] == "completed" and job["result"]["exit_code"] == 0, job
+        after = new(owner)
+        assert execute(after, "cat background.txt", session=example_session).json()["stdout"] == "persistent\n"
+        close(after)
         assert private.joinpath("original.bin").read_bytes() == shared.joinpath("original.bin").read_bytes() == b"original"
+        gateway.delete(session_url).raise_for_status()
+        assert not session_dir.exists() and not private.parent.exists() and shared.is_dir()
+        assert execute(new(owner), "pwd", session=example_session).status_code == 404
+        assert not session_dir.exists()
         active = new(owner)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(execute, active, "touch running; sleep 45; touch finished", project)
@@ -203,21 +240,23 @@ def main():
         gateway.delete(f"/workspaces/{owner}/{project}").raise_for_status()
         assert not paths[0].exists() and not shared.parent.exists()
         paths[0].parent.rmdir()
-        print("PASS  authentication, session and project uploads, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
+        print("PASS  authentication, persistent sessions, session and project uploads, temporary isolation, turn reuse, cross-owner rejection, live bind mount, "
               f"quota enforcement, idempotency, network mode {config.network_mode}, output bound, cleanup")
     finally:
         client.delete(background, params={"discard": True}).raise_for_status()
+        client.delete(session_job, params={"discard": True}).raise_for_status()
         for turn in turns:
             close(turn)
+        for session in (example_session, sibling_session):
+            gateway.delete(f"/sessions/{owner}/{session}").raise_for_status()
         for path in paths:
             marker = config.root / ".leases" / (".".join(path.parts[-2:]) + ".busy")
             leases = marker.parent.glob(".".join(path.parts[-2:]) + ".job.*")
             if not marker.exists() and not any(leases) and path.is_dir():
                 shutil.rmtree(path)
                 path.parent.rmdir()
-        for originals in (shared, private):
-            if originals.parent.is_dir():
-                shutil.rmtree(originals.parent)
+        if shared.parent.is_dir():
+            shutil.rmtree(shared.parent)
         gateway.close()
         client.close()
 

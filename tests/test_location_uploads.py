@@ -167,7 +167,7 @@ class LocationUploadTests(IsolatedAsyncioTestCase):
         project = await self.project("windows")
         project_files = self.local / "projects" / self.owner / project / "user_upload"
         binary = bytes(range(256))
-        with patch.object(self.uploads.client, "send", side_effect=AssertionError("误用云端存储")):
+        with patch.object(self.uploads.workspaces.client, "send", side_effect=AssertionError("误用云端存储")):
             draft = await self.send_file("模型.glb", binary, workspace_id=project)
             self.assertEqual(draft["execution_environment"], "windows")
             self.assertFalse((project_files / draft["name"]).exists())
@@ -234,7 +234,7 @@ class LocationUploadTests(IsolatedAsyncioTestCase):
         self.assertEqual(replay.status_code, 409)
         draft_path = "/uploads/drafts/" + local["id"]
         (await self.client.get(draft_path + "/preview")).raise_for_status()
-        with patch.object(self.uploads.client, "send", side_effect=AssertionError("跨环境传输")):
+        with patch.object(self.uploads.workspaces.client, "send", side_effect=AssertionError("跨环境传输")):
             rejected = await self.client.post("/chat", json={"workspace_id": project, "attachment_ids": [local["id"]]})
             self.assertEqual(rejected.status_code, 422)
             self.assertIn("重新上传", rejected.json()["detail"])
@@ -272,8 +272,8 @@ class LocationUploadTests(IsolatedAsyncioTestCase):
         scope = UploadScope(self.owner, "project", project, "windows")
         async with self.uploads.admission(scope, [draft["id"]]):
             pass
-        with patch.object(self.uploads.client, "send", side_effect=AssertionError("误用云端存储")):
-            with patch.object(self.uploads, "local_client", None):
+        with patch.object(self.uploads.workspaces.client, "send", side_effect=AssertionError("误用云端存储")):
+            with patch.object(self.uploads.workspaces, "local_client", None):
                 await self.uploads.recover()
                 state = await self.uploads.pool.fetchval("SELECT state FROM moegal_uploads WHERE id=$1", draft["id"])
                 self.assertEqual(state, "publishing")

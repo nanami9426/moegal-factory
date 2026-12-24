@@ -107,8 +107,9 @@ class ShellTurn(CommandTurn):
         project: 要挂载的项目，普通聊天为 None。
         executions: 本轮已登记的命令卡片。
         changed: 通知会话保存卡片变更。
-        session_id: 供沙箱挂载附件的会话编号。
+        session_id: 用于挂载普通聊天工作区和附件的会话编号。
         resuming: 是否正在从保存的进度继续回答。
+        register: 首次派发前登记普通聊天目录，供删除会话时清理。
     """
 
     environment: ExecutionEnvironment = "sandbox"
@@ -123,9 +124,11 @@ class ShellTurn(CommandTurn):
         *,
         session_id: str = "",
         resuming: bool = False,
+        register: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(owner, project, executions, changed, session_id=session_id, resuming=resuming)
         self.client = client
+        self.register = register
         self.path = f"/turns/{owner}/{uuid4()}"
 
     async def _submit(self, card: Execution) -> httpx.Response:
@@ -154,6 +157,9 @@ class ShellTurn(CommandTurn):
             await asyncio.sleep(delay)
 
     async def _dispatch(self, card: Execution) -> Execution:
+        if self.register:
+            await self.register()
+            self.register = None
         r = await self._submit(card)
         if r.is_success:
             card = Execution.model_validate({
@@ -164,7 +170,7 @@ class ShellTurn(CommandTurn):
         else:
             card.status = "failed"
             card.stderr = {409: "沙箱请求冲突。", 410: "本轮沙箱已关闭。",
-                           429: "沙箱执行次数已达上限。", 404: "项目不存在。"}.get(r.status_code, "沙箱不可用。")
+                           429: "沙箱执行次数已达上限。", 404: "工作区不存在。"}.get(r.status_code, "沙箱不可用。")
             if r.status_code == 409:
                 try:
                     detail = r.json().get("detail")

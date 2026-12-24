@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from functools import partial
 from uuid import UUID, uuid4, uuid5
 
 import asyncpg
@@ -17,8 +18,28 @@ class Workspace(BaseModel):
     execution_environment: ExecutionEnvironment
 
 
+async def register_session_directory(
+    db: asyncpg.Connection,
+    owner: str,
+    session: str,
+    environment: ExecutionEnvironment,
+) -> None:
+    """在已持有会话事务锁时登记目录，覆盖附件、命令和文件工具三个入口。
+
+    Args:
+        db: 已检查会话未删除的数据库连接。
+        owner: 所属账号。
+        session: 普通聊天 ID。
+        environment: 此次操作实际使用的位置。
+    """
+    await db.execute(
+        """INSERT INTO moegal_session_upload_dirs(owner,session_id,execution_environment)
+           VALUES($1,$2,$3) ON CONFLICT DO NOTHING""", owner, session, environment,
+    )
+
+
 class Workspaces:
-    """统一管理项目的归属、执行位置与文件客户端。
+    """管理项目和普通聊天的归属、执行位置与文件客户端。
 
     Args:
         pool: 保存项目位置和生命周期的 Harness 数据库。
@@ -126,27 +147,96 @@ class Workspaces:
     async def open(self, owner: str, workspace_id: UUID) -> WorkspaceFiles:
         return await self._files(owner, workspace_id, ("active",))
 
-    async def prepare_windows_command(self, owner: str, session: str, project: str | None) -> None:
-        """执行前确认本机项目归属，普通聊天即使没上传文件也登记待清理目录。
+    def session_files(
+        self,
+        owner: str,
+        session: str,
+        environment: ExecutionEnvironment,
+    ) -> WorkspaceFiles:
+        """为已鉴权或正在首次接纳的普通聊天绑定本轮位置，纯聊天不创建目录。
 
         Args:
-            owner: 当前账号 ID。
-            session: 提交命令的聊天 ID。
-            project: 会话绑定的项目 ID，普通聊天为 None。
+            owner: 会话所有者。
+            session: 普通聊天 ID，不能用来创建项目绑定。
+            environment: 提交时的执行环境，恢复旧任务时沿用原选择。
         """
-        if project:
-            files = await self.open(owner, UUID(project))
-            if files.execution_environment != "windows":
-                raise WorkspaceError(409, "云端项目不能运行本机命令。")
-            return
+        client = self.local_client if environment == "windows" else self.client
+        return WorkspaceFiles(
+            client, owner, UUID(session), environment, kind="session",
+            register=partial(self.track_session, owner, session, environment),
+        )
+
+    async def track_session(self, owner: str, session: str, environment: ExecutionEnvironment) -> None:
+        """先登记清理位置，再允许工具或命令创建目录，避免删除后重新写入。
+
+        Args:
+            owner: 账号 ID。
+            session: 普通聊天 ID。
+            environment: 即将产生文件的执行环境。
+        """
         async with self.pool.acquire() as db, db.transaction():
             await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", session)
             if await db.fetchval("SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", session):
                 raise WorkspaceError(410, "聊天已删除。")
-            await db.execute(
-                """INSERT INTO moegal_session_upload_dirs(owner,session_id,execution_environment)
-                   VALUES($1,$2,'windows') ON CONFLICT DO NOTHING""", owner, session,
+            await register_session_directory(db, owner, session, environment)
+
+    async def discard_unbound_session(self, owner: str, session: str) -> None:
+        """同步首轮失败时回收没有会话记录、也没有后续任务接管的目录。
+
+        Args:
+            owner: 首次发起请求的账号。
+            session: 服务端为本次同步请求分配的会话 ID。
+        """
+        async with self.pool.acquire() as db, db.transaction():
+            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", session)
+            # save_reply 可能已提交。已提交的后台任务也会由 poll_jobs 恢复为可见会话。
+            pending = await db.fetchval("""
+                WITH dirs AS (
+                    DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2
+                        AND NOT EXISTS (SELECT 1 FROM moegal_conv_records WHERE conversation_id=$2)
+                        AND NOT EXISTS (SELECT 1 FROM moegal_jobs WHERE owner=$1 AND session_id=$2 AND NOT discarded)
+                    RETURNING owner,session_id,execution_environment
+                )
+                INSERT INTO moegal_upload_cleanup(owner,session_id,execution_environment)
+                    SELECT * FROM dirs ON CONFLICT DO NOTHING RETURNING true
+            """, owner, session)
+        if pending:
+            await self.cleanup_session(owner, session)
+
+    async def cleanup_session(self, owner: str, session: str) -> None:
+        """只清理已登记的普通聊天目录。两端独立确认，单端离线时保留其待办。
+
+        Args:
+            owner: 已删除会话的账号。
+            session: 会话 ID，不能用于删除项目目录。
+        """
+        rows = await self.pool.fetch(
+            "SELECT execution_environment FROM moegal_upload_cleanup WHERE owner=$1 AND session_id=$2",
+            owner, session,
+        )
+        failure = None
+        for row in rows:
+            environment = row["execution_environment"]
+            files = self.session_files(owner, session, environment)
+            try:
+                await files.request("DELETE", timeout=None if environment == "windows" else 120)
+            except WorkspaceError as exc:
+                failure = exc
+                continue
+            await self.pool.execute(
+                "DELETE FROM moegal_upload_cleanup WHERE owner=$1 AND session_id=$2 AND execution_environment=$3",
+                owner, session, environment,
             )
+        if failure:
+            raise failure
+
+    async def recover_sessions(self) -> None:
+        """重试仍有后台挂载或文件服务暂时离线的清理请求。"""
+        for row in await self.pool.fetch("SELECT DISTINCT owner,session_id FROM moegal_upload_cleanup"):
+            try:
+                await self.cleanup_session(row["owner"], row["session_id"])
+            except WorkspaceError:
+                continue
 
     async def _files(self, owner: str, workspace_id: UUID, states: tuple[str, ...]) -> WorkspaceFiles:
         environment = await self.pool.fetchval(

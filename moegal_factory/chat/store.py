@@ -233,7 +233,7 @@ class ChatStore(PostgresConversationStore):
             await db.execute("INSERT INTO moegal_deleted_sessions VALUES ($1,$2) ON CONFLICT DO NOTHING", key, owner)
             await db.execute("""UPDATE moegal_uploads SET state='deleting'
                 WHERE kind='session' AND scope=$1 AND owner=$2""", key, owner)
-            # 同一普通聊天可能在两个位置都有附件。本机还可能只运行过命令、没有上传过文件。
+            # 两端都可能只有命令或文件工具生成的文件，没有上传记录。
             await db.execute("""
                 WITH dirs AS (
                     DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2

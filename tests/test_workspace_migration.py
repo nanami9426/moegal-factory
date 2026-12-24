@@ -1,14 +1,46 @@
 """验证升级保留旧文件位置，并允许同一普通聊天在两个环境各有一份同名原件。"""
 
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 
 import asyncpg
 
+from deploy import http_status
 from moegal_factory.database import initialize
 from tests.services import test_services
 
 
 class WorkspaceMigrationTests(IsolatedAsyncioTestCase):
+    def test_status_identifies_old_workspace_nodes(self) -> None:
+        with patch("deploy.http.client.HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"capabilities":["background_jobs"]}'
+            for service in ("sandbox", "filesystem"):
+                with self.subTest(service=service), self.assertRaisesRegex(ValueError, "普通聊天工作区"):
+                    http_status("localhost", 5001, "/health", service=service)
+            response.read.return_value = b'{"capabilities":["session_workspaces"]}'
+            self.assertEqual(http_status("localhost", 5001, "/health", service="filesystem"), 200)
+            with self.assertRaisesRegex(ValueError, "后台任务"):
+                http_status("localhost", 5002, "/health", service="sandbox")
+
+    async def test_active_legacy_shell_jobs_register_session_for_cleanup(self) -> None:
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(asyncpg.create_pool(
+            settings.database.dsn.get_secret_value(), min_size=1, max_size=2,
+        ))
+        await initialize(pool)
+        await pool.execute("""
+            INSERT INTO moegal_jobs(id,owner,session_id,turn_id,project,model,prompt,command,description,state)
+            VALUES ('1','user','pending','turn',NULL,'model','','pwd','','queued'),
+                   ('2','user','finished','turn',NULL,'model','','pwd','','completed'),
+                   ('3','user','shared','turn','project','model','','pwd','','running')
+        """)
+        await initialize(pool)
+        await initialize(pool)
+        rows = await pool.fetch("SELECT session_id,execution_environment FROM moegal_session_upload_dirs")
+        self.assertEqual([tuple(row) for row in rows], [("pending", "sandbox")])
+
     async def test_upgrade_keeps_existing_projects_uploads_and_cleanup_in_cloud(self) -> None:
         settings = await self.enterAsyncContext(test_services())
         pool = await self.enterAsyncContext(asyncpg.create_pool(

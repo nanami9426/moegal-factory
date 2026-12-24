@@ -99,7 +99,9 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.root = self.folder / "project-files"
-        await self.enterAsyncContext(test_services(self.root))
+        settings = await self.enterAsyncContext(test_services(self.root))
+        self.local = settings.native.workspace_root
+        self.enterContext(patch("moegal_factory.app.get_shell_path", return_value="pwsh.exe"))
         self.enterContext(patch("moegal_factory.app.create_provider"))
         self.enterContext(patch("moegal_factory.app.create_agent", side_effect=lambda _: Agent(FunctionModel(reply, stream_function=stream))))
         self.enterContext(patch("moegal_factory.app.create_title_agent", side_effect=lambda _: Agent(FunctionModel(
@@ -115,6 +117,72 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.base = "/workspaces/" + self.id
         self.files = await app.state.workspaces.open(self.owner, UUID(self.id))
         self.directory = self.root / self.owner / self.id
+
+    async def test_session_files_across_restart_owners_and_transports(self) -> None:
+        first = (await self.a.post("/chat", json={"message": "新建"})).raise_for_status().json()
+        sid = first["session_id"]
+        session = "/sessions/" + sid
+        directory = self.root / ".sessions" / self.owner / sid
+        self.assertIsNone((await self.a.get(session)).json()["workspace_id"])
+        self.assertEqual((directory / BRIEF).read_text("utf-8"), "小夏")
+        self.assertEqual((await self.a.get(session + "/files")).json(), [{"kind": "directory", "name": "角色"}])
+        for suffix in ("/files", "/file?path=a.md"):
+            self.assertEqual((await self.b.get(session + suffix)).status_code, 404)
+        for path in (MEMORY_INDEX, "user_upload/原件.txt"):
+            self.assertEqual((await self.a.get(session + "/file", params={"path": path})).status_code, 403)
+        other = (await self.a.post("/chat", json={"message": "工具"})).json()["session_id"]
+        self.assertEqual((await self.a.get(f"/sessions/{other}/files")).json(), [])
+        self.assertFalse((directory.parent / other).exists())
+
+        await self.server.aclose()
+        await self.server.enter_async_context(app.router.lifespan_context(app))
+        turn = session + "/turns/" + str(uuid4())
+        (await self.a.put(turn, json={"message": "修改"})).raise_for_status()
+        (await self.a.get(session + "/events")).raise_for_status()
+        preview = await self.a.get(session + "/file", params={"path": BRIEF})
+        self.assertEqual(preview.raise_for_status().json()["content"], "小夏：动画师")
+        (await self.a.delete(session)).raise_for_status()
+        self.assertFalse(directory.exists())
+        self.assertTrue(self.directory.exists())
+
+    async def test_only_uncommitted_first_reply_loses_its_session_directory(self) -> None:
+        store = app.state.sessions.store
+        root = self.root / ".sessions" / self.owner
+        with patch.object(store, "save_reply", side_effect=RuntimeError("模拟首次提交中断")):
+            with self.assertRaisesRegex(RuntimeError, "模拟首次提交中断"):
+                await self.a.post("/chat", json={"message": "新建"})
+        self.assertTrue(root.is_dir())
+        self.assertEqual(list(root.iterdir()), [])
+        saved = (await self.a.post("/chat", json={"message": "新建"})).raise_for_status().json()
+        sid = saved["session_id"]
+        # 提交后客户端丢失回执，不能回收已经能从历史找回的文件。
+        await app.state.workspaces.discard_unbound_session(self.owner, sid)
+        self.assertEqual((root / sid / BRIEF).read_text("utf-8"), "小夏")
+
+    async def test_switch_session_location_and_retry_offline_cleanup(self) -> None:
+        sid = (await self.a.post("/chat", json={"message": "新建"})).raise_for_status().json()["session_id"]
+        session = "/sessions/" + sid
+        cloud = self.root / ".sessions" / self.owner / sid
+        local = self.local / "sessions" / self.owner / sid
+        (await self.a.put("/auth/execution-environment", json={"environment": "windows"})).raise_for_status()
+        stale = await self.a.get(session + "/files", params={"execution_environment": "sandbox"})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual((await self.a.get(session + "/files")).json(), [])
+        for content in ("新建", "修改"):
+            (await self.a.post("/chat", json={"session_id": sid, "message": content})).raise_for_status()
+        self.assertEqual((local / BRIEF).read_text("utf-8"), "小夏：动画师")
+        (await self.a.put("/auth/execution-environment", json={"environment": "sandbox"})).raise_for_status()
+        preview = await self.a.get(session + "/file", params={"path": BRIEF})
+        self.assertEqual(preview.raise_for_status().json()["content"], "小夏")
+
+        # 两端都只运行过文件工具，不能依赖附件索引来发现待清理目录。
+        workspaces = app.state.workspaces
+        with patch.object(workspaces, "client", None):
+            (await self.a.delete(session)).raise_for_status()
+            self.assertFalse(local.exists())
+            self.assertTrue(cloud.exists())
+        await workspaces.recover_sessions()
+        self.assertFalse(cloud.exists())
 
     async def test_project_image_tool_snapshot_survives_file_changes(self):
         from tests.test_images import png
@@ -149,6 +217,8 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.json()["reply"], "已保存 " + BRIEF)
         sid = first.json()["session_id"]
         self.assertEqual((await self.a.get("/sessions/" + sid)).json()["workspace_id"], self.id)
+        shared = await self.a.get(f"/sessions/{sid}/file", params={"path": BRIEF})
+        self.assertEqual(shared.raise_for_status().json()["content"], "小夏")
         self.assertEqual((self.directory / BRIEF).read_text(encoding="utf-8"), "小夏")
         # The streaming session starts after a fresh application lifespan, using the same account and disk.
         await self.server.aclose()
@@ -171,11 +241,12 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
     async def test_tools_seen_by_the_model_in_both_chat_transports(self):
         sandbox = AsyncMock(spec=httpx.AsyncClient)
         file_names = {"list_directory", "read_file", "write_file", "delete_memory_file"}
+        session_files = file_names - {"delete_memory_file"}
         command_names = {"run_command", "submit_command", "list_tasks", "search_tasks", "get_task_result", "cancel_task"}
         cases = (
-            (None, None, set()),
+            (None, None, session_files),
             (self.id, None, file_names),
-            (None, sandbox, command_names),
+            (None, sandbox, session_files | command_names),
             (self.id, sandbox, file_names | command_names),
         )
         for project, client, expected in cases:
@@ -207,7 +278,9 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.b.put(turn, json={**body, "create_session": True})).status_code, 404)
         self.assertEqual((await self.a.get(self.base + "/files")).json(), [])
         plain = (await self.a.post("/chat", json={"message": "工具"})).json()
-        self.assertEqual(set(plain["reply"].split(",")), {"list_uploads", "read_upload", "list_images", "read_image"})
+        self.assertEqual(set(plain["reply"].split(",")), {
+            "list_directory", "read_file", "write_file", "list_uploads", "read_upload", "list_images", "read_image",
+        })
         self.assertEqual((await self.a.post("/chat", json={**body, "session_id": plain["session_id"]})).status_code, 409)
         bound = (await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).json()
         self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory", "delete_memory_file",

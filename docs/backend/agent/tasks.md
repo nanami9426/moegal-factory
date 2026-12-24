@@ -36,6 +36,8 @@ Agent 把耗时命令交给所选环境的执行器后，可以继续处理当�
 
 普通聊天使用[执行环境设置](../../frontend/chat.md#选择执行环境)，项目聊天使用[项目的固定位置](../filesystem/README.md#本机与云端工作区)。模型使用同一个 `submit_command`，无需传入执行器。`RunJobs` 根据本轮保存的选择提交 Bash 或 PowerShell。环境变更后，已有任务仍通过原执行器查询、取消和读取日志。即使执行器离线，原会话也能读取持久化的结果快照。
 
+后台命令与同一位置的前台命令共用[工作目录](../filesystem/README.md#本机与云端工作区)。在云端普通聊天提交 `printf 'done' > status.txt`，等后台任务完成后，在下一轮用 `read_file` 即可读取 `status.txt`。其他普通聊天看不到这个文件。
+
 例如，在已有后台命令的聊天里问「上次导出报了什么警告？」。即使此时关掉 Sandbox，仍可用 `search_tasks` 找到任务，再调用 `get_task_result(job_id)` 读取快照。此时带 `log_after` 的请求会提示执行器不可用。
 
 [注册表](../../../moegal_factory/jobs/registry.py) 把 `shell` 固定交给 `sandbox`，把 `windows.shell` 固定交给 `native`，并核对提交环境。两种命令类型都不能通过结构化任务入口提交。云端节点不论位于 WSL 还是远端服务器，都在沙箱里执行。

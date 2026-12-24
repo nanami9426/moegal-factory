@@ -9,7 +9,6 @@ from pathlib import PurePath
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-import asyncpg
 import httpx
 from pydantic import BaseModel, Field
 
@@ -19,6 +18,7 @@ from filesystem_service.images import MAX_SOURCE_BYTES, MAX_TURN_IMAGES, inspect
 from ..environment import ExecutionEnvironment, selected_environment
 from .client import workspace_client
 from .local import LocalClient
+from .store import Workspaces, register_session_directory
 
 if TYPE_CHECKING:
     from ..chat.store import ChatStore
@@ -100,21 +100,12 @@ class Uploads:
     """按上传时的执行环境管理原件、草稿和清理记录。
 
     Args:
-        pool: Harness 的 PostgreSQL 连接池。
-        client: 云端文件网关的 HTTP 客户端，纯本机部署可不提供。
-        local_client: 本机工作区的进程内文件接口，未装配时不可访问本机原件。
+        workspaces: 项目和普通聊天共用的工作区管理器，提供数据库和两端文件客户端。
     """
 
-    def __init__(
-        self,
-        pool: asyncpg.Pool,
-        client: httpx.AsyncClient | None,
-        *,
-        local_client: httpx.AsyncClient | None = None,
-    ) -> None:
-        self.pool = pool
-        self.client = client
-        self.local_client = local_client
+    def __init__(self, workspaces: Workspaces) -> None:
+        self.pool = workspaces.pool
+        self.workspaces = workspaces
         # 单个 Harness 协调上传和恢复。超长本机传输仍在进行时不能按遗留草稿回收。
         self._receiving: set[str] = set()
 
@@ -127,7 +118,7 @@ class Uploads:
         stream: bool = False,
         **kwargs: Any,
     ) -> httpx.Response:
-        client = workspace_client(environment, self.client, self.local_client)
+        client = workspace_client(environment, self.workspaces.client, self.workspaces.local_client)
         try:
             timeout = None if environment == "windows" else 120
             req = client.build_request(method, path, timeout=timeout, **kwargs)
@@ -185,7 +176,7 @@ class Uploads:
             raise WorkspaceError(422, "上传文件大小无效。")
         timeout = 600 if cloud else None
         # 在创建接收记录前确认文件接口已装配，避免生成无人能清理的临时记录。
-        workspace_client(environment, self.client, self.local_client)
+        workspace_client(environment, self.workspaces.client, self.workspaces.local_client)
         item = str(uuid4())
         intent = scope.url if scope else "draft"
         retry_key = str(request_key) if request_key else None
@@ -372,11 +363,7 @@ class Uploads:
                         params={"name": name} if environment == "windows" else None,
                     )
                 if scope.kind == "session" and newly_bound:
-                    await db.execute(
-                        """INSERT INTO moegal_session_upload_dirs(owner,session_id,execution_environment)
-                           VALUES($1,$2,$3) ON CONFLICT DO NOTHING""",
-                        scope.owner, scope.key, environment,
-                    )
+                    await register_session_directory(db, scope.owner, scope.key, environment)
                 yield refs, ChatStore(TransactionPool(db)) if store else None
             except BaseException:
                 for item, _ in newly_bound:
@@ -506,9 +493,11 @@ class Uploads:
             if not await db.fetchval("SELECT 1 FROM moegal_uploads WHERE id=$1 AND state='ready' FOR SHARE", str(item)):
                 raise WorkspaceError(404, "文件已删除。")
             if (operation == "file" and row["execution_environment"] == "windows"
-                    and isinstance(self.local_client, LocalClient)):
+                    and isinstance(self.workspaces.local_client, LocalClient)):
                 # ASGITransport 会在返回响应前收齐全部字节，本机下载直接打开受检句柄。
-                response = await self.local_client.download(scope.kind, UUID(scope.owner), UUID(scope.key), row["name"])
+                response = await self.workspaces.local_client.download(
+                    scope.kind, UUID(scope.owner), UUID(scope.key), row["name"],
+                )
                 return row["name"], response
             params = {"name": row["name"]}
             if operation == "text":
@@ -527,34 +516,6 @@ class Uploads:
             await db.execute("UPDATE moegal_uploads SET state='deleting' WHERE id=$1", str(item))
         await self.sync(item)
 
-    async def cleanup_session(self, owner: str, key: str) -> None:
-        """只清理已登记的普通聊天目录。两端独立确认，单端离线时保留其待办。
-
-        Args:
-            owner: 已删除会话的账号。
-            key: 会话 ID，不能用于删除项目目录。
-        """
-        locations = await self.pool.fetch(
-            "SELECT execution_environment FROM moegal_upload_cleanup WHERE owner=$1 AND session_id=$2",
-            owner, key,
-        )
-        failure = None
-        for row in locations:
-            environment = row["execution_environment"]
-            path = (f"/sessions/{owner}/{key}" if environment == "windows"
-                    else UploadScope(owner, "session", key).url)
-            try:
-                await self.request("DELETE", path, environment=environment)
-            except WorkspaceError as exc:
-                failure = exc
-                continue
-            await self.pool.execute(
-                "DELETE FROM moegal_upload_cleanup WHERE owner=$1 AND session_id=$2 AND execution_environment=$3",
-                owner, key, environment,
-            )
-        if failure:
-            raise failure
-
     async def recover(self) -> None:
         # 同步首轮若在保存会话前崩溃，清理没有会话记录的临时快照。
         await self.pool.execute("""DELETE FROM moegal_image_snapshots s WHERE s.created < now()-interval '24 hours'
@@ -569,10 +530,5 @@ class Uploads:
         for row in rows:
             try:
                 await self.sync(row["id"])
-            except WorkspaceError:
-                continue
-        for row in await self.pool.fetch("SELECT DISTINCT owner,session_id FROM moegal_upload_cleanup"):
-            try:
-                await self.cleanup_session(row["owner"], row["session_id"])
             except WorkspaceError:
                 continue

@@ -4,8 +4,10 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic_ai.exceptions import AgentRunError, ModelNotFoundError
 
+from filesystem_service.contracts import DirectoryEntry, TextFile
 from ..auth.http import authenticated_stream
 from ..auth.routes import CurrentUser
+from ..environment import ExecutionEnvironment
 from ..harness.compaction import ContextWindowFull
 from ..harness.policy import model_request_rejected
 from ..models.selection import chat_catalog, select_model, unavailable_model
@@ -57,6 +59,32 @@ async def session_detail(session_id: UUID, request: Request, user: CurrentUser) 
             raise HTTPException(status_code=404, detail={"code": "session_deleted", "message": "这段对话已删除。"})
         raise HTTPException(status_code=404, detail="会话不存在。")
     return detail
+
+
+@router.get("/sessions/{session_id}/files", summary="浏览会话所属工作区")
+async def session_directory(
+    session_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    path: str = "",
+    execution_environment: ExecutionEnvironment | None = None,
+) -> list[DirectoryEntry]:
+    sessions: Sessions = request.app.state.sessions
+    files = await sessions.workspace_for_session(user.id, session_id, execution_environment)
+    return await files.list_directory(path)
+
+
+@router.get("/sessions/{session_id}/file", summary="读取会话工作区文本")
+async def session_file(
+    session_id: UUID,
+    path: str,
+    request: Request,
+    user: CurrentUser,
+    execution_environment: ExecutionEnvironment | None = None,
+) -> TextFile:
+    sessions: Sessions = request.app.state.sessions
+    files = await sessions.workspace_for_session(user.id, session_id, execution_environment)
+    return await files.read_file(path)
 
 
 @router.patch("/sessions/{session_id}", summary="重命名会话")

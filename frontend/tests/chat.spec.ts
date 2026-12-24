@@ -7,7 +7,7 @@ async function openDeleteDialog(page: Page, title: string) {
   await options.click()
   await page.getByRole("menuitem", { name: "删除对话" }).click()
   const dialog = page.getByRole("alertdialog", { name: "删除对话？" })
-  await expect(dialog).toHaveAccessibleDescription(`「${title}」及其中的消息会被永久删除。`)
+  await expect(dialog).toHaveAccessibleDescription(`将永久删除「${title}」及这段对话在本机和云端的文件，包括上传原件。`)
   return dialog
 }
 
@@ -546,7 +546,9 @@ test("opens recent conversations from the mobile drawer and dismisses it", async
   await page.goto("/")
   const banner = page.getByRole("banner")
   const trigger = banner.getByRole("button", { name: "打开历史侧栏" })
-  await expect(banner.getByRole("button")).toHaveCount(1)
+  await expect(trigger).toBeVisible()
+  await expect(banner.getByRole("button", { name: "云端沙箱" })).toBeVisible()
+  await expect(banner.getByRole("button", { name: "查看本对话文件" })).toHaveCount(0)
   await expect(banner.getByRole("link")).toHaveCount(0)
   await trigger.click()
   const drawer = page.getByRole("dialog", { name: "聊天历史" })
@@ -555,6 +557,7 @@ test("opens recent conversations from the mobile drawer and dismisses it", async
   await drawer.getByRole("link", { name: "夏天的车站" }).click()
   await expect(drawer).toBeHidden()
   await expect(page.locator(".markdown")).toHaveText("她下了火车。")
+  await expect(banner.getByRole("button", { name: "查看本对话文件" })).toBeVisible()
   await expect(page.getByRole("button", { name: `选择模型，当前为 ${pro.name}` })).toBeVisible()
   const input = page.getByRole("textbox", { name: "消息" })
   await input.fill("这一段再展开一些")

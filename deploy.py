@@ -120,15 +120,37 @@ def prepare(role, system_service=False):
     return directory / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def http_status(host, port, route, token="", https=False, *, check_jobs=False):
+def http_status(
+    host: str,
+    port: int | None,
+    route: str,
+    token: str = "",
+    https: bool = False,
+    *,
+    service: str = "",
+) -> int:
+    """检查 HTTP 状态和工作区节点能力，识别仍使用临时目录的旧版服务。
+
+    Args:
+        host: 服务地址。
+        port: 服务端口，省略时采用协议默认值。
+        route: 健康检查路径。
+        token: 内部服务凭证。
+        https: 是否通过 HTTPS 访问。
+        service: 需要核对能力的节点，取 sandbox、filesystem 或空字符串。
+    """
     connection = (http.client.HTTPSConnection if https else http.client.HTTPConnection)(host, port, timeout=3)
     try:
         headers = {"Authorization": "Bearer " + token} if token else {}
         connection.request("GET", route, headers=headers)
         response = connection.getresponse()
-        if check_jobs and response.status == 200:
+        if service and response.status == 200:
             health = json.load(response)
-            if not isinstance(health, dict) or "background_jobs" not in health.get("capabilities", []):
+            capabilities = health.get("capabilities") if isinstance(health, dict) else None
+            if not isinstance(capabilities, list) or "session_workspaces" not in capabilities:
+                name = "Sandbox" if service == "sandbox" else "Filesystem"
+                raise ValueError(f"{name} 已连通，但未声明普通聊天工作区支持，请更新 {name} 服务。")
+            if service == "sandbox" and "background_jobs" not in capabilities:
                 raise ValueError("Sandbox 已连通，但节点未声明后台任务接口，请更新 Sandbox 服务。")
         return response.status
     finally:
@@ -139,7 +161,7 @@ def local_health(role, config):
     server = config["server"]
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(server["host"], server["host"])
     if role in {"sandbox", "filesystem"}:
-        return http_status(host, server["port"], "/health", config[role]["token"], check_jobs=role == "sandbox")
+        return http_status(host, server["port"], "/health", config[role]["token"], service=role)
     return http_status(host, server["port"], "/openapi.json")
 
 
@@ -171,7 +193,7 @@ def status(role, config):
             fs = urlsplit(filesystem.get("url", "http://127.0.0.1:5001"))
             try:
                 code = http_status(fs.hostname, fs.port, fs.path.rstrip("/") + "/health",
-                                   filesystem["token"], fs.scheme == "https")
+                                   filesystem["token"], fs.scheme == "https", service="filesystem")
                 print(f"Filesystem {fs.hostname} HTTP {code}")
                 good = good and code == 200
             except OSError:
@@ -181,7 +203,7 @@ def status(role, config):
             sb = urlsplit(config["sandbox"]["url"])
             try:
                 code = http_status(sb.hostname, sb.port, sb.path.rstrip("/") + "/health",
-                                   config["sandbox"]["token"], sb.scheme == "https", check_jobs=True)
+                                   config["sandbox"]["token"], sb.scheme == "https", service="sandbox")
                 print(f"Sandbox {sb.hostname} HTTP {code}")
                 good = good and code == 200
             except OSError:

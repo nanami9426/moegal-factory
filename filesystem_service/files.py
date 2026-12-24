@@ -10,7 +10,7 @@ from threading import Lock
 from uuid import UUID
 
 from .locking import gateway_lock
-from .contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
+from .contracts import DirectoryEntry, FileVersion, Kind, TextFile, WorkspaceError, file_role
 
 MAX_TEXT_BYTES = 256 * 1024
 
@@ -77,6 +77,18 @@ def read_text_bytes(target: Path) -> tuple[bytes, str]:
 
 @dataclass(frozen=True)
 class WorkspaceFiles:
+    """为同一工作区内的文件操作提供路径和权限校验。
+
+    Args:
+        root: 项目或普通聊天的命名空间根目录。
+        owner: 账号编号。
+        workspace_id: 项目或普通聊天编号。
+        lock: 本工作区的进程内互斥锁。
+        shared_storage: 是否需要与沙箱协调共享卷租约。
+        inline_uploads: 上传原件是否直接位于本机工作目录中。
+        kind: 工作区归属，普通聊天只通过附件接口读取原件，没有项目记忆。
+    """
+
     root: Path
     owner: str
     workspace_id: UUID
@@ -84,16 +96,24 @@ class WorkspaceFiles:
 
     shared_storage: bool = False
     inline_uploads: bool = False
+    kind: Kind = "project"
 
     def locked(self, *, removing=False):
-        return gateway_lock(self.root, self.owner, self.workspace_id, self.lock, self.shared_storage, removing)
+        volume = self.root.parent if self.kind == "session" else self.root
+        return gateway_lock(
+            self.root, self.owner, self.workspace_id, self.lock, self.shared_storage, removing, volume=volume,
+        )
+
+    def check_active(self) -> None:
+        """新会话允许尚无工作目录，但已删除的工作区不可重新写入。"""
+        if (self.root / ".removed" / self.owner / str(self.workspace_id)).exists():
+            raise WorkspaceError(410, "项目已删除。" if self.kind == "project" else "聊天已删除。")
 
     def _path(self, parts: list[str], *, make_parents: bool = False) -> Path:
         # Shared storage uses this path to open the project root, then walks child paths by directory fd.
         target = self.root
         safe_stat(target)
-        if (target / ".removed" / self.owner / str(self.workspace_id)).exists():
-            raise WorkspaceError(410, "项目已删除。")
+        self.check_active()
         for component in [self.owner, str(self.workspace_id)]:
             target = target / component
             if not stat.S_ISDIR(safe_stat(target).st_mode):
@@ -108,7 +128,14 @@ class WorkspaceFiles:
 
     @contextmanager
     def target(self, parts, *, make_parents=False):
+        if self.kind == "session" and parts:
+            role = file_role(parts[0])
+            if role == "memory":
+                raise WorkspaceError(403, "普通聊天没有项目记忆。")
+            if role == "upload":
+                raise WorkspaceError(403, "请使用上传附件接口读取原件。")
         if not self.inline_uploads and parts and parts[0] == "user_upload":
+            self._path([])
             folder = upload_folder(self.root, "project", self.owner, self.workspace_id)
             yield folder.joinpath(*parts[1:])
             return
@@ -150,6 +177,10 @@ class WorkspaceFiles:
                 raise WorkspaceError(422, "请选择目录。")
             with self.open_directory(target) as directory:
                 entries = self._entries(directory)
+                if self.kind == "session":
+                    if path in {"", "."}:
+                        return [entry for entry in entries if file_role(entry.name) == "regular"]
+                    return entries
                 folder = upload_folder(self.root, "project", self.owner, self.workspace_id)
                 if (not self.inline_uploads and path in {"", "."} and folder.is_dir()
                         and not any(e.name == "user_upload" for e in entries)):
@@ -177,7 +208,7 @@ class WorkspaceFiles:
         from .images import MAX_SOURCE_BYTES
 
         parts = path_parts(path, allow_root=False)
-        if parts[0].casefold() == "user_upload":
+        if self.kind == "project" and file_role(path) == "upload":
             raise WorkspaceError(422, "请使用上传附件 ID 读取原件。")
         with self.locked(), file_errors(), self.target(parts) as target:
             if not stat.S_ISREG(safe_stat(target).st_mode):
@@ -194,7 +225,7 @@ class WorkspaceFiles:
 
     def write_file(self, path: str, content: str, expected_version: str | None) -> FileVersion:
         parts = path_parts(path, allow_root=False)
-        if parts[0].casefold() == "user_upload":
+        if file_role(path) == "upload":
             raise WorkspaceError(403, "上传原件只读。")
         try:
             data = content.encode("utf-8")
@@ -235,7 +266,7 @@ class WorkspaceFiles:
             expected_version: 上次读取正文时返回的 SHA-256 版本。
         """
         parts = path_parts(path, allow_root=False)
-        if len(parts) < 2 or parts[0] != "memory":
+        if self.kind != "project" or len(parts) < 2 or parts[0] != "memory":
             raise WorkspaceError(403, "只能删除 memory/ 下的记忆文件。")
         with self.locked(), file_errors(), self.target(parts) as target:
             raw, _ = read_text_bytes(target)

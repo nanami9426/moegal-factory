@@ -108,6 +108,21 @@ test("switches the open ordinary chat file panel and its upload destination acro
   await other.goto("/settings/execution")
   const session = "/sessions/" + chat.session_id
   const uploads: string[] = []
+  await page.route(session + "/files?**", route => {
+    const query = new URL(route.request().url()).searchParams
+    expect(query.get("execution_environment")).toBe(data.environment)
+    expect(query.get("path")).toBe("")
+    return route.fulfill({ json: [
+      { name: "user_upload", kind: "directory" },
+      { name: data.environment + " 结果.md", kind: "file" },
+    ] })
+  })
+  await page.route(session + "/file?**", route => {
+    const query = new URL(route.request().url()).searchParams
+    expect(query.get("execution_environment")).toBe(data.environment)
+    expect(query.get("path")).toBe(data.environment + " 结果.md")
+    return route.fulfill({ json: { content: data.environment + " 的正文", version: "v1" } })
+  })
   await page.route(session + "/uploads", route => route.fulfill({ json: [
     { id: crypto.randomUUID(), name: data.environment + ".glb", size: 2, execution_environment: data.environment },
   ] }))
@@ -122,7 +137,12 @@ test("switches the open ordinary chat file panel and its upload destination acro
   await page.getByRole("button", { name: "查看本对话文件" }).click()
   const panel = page.getByRole("dialog", { name: "本对话文件" })
   await expect(panel.getByRole("link", { name: "下载 sandbox.glb" })).toBeVisible()
+  await expect(panel.getByRole("button", { name: /user_upload/ })).toHaveCount(1)
+  await panel.getByRole("button", { name: "sandbox 结果.md" }).click()
+  await expect(panel.getByLabel("文件正文")).toHaveText("sandbox 的正文")
   await other.getByRole("radio", { name: "本机 Windows" }).click()
+  await expect(panel.getByRole("button", { name: "windows 结果.md" })).toBeVisible()
+  await expect(panel.getByLabel("文件正文")).toHaveCount(0)
   await expect(panel.getByRole("link", { name: "下载 windows.glb" })).toBeVisible()
   await expect(panel.getByRole("link", { name: "下载 sandbox.glb" })).toHaveCount(0)
   await panel.getByLabel("选择上传文件").setInputFiles({
@@ -131,6 +151,8 @@ test("switches the open ordinary chat file panel and its upload destination acro
   await expect.poll(() => uploads).toEqual(["windows"])
   await other.getByRole("radio", { name: "云端沙箱" }).click()
   await expect(panel.getByRole("link", { name: "下载 sandbox.glb" })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "sandbox 结果.md" })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "windows 结果.md" })).toHaveCount(0)
   await expect(panel.getByRole("link", { name: "下载 windows.glb" })).toHaveCount(0)
 })
 

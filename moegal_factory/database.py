@@ -114,6 +114,12 @@ async def initialize(pool: asyncpg.Pool):
                 WHERE notice IS NULL AND delivered < 2 AND NOT discarded
                   AND state IN ('completed','failed','timed_out','cancelled','interrupted');
             CREATE INDEX IF NOT EXISTS moegal_jobs_session ON moegal_jobs(owner,session_id,created);
+            -- 升级前已提交的云端命令可能在新版节点上首次创建工作目录。
+            INSERT INTO moegal_session_upload_dirs(owner,session_id,execution_environment)
+                SELECT owner,session_id,'sandbox' FROM moegal_jobs
+                WHERE project IS NULL AND backend='sandbox' AND kind='shell' AND NOT discarded
+                    AND state IN ('submitting','queued','starting','running')
+                ON CONFLICT DO NOTHING;
             CREATE INDEX IF NOT EXISTS moegal_jobs_pending ON moegal_jobs(created) WHERE delivered < 2;
             CREATE INDEX IF NOT EXISTS moegal_jobs_poll ON moegal_jobs(created)
                 WHERE state IN ('submitting','queued','starting','running') OR cancel_requested;

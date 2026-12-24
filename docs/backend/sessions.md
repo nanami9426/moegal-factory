@@ -118,6 +118,6 @@ SDK 或上游拒绝模型请求参数时，网页轮次返回 `status: "failed"`
 | 结束单个后台任务 | `DELETE /sessions/{id}/tasks/{job}` 返回任务快照。`cancel_requested: true` 表示等待确认。取消成功后，`ended_by` 区分用户手动结束（`user`）与 [Agent 结束](agent/tasks.md#取消单个后台任务)（`agent`）。旧字段 `ended_by_user` 只在用户手动结束时为真。 |
 | 中止当前工作 | `PUT /sessions/{id}/stops/{operation_id}` 停止确认时的回复、前台命令和后台任务，清空待发队列，保留已有输出。每次确认使用新的 UUID，重试沿用原 ID。实际中止后，下次提问会带上中止通知。 |
 | 确认中止结果 | 回执和快照的 `last_stop` 中，`stopping` 表示正在等待中止结果，`stopped` 表示确实中止了工作，`finished` 表示工作已自然结束，`queue_cleared` 表示只清除了队列。 |
-| 删除会话 | `DELETE /sessions/{id}` 清理聊天并取消进行中及排队的生成、标题和相关任务，重复删除返回 204。其他订阅方收到 `deleted`。之后读取详情返回 404，重发该会话的轮次返回 410。[项目文件的生命周期](filesystem/README.md#会话绑定与项目删除) |
+| 删除会话 | `DELETE /sessions/{id}` 清理聊天并取消进行中及排队的生成、标题和相关任务，重复删除返回 204。其他订阅方收到 `deleted`。之后读取详情返回 404，重发该会话的轮次返回 410。普通聊天清理两端工作区，项目聊天保留项目文件。[工作区生命周期](filesystem/README.md#会话绑定与项目删除) |
 
 [中止协调](../../moegal_factory/chat/stops.py) · [聊天 API 测试](../../tests/test_chat.py)

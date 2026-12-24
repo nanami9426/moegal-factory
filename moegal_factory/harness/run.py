@@ -68,7 +68,7 @@ class ChatRun:
         session_id: 当前会话 ID。
         model: 本轮选定的上游模型，None 使用 Agent 默认模型。
         choice: 模型目录中的显示名和窗口大小。
-        files: 已鉴权的项目文件客户端。
+        files: 已绑定到当前项目或普通聊天的文件客户端。
         tools: 本轮工具集的生命周期。
         jobs: 后台任务协调器。
         stop_context: 下次请求需要消费的用户中止通知。
@@ -123,8 +123,13 @@ class ChatRun:
                 if self.environment == "windows" else "Harness 未启用云端沙箱。"
             )
             guidance = reason + "本轮没有命令工具。需要执行命令时说明原因，不要声称已执行或改用另一环境。"
-        if self.files:
+        if self.files and self.files.project_id:
             guidance += "项目位置固定，项目文件工具和该环境中的命令共用项目根目录。"
+        elif self.files:
+            guidance += (
+                "普通聊天在当前执行环境有独立工作区，文件跨轮次保留，切换环境不会搬移文件。"
+                "文件工具与前后台命令使用同一工作目录。本会话没有项目记忆。"
+            )
         return f"{model_instructions(self.choice)}\n本轮执行环境为{location}。{guidance}"
 
     @property

@@ -402,6 +402,32 @@ test("resumes one streamed reply, reports thinking, and follows code until the r
   }
 })
 
+test("persists an ordinary chat file written by the model and previews it after reload", async ({
+  page, live: { ui, api }, request,
+}) => {
+  await request.post(api + "/_test/release/title")
+  await page.request.post(ui + "/auth/register", { data: { username: "workspace-user", password: "test-password" } })
+  await page.goto(ui)
+  const input = page.getByRole("textbox", { name: "消息" })
+  await input.fill("保存角色设定")
+  await expect(page.getByRole("button", { name: "查看本对话文件" })).toHaveCount(0)
+  // 首次加载时模型目录晚于输入框就绪。等发送按钮可用再提交。
+  await page.getByRole("button", { name: "发送消息", exact: true }).click()
+  await expect(page.locator(".markdown")).toHaveText("已保存角色设定")
+  await page.reload()
+  await page.getByRole("button", { name: "查看本对话文件" }).click()
+  const panel = page.getByRole("dialog", { name: "本对话文件" })
+  await expect(panel.getByText("对话根目录")).toBeVisible()
+  await panel.getByRole("button", { name: "角色", exact: true }).click()
+  await panel.getByRole("button", { name: "主角.md" }).click()
+  await expect(panel.getByLabel("文件正文")).toHaveText("小夏是一名动画师。")
+  await expect(panel.getByRole("button", { name: /编辑|删除|保存/ })).toHaveCount(0)
+  await panel.getByRole("button", { name: "上一级目录" }).click()
+  await expect(panel.getByRole("button", { name: "主角.md" })).toBeVisible()
+  await panel.getByRole("button", { name: "上一级目录" }).click()
+  await expect(panel.getByRole("button", { name: "user_upload/" })).toHaveAttribute("aria-expanded", "true")
+})
+
 test("creates a project, saves a file through the model, and reopens a project session", async ({ page, live: { ui, api }, request }) => {
   await request.post(api + "/_test/release/title")
   await page.goto(ui)

@@ -2,7 +2,7 @@
 
 [后端](../README.md) · [系统架构](../../architecture.md)
 
-会话服务在处理一轮提问时创建 `ChatRun`，把选定模型、会话历史、项目文件客户端和工具一起交给 Pydantic AI。同步请求走 `ChatRun.reply`，网页流式回复走 `ChatRun.stream`，两条路径共用 `prepare_tools`。[会话服务](../../../moegal_factory/chat/service.py) · [每轮运行入口](../../../moegal_factory/harness/run.py)
+会话服务在处理一轮提问时创建 `ChatRun`，把选定模型、会话历史、当前工作区的文件客户端和工具一起交给 Pydantic AI。同步请求走 `ChatRun.reply`，网页流式回复走 `ChatRun.stream`，两条路径共用 `prepare_tools`。[会话服务](../../../moegal_factory/chat/service.py) · [每轮运行入口](../../../moegal_factory/harness/run.py)
 
 ## 上游模型与能力
 
@@ -22,7 +22,8 @@
 
 | 启用条件 | 工具 | 调用去向 |
 | --- | --- | --- |
-| 会话已绑定项目并通过归属检查 | `list_directory`、`read_file`、`write_file`、`delete_memory_file` | 项目文件客户端向 Filesystem 读写；仅允许删除 `memory/` 内的文本文件。修改或删除时传入上次读取的版本。[文件写入示例](../filesystem/README.md#两个聊天同时修改怎么办) · [项目记忆](memory.md) |
+| 当前环境已接入文件服务 | `list_directory`、`read_file`、`write_file` | 普通聊天和项目都能读写工作区文本，修改时传入上次读取的版本。上传原件只读。[文件写入示例](../filesystem/README.md#两个聊天同时修改怎么办) |
+| 会话已绑定项目并通过归属检查 | `delete_memory_file` | 仅删除 `memory/` 内的单个文本文件，删除前要核对版本。[项目记忆](memory.md) |
 | Harness 已连接上传服务（包括暂时没有原件） | `list_uploads`、`read_upload` | 按当前归属列出原件，无原件时返回空列表；按 ID 和字节位置分段读取时仍核对归属。[附件读取示例](../filesystem/uploads.md#按-id-读取原件) |
 | 所有聊天模型 | `list_images` | 按页列出本会话的图号、轮次、附件 ID、快照及删除标记。 |
 | 已配置 DeepSeek 官方地址和密钥 | `web_search`、`web_fetch` | 各聊天模型都可[搜索公开资料、阅读原文并引用来源](web.md)，无需绑定项目或启用沙箱。 |
@@ -46,6 +47,6 @@
 
 - 上游临时连接错误、超时、限流（429）和 5xx 最多重试两次；重试失败的模型步骤，不重放已执行的工具。上游明确报告欠费或额度耗尽（例如 HTTP 402 或 `insufficient_quota`）时不自动重试，保存执行进度并由用户处理后继续。其他异常也需要用户主动继续。[失败原因与上游返回](trajectory.md#模型请求失败时记录什么)
 - 相同工具和参数三次返回相同结果时，向模型追加调整方法的提醒；同一循环再次出现时停止本轮。不同文件、不同参数或实际变化的结果不以次数判定为循环。
-- 网页轮次通过 SDK 的 `StepPersistence` 保存最新完整边界、未完成前沿及工具回执。点「继续回答」从已保存的消息恢复，原命令卡片不重新执行。未确认的操作会得到不确定的回执，需要先核查实际状态。前台临时容器已回收时，不能假设里面的文件和已安装依赖还存在。
+- 网页轮次通过 SDK 的 `StepPersistence` 保存最新完整边界、未完成前沿及工具回执。点「继续回答」从已保存的消息恢复，原命令卡片不重新执行。未确认的操作会得到不确定的回执，需要先核查实际状态。前台容器回收后，`/workspace` 的文件仍可读取，临时安装到容器系统中的依赖需要重新检查。
 
 [执行策略](../../../moegal_factory/harness/policy.py) · [执行检查点](../../../moegal_factory/chat/recovery.py) · [长任务测试](../../../tests/test_execution_policy.py) · [命令恢复测试](../../../tests/test_sandbox.py)

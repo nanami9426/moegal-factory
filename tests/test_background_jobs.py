@@ -42,7 +42,7 @@ class Runtime:
         self.service = self
         self.release = asyncio.Event()
 
-    def upload_source(self, owner, project, session):
+    def workspace(self, owner, project, session):
         return None
 
     async def create(self, job, _directory, _seconds, uploads=None):
@@ -254,6 +254,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         )
         await initialize(pool)
         client = await self.enterAsyncContext(filesystem_client(live.sandbox))
+        gateway = await self.enterAsyncContext(filesystem_client(live.filesystem))
         queue = JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None)
         owner, session, turn = (str(uuid4()) for _ in range(3))
         jobs = RunJobs(queue, owner, session, turn, None, "test", "查看沙箱工作目录")
@@ -272,6 +273,11 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         finally:
             await pool.execute("UPDATE moegal_jobs SET discarded=true, cancel_requested=true WHERE session_id=$1", session)
             await queue.poll()
+            # 任务终态可先于容器回收，等挂载标记释放后再删除一次性工作区。
+            async with asyncio.timeout(30):
+                while (cleanup := await gateway.delete(f"/sessions/{owner}/{session}")).status_code == 409:
+                    await asyncio.sleep(0.2)
+                cleanup.raise_for_status()
         self.assertFalse(await pool.fetchval("SELECT 1 FROM moegal_jobs WHERE session_id=$1", session))
 
     async def test_wait_reads_terminal_result_once_without_model_polling(self):

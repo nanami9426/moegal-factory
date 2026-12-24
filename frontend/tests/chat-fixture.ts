@@ -43,6 +43,8 @@ export const test = base.extend<{ history: History }>({
       environment: "sandbox", windows_available: false, sandbox_available: true,
     } }))
     await context.route("**/workspaces", route => route.fulfill({ json: [] }))
+    await context.route("**/sessions/*/files?**", route => route.fulfill({ json: [] }))
+    await context.route("**/sessions/*/uploads", route => route.fulfill({ json: [] }))
     const history = new History()
     await context.route(turnRoute, route => route.abort())
     await context.route("/models", route => route.fulfill({ json: catalog }))

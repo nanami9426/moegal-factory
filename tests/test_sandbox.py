@@ -26,8 +26,16 @@ def reply(messages, _info):
     if isinstance(part, UserPromptPart):
         if part.content == "hello":
             return ModelResponse(parts=[TextPart("hello")])
+        if part.content == "write":
+            return ModelResponse(parts=[ToolCallPart("write_file", {
+                "path": "result.txt", "content": "from-file-tool", "expected_version": None,
+            })])
+        if part.content == "reopen":
+            return ModelResponse(parts=[ToolCallPart("run_command", {"command": "cat result.txt"})])
         return ModelResponse(parts=[TextPart("先执行验证命令。"),
                                     ToolCallPart("run_command", {"command": "echo verified | tee result.txt"})])
+    if part.tool_name == "write_file":
+        return ModelResponse(parts=[TextPart(part.model_response_object()["path"])])
     return ModelResponse(parts=[TextPart(part.model_response_object()["stdout"].strip())])
 
 
@@ -239,11 +247,30 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
             (await client.post("/auth/register", json={"username":uuid4().hex[:12], "password":"integration-test"})).raise_for_status()
         (await a.post("/chat", json={"message":"hello"})).raise_for_status()
         self.assertEqual(requests, [])
+        if live:
+            # 不依赖先运行命令来建目录。先从文件网关写入，再启动沙箱。
+            created = (await a.post("/chat", json={"message": "write"})).raise_for_status().json()
+            try:
+                self.assertEqual(created["reply"], "result.txt")
+                response = await a.post("/chat", json={"message": "reopen", "session_id": created["session_id"]})
+                self.assertEqual(response.raise_for_status().json()["reply"], "from-file-tool")
+            finally:
+                (await a.delete("/sessions/" + created["session_id"])).raise_for_status()
         simple = (await a.post("/chat", json={"message":"run"})).json()
-        self.assertEqual(simple["reply"], "verified")
-        history = (await a.get("/sessions/" + simple["session_id"])).json()
-        self.assertEqual(history["turns"][0]["executions"][0]["exit_code"], 0)
-        self.assertEqual(history["turns"][0]["executions"][0]["preamble"], "先执行验证命令。")
+        ordinary = "/sessions/" + simple["session_id"]
+        try:
+            self.assertEqual(simple["reply"], "verified")
+            history = (await a.get(ordinary)).json()
+            self.assertEqual(history["turns"][0]["executions"][0]["exit_code"], 0)
+            self.assertEqual(history["turns"][0]["executions"][0]["preamble"], "先执行验证命令。")
+            if live:
+                file = await a.get(ordinary + "/file", params={"path": "result.txt"})
+                self.assertEqual(file.raise_for_status().json()["content"], "verified\n")
+                # 第二轮使用新的容器，仅从上一轮目录读取。
+                response = await a.post("/chat", json={"message": "reopen", "session_id": simple["session_id"]})
+                self.assertEqual(response.raise_for_status().json()["reply"], "verified")
+        finally:
+            (await a.delete(ordinary)).raise_for_status()
         project = (await a.post("/workspaces", json={"name":"sandbox integration"})).json()["id"]
         try:
             self.assertEqual((await b.post("/chat", json={"message":"run","workspace_id":project})).status_code,404)

@@ -110,7 +110,11 @@ export function HistoryRow({ session, active, onSelect, onDelete, onRename }: Hi
             <AlertDialog.Backdrop className="modal-backdrop" />
             <AlertDialog.Popup className="modal-card" initialFocus={cancel} finalFocus={trigger}>
               <AlertDialog.Title>删除对话？</AlertDialog.Title>
-              <AlertDialog.Description>「{session.title}」及其中的消息会被永久删除。</AlertDialog.Description>
+              <AlertDialog.Description>
+                {session.workspace_id
+                  ? `将永久删除「${session.title}」。项目文件、上传原件和项目记忆会保留。`
+                  : `将永久删除「${session.title}」及这段对话在本机和云端的文件，包括上传原件。`}
+              </AlertDialog.Description>
               {phase === "error" && <p role="alert">删除失败，请重试。</p>}
               <div className="modal-actions">
                 <button type="button" ref={cancel} disabled={phase === "deleting"} onClick={() => setPhase("closed")}>取消</button>

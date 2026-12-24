@@ -58,6 +58,7 @@ async def reconcile(sessions):
                 except Exception as exc:
                     logging.getLogger(__name__).warning("Pending project operation (%s)", type(exc).__name__)
             await sessions.uploads.recover()
+            await sessions.workspaces.recover_sessions()
         except (asyncpg.PostgresError, OSError, TimeoutError, WorkspaceError) as exc:
             logging.getLogger(__name__).warning("Project recovery unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(30)

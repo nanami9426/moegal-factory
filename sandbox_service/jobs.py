@@ -74,7 +74,7 @@ class BackgroundJobs:
                 raise HTTPException(409, "任务编号已使用。")
             return self.status(owner, job)
         if project:
-            self.runtime.project(owner, project)
+            self.runtime.workspace(owner, project, session).check()
         now = time.time()
         self.db.execute("""INSERT INTO jobs(id,owner,session,project,command,description,state,queued,created)
                            VALUES(?,?,?,?,?,?,'queued',1,?)""", (job, owner, session, project, command, description, now))
@@ -109,17 +109,15 @@ class BackgroundJobs:
         job, owner, project = row["id"], row["owner"], row["project"]
         seconds = self.runtime.config.background_seconds
         try:
-            directory = None
-            if project:
-                directory = self.runtime.project(owner, project)
-                self.runtime.quota(self.coordinator.quota_db, owner, project)
+            workspace = self.runtime.workspace(owner, project, row["session"])
+            directory = workspace.directory if workspace else None
             self.db.execute("UPDATE jobs SET cleanup=1 WHERE id=?", (job,))
-            if project:
+            if workspace:
                 try:
                     async with asyncio.timeout(45):
                         while True:
                             try:
-                                self.coordinator.acquire(owner, project, job, background=True)
+                                self.coordinator.acquire(workspace, job, background=True)
                                 break
                             except HTTPException as exc:
                                 if exc.status_code != 409:
@@ -128,7 +126,7 @@ class BackgroundJobs:
                 except BaseException:
                     self.db.execute("UPDATE jobs SET cleanup=0 WHERE id=?", (job,))
                     raise
-            uploads = self.runtime.upload_source(owner, project, row["session"])
+            uploads = workspace.uploads if workspace else None
             sid = await self.runtime.create('job-' + job, directory, seconds + 120, uploads=uploads)
             self.db.execute("UPDATE jobs SET sid=? WHERE id=?", (sid, job))
             async with asyncio.timeout(45):
@@ -167,8 +165,8 @@ class BackgroundJobs:
             # A timed-out create can still materialize later. Keep its lease until its TTL expires.
             if not row["sid"] and time.time() < row["admitted"] + self.runtime.config.background_seconds + 180:
                 return
-            if row["project"]:
-                self.coordinator.job_marker(row["owner"], row["project"], job).unlink(missing_ok=True)
+            if workspace := self.runtime.workspace(row["owner"], row["project"], row["session"]):
+                workspace.job_marker(job).unlink(missing_ok=True)
             self.db.execute("UPDATE jobs SET cleanup=0 WHERE id=?", (job,))
         except Exception:
             log.exception("Background sandbox cleanup deferred for %s", job)

@@ -88,7 +88,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         if self.image_args and not any(m.get("role") == "tool" for m in data["messages"]):
             msg = {"role": "assistant", "tool_calls": [{"id": "read-image", "type": "function", "function": {
                 "name": "read_image", "arguments": json.dumps(self.image_args)}}]}
-        elif (not self.image_args and data["messages"][-1]["role"] != "tool"
+        elif (data["messages"][-1] == {"role": "user", "content": "读取文件"}
               and any(t.get("function", {}).get("name") == "read_file" for t in data.get("tools", []))):
             msg = {"role": "assistant", "tool_calls": [{"id": "read-one", "type": "function", "function": {
                 "name": "read_file", "arguments": json.dumps({"path": "a.md"})}}]}

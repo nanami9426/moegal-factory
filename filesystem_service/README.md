@@ -2,9 +2,22 @@
 
 Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件。部署后日常维护两处：Git 克隆中的 `filesystem_service/`（代码、配置和虚拟环境），以及专用账号独占的外部工作区。这个角色可以单独部署，不依赖 PostgreSQL、模型密钥或沙箱。
 
-图片原件照常存放在上传目录，暂存过程中由 Pillow 校验真实格式并报告尺寸。服务另提供受鉴权的草稿读取、项目图片字节读取接口；后者仍受项目租约限制。升级图片功能时同时更新 Harness 和 Filesystem，并重新执行 `deploy.py filesystem install` 安装锁定的 Pillow 依赖。[附件接口与验证](../docs/backend/filesystem/uploads.md)
+图片原件保存在上传目录，暂存过程中由 Pillow 校验真实格式并报告尺寸。工作区内的图片读取受沙箱租约限制。升级图片功能时同时更新 Harness 和 Filesystem，并重新执行 `deploy.py filesystem install` 安装锁定的 Pillow 依赖。[附件接口与验证](../docs/backend/filesystem/uploads.md)
 
-项目记忆通过现有文本接口读写，删除使用新增的内部鉴权接口，限制在 `memory/` 下单个文本文件，并校验所读版本。升级记忆功能时同步更新 Filesystem 和 Harness（先更新 Filesystem）；无需新增配置或迁移现有项目文件。[项目记忆](../docs/backend/agent/memory.md)
+## 项目和普通聊天
+
+文件网关提供两组[内部接口](app.py)。Harness 先核对账号和工作区归属，再使用网关凭证访问。两组接口都支持创建、删除、列目录、按版本读写文本和读取图片。
+
+| 归属 | 网关路径 | 云端卷内的工作目录 | 本机工作目录 |
+| --- | --- | --- | --- |
+| 项目 | `/workspaces/{账号}/{项目}` | `<账号>/<项目>/` | `projects/<账号>/<项目>/` |
+| 普通聊天 | `/sessions/{账号}/{会话}` | `.sessions/<账号>/<会话>/` | `sessions/<账号>/<会话>/` |
+
+项目目录由同项目聊天共享。普通聊天的文件只在该会话和当前环境中使用。首次查看尚未使用的普通聊天时，根目录返回空列表。首次写入或执行命令时创建目录，后续轮次和服务重启后都能读到文件。删除普通聊天会回收该会话的工作目录和上传原件，删除单段项目聊天会保留项目。
+
+[文件权限](files.py)按根目录下的保留名称判断。普通聊天通过附件接口读取 `user_upload/`，通用目录和文件接口不提供上传原件和 `memory/`。项目仍可读取上传区文本，文件工具不能写入原件。只有项目提供[记忆](../docs/backend/agent/memory.md)的读写和删除，删除仅限 `memory/` 下的单个文本文件，且要核对版本。
+
+可在仓库根目录运行 `uv run --locked python -m unittest tests.test_session_filesystem`，用临时目录验证重启后读取、同名项目与会话隔离、原件保护、记忆权限和删除重试。[验证用例](../tests/test_session_filesystem.py)
 
 ## 本机 Windows 工作区
 
@@ -43,7 +56,7 @@ sudo python3 ../deploy.py filesystem status
 | `filesystem.token` | 所有工作区 API 和 `/health` 的 Bearer 令牌，需与 Harness 一致。 |
 | `filesystem.workspace_root` | 已挂载的外部存储或本地磁盘上的绝对目录。默认 `/srv/moegal/workspaces`，安装器也用它设置 systemd 的可写目录。 |
 
-文件存储在 `<workspace_root>/<用户 UUID>/<项目 UUID>/`，删除标记存于同一根目录的 `.removed/`。保持一个服务进程，以便项目锁和版本校验覆盖全部写入。已有非空工作区应由 `moegal-files` 持有。迁移路径时先停写，完整复制文件（含隐藏标记），核对内容和所有权后编辑 TOML，重新运行 `install`。
+项目和普通聊天的删除标记分别存于卷根目录的 `.removed/` 和 `.sessions/.removed/`，防止迟到的写入重新创建工作区。保持一个服务进程，以便工作区锁和版本校验覆盖全部写入。已有非空工作区应由 `moegal-files` 持有。迁移路径时先停写，完整复制文件（含隐藏目录和标记），核对内容和所有权后编辑 TOML，重新运行 `install`。
 
 ## 验证与维护
 
@@ -92,4 +105,8 @@ PY
 
 ## 与沙箱共享工作区
 
-启用项目沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。前台命令持有项目独占标记，后台命令与文件面板可同时访问项目。删除项目时会等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)
+启用沙箱时，在同一 Linux 主机准备带项目配额的 XFS 卷，并运行 `sudo python3 -m sandbox_service.host link-filesystem`。它在本目录的 `filesystem.toml` 中登记沙箱配额接口及专用令牌。项目使用 `/quota`，普通聊天使用 `/session-quota`。每个项目和每个普通聊天的工作目录都有独立的 XFS 配额。普通聊天上传原件仍由 Harness 单独计算容量。
+
+项目和普通聊天的[租约](locking.py)分别保存在卷根目录的 `.leases/` 和 `.sessions/.leases/`。前台命令占用期间文件访问可能返回 409，后台命令与文件面板可同时访问工作区。删除时需等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)
+
+升级时按[上传原件与升级](#上传原件与升级)的顺序更新三个服务。Sandbox 和 Filesystem 的鉴权 `GET /health` 应在 `capabilities` 中包含 `session_workspaces`。验证时在普通聊天执行 `printf 'ok' > check.txt`，下一轮执行 `cat check.txt`，应看到 `ok`。其他聊天不应出现这个文件。以前已随临时沙箱回收的文件无法恢复。

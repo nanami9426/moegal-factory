@@ -16,6 +16,7 @@ export function FilePanel({ workspaceId, sessionId, name, environment, revision 
   revision: string
 }) {
   const title = workspaceId ? "项目文件" : "本对话文件"
+  const base = workspaceId ? "/workspaces/" + workspaceId : "/sessions/" + sessionId
   const [open, setOpen] = useState(false)
   return <Dialog.Root open={open} onOpenChange={setOpen}>
     <Dialog.Trigger className="rail-icon file-trigger" aria-label={"查看" + title} title={"查看" + title}><FolderOpen size={19} /></Dialog.Trigger>
@@ -25,16 +26,19 @@ export function FilePanel({ workspaceId, sessionId, name, environment, revision 
           {environment && <span> · {executionNames[environment]}</span>}</div>
           <Dialog.Close className="rail-icon" aria-label={"关闭" + title}><X size={18} /></Dialog.Close>
         </header>
-        {open && (workspaceId ? <Browser key={workspaceId} workspaceId={workspaceId} environment={environment} revision={revision} /> :
-          <UploadManager key={environment} environment={environment} base={"/sessions/" + sessionId + "/uploads"} revision={revision} />)}
+        {open && (environment
+          ? <Browser key={base + "/" + environment} base={base} project={!!workspaceId}
+              environment={environment} revision={revision} />
+          : <div className="file-body"><p role="status">尚未确认工作区位置。</p></div>)}
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>
 }
 
-function Browser({ workspaceId, environment, revision }: {
-  workspaceId: string
-  environment?: ExecutionEnvironment
+function Browser({ base, project, environment, revision }: {
+  base: string
+  project: boolean
+  environment: ExecutionEnvironment
   revision: string
 }) {
   const { request } = useAccount()
@@ -43,23 +47,33 @@ function Browser({ workspaceId, environment, revision }: {
   const [reload, setReload] = useState(0)
   const [data, setData] = useState<Contents | null>(null)
   useEffect(() => {
-    if (path === "user_upload") return
     const controller = new AbortController()
     async function load() {
       try {
         const route = kind === "directory" ? "files" : "file"
-        const res = await request("/workspaces/" + workspaceId + "/" + route + "?path=" + encodeURIComponent(path),
+        const query = new URLSearchParams({ path })
+        // 项目位置已确定。普通聊天需防止另一标签页更改偏好后显示错误位置的文件。
+        if (!project) query.set("execution_environment", environment)
+        const res = await request(base + "/" + route + "?" + query,
           { signal: controller.signal, cache: "no-store" })
         const value = await res.json()
         if (!res.ok) throw new Error(typeof value.detail === "string" ? value.detail : "暂时无法读取。")
-        if (!controller.signal.aborted) setData(kind === "directory" ? { entries: value } : { content: value.content })
+        if (controller.signal.aborted) return
+        if (kind === "directory") {
+          // 上传原件始终通过附件 ID 管理，根目录不重复渲染网关的同名目录。
+          const entries: Entry[] = value
+          setData({ entries: path ? entries : entries.filter(item => {
+            const name = item.name.toLowerCase()
+            return name !== "user_upload" && (project || name !== "memory")
+          }) })
+        } else setData({ content: value.content })
       } catch (error) {
         if (!controller.signal.aborted) setData({ error: error instanceof Error ? error.message : "暂时无法读取。" })
       }
     }
     void load()
     return () => controller.abort()
-  }, [request, workspaceId, path, kind, revision, reload])
+  }, [request, base, project, environment, path, kind, revision, reload])
 
   function navigate(next: string, type: Entry["kind"]) {
     setData(null)
@@ -70,18 +84,18 @@ function Browser({ workspaceId, environment, revision }: {
     <div className="file-path">
       {path && <button className="rail-icon" aria-label="上一级目录"
         onClick={() => navigate(path.split("/").slice(0, -1).join("/"), "directory")}><ArrowUp size={16} /></button>}
-      <span>{path || "项目根目录"}</span>
+      <span>{path || (project ? "项目根目录" : "对话根目录")}</span>
       <button className="rail-icon" aria-label="刷新文件" onClick={() => setReload(v => v + 1)}><RefreshCw size={16} /></button>
     </div>
-    {path === "" && <button type="button" className="upload-folder" onClick={() => navigate("user_upload", "directory")}><Folder size={17} />user_upload/</button>}
-    {path === "user_upload" ? <UploadManager base={"/workspaces/" + workspaceId + "/uploads"}
-      environment={environment} revision={revision + reload} /> : <div className="file-body">
+    <UploadManager base={base + "/uploads"} visible={!path} defaultExpanded={!project}
+      environment={environment} revision={revision + "/" + reload} />
+    <div className="file-body">
       {!data ? <p role="status">正在读取…</p> : "error" in data ? <p role="alert">{data.error}</p>
         : "content" in data ? <pre aria-label="文件正文">{data.content}</pre>
-        : data.entries.length ? <ul>{data.entries.filter(entry => path || entry.name !== "user_upload").map(entry => <li key={entry.name}>
+        : data.entries.length ? <ul>{data.entries.map(entry => <li key={entry.name}>
           <button onClick={() => navigate(path ? path + "/" + entry.name : entry.name, entry.kind)}>
             {entry.kind === "directory" ? <Folder size={17} /> : <FileText size={17} />}{entry.name}
-          </button></li>)}</ul> : <p>目录为空</p>}
-    </div>}
+          </button></li>)}</ul> : <p>{path ? "目录为空" : "暂无其他文件"}</p>}
+    </div>
   </>
 }

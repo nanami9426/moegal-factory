@@ -50,7 +50,7 @@ from .schemas import (
 from .store import ChatStore, SessionDeleted, UnknownSession
 from .recovery import RecoveryStore
 from .stops import StopContext, begin_stop, clear_waiting, finish_stop, is_stopping, write_stop
-from .workspace import select_workspace
+from .workspace import bound_workspace, select_workspace
 from .trajectory import Trajectories
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ class Sessions:
         self.windows = windows
         self.web = web
         self.workspaces = workspaces
-        self.uploads = Uploads(workspaces.pool, workspaces.client, local_client=workspaces.local_client)
+        self.uploads = Uploads(workspaces)
         self.store = store
         self._running: dict[str, Turn] = {}
         self.traces = Trajectories(workspaces.pool, trace_secrets)
@@ -115,6 +115,32 @@ class Sessions:
 
     def windows_available(self) -> bool:
         return self.windows is not None
+
+    async def workspace_for_session(
+        self,
+        owner: str,
+        session: UUID,
+        expected_environment: ExecutionEnvironment | None = None,
+    ) -> WorkspaceFiles:
+        """从已保存的会话绑定解析文件面板和上传接口共用的工作区。
+
+        Args:
+            owner: 当前登录账号。
+            session: 请求访问的会话 ID。
+            expected_environment: 页面显示的位置，只用于检测其他标签页切换偏好。
+        """
+        key = str(session)
+        record = await self.store.owned_record(key, owner)
+        if not record:
+            raise WorkspaceError(404, "会话不存在。")
+        if project := bound_workspace(record):
+            files = await self.workspaces.open(owner, project)
+        else:
+            environment = await selected_environment(self.workspaces.pool, owner)
+            files = self.workspaces.session_files(owner, key, environment)
+        if expected_environment and files.execution_environment != expected_environment:
+            raise WorkspaceError(409, "工作区位置已改变，请刷新文件面板。")
+        return files
 
     def _commands_available(self, environment: ExecutionEnvironment) -> bool:
         return self.windows_available() if environment == "windows" else self.sandbox is not None
@@ -168,9 +194,9 @@ class Sessions:
         rows = await self.jobs.pool.fetch("SELECT id FROM moegal_jobs WHERE session_id=$1 AND owner=$2 AND discarded", key, owner)
         await asyncio.gather(*(self.jobs.sync(row["id"]) for row in rows))
         try:
-            await self.uploads.cleanup_session(owner, key)
+            await self.workspaces.cleanup_session(owner, key)
         except WorkspaceError:
-            logger.warning("会话上传目录将在文件网关恢复后清理。")
+            logger.warning("会话工作区将在文件网关恢复后清理。")
 
     async def delete_workspace(self, workspace_id: UUID, owner: str) -> None:
         files = await self.workspaces.begin_removal(owner, workspace_id)
@@ -372,7 +398,8 @@ class Sessions:
 
             executions = []
             web_cards: list[WebCard] = []
-            project = str(files.workspace_id) if files else None
+            files = files or self.workspaces.session_files(owner, key, environment)
+            project = str(files.project_id) if files.project_id else None
             jobs = None
             if await self.jobs.available(owner, key, project, environment):
                 jobs = RunJobs(
@@ -415,7 +442,7 @@ class Sessions:
                 environment=environment,
                 commands_available=self._commands_available(environment),
                 cache_monitor=self.cache_monitors.for_run(
-                    key, choice.id, choice.name, files is not None,
+                    key, choice.id, choice.name, project is not None,
                     self._commands_available(environment), jobs is not None, environment),
             )
             trace = run.compaction.trace = RunTrace(self.traces.emit, key, jobs.tid if jobs else str(uuid4()))
@@ -429,14 +456,19 @@ class Sessions:
                                                 "moegal_timezone": body.timezone.key, "moegal_prompted_at": sent_at.isoformat(),
                                                 "moegal_executions": [card.model_dump() for card in executions],
                                                 "moegal_web_cards": [card.model_dump() for card in web_cards]}
-                    if files and record is None:
-                        result.response.metadata["moegal_workspace_id"] = str(files.workspace_id)
+                    if project and record is None:
+                        result.response.metadata["moegal_workspace_id"] = project
                     self._saving_replies.add(asyncio.current_task())
                     async with self._edits.setdefault(key, asyncio.Lock()):
                         await self.store.save_reply(result, run.compaction, base=conversation, scope=owner)
                     saved = True
                 finally:
                     run.compaction.settle(saved)
+                    if not saved and record is None and not project:
+                        try:
+                            await self.workspaces.discard_unbound_session(owner, key)
+                        except (asyncpg.PostgresError, OSError, TimeoutError, WorkspaceError):
+                            logger.warning("首次回复失败后，普通聊天工作区尚未完成清理。")
             if first_answer:
                 self._start_title(key, body.message, result.output, expected_title=existing_title, tid=trace.turn)
             else:
@@ -741,7 +773,7 @@ class Sessions:
         environment: ExecutionEnvironment,
     ) -> UploadScope:
         if files:
-            return UploadScope(owner, "project", str(files.workspace_id), files.execution_environment)
+            return UploadScope(owner, files.kind, str(files.workspace_id), files.execution_environment)
         return UploadScope(owner, "session", key, environment)
 
     async def _make_run(
@@ -787,8 +819,9 @@ class Sessions:
                 turn.assistant = ""
             await persist_activity()
 
-        project = str(files.workspace_id) if files else None
         environment = turn.execution_environment
+        files = files or self.workspaces.session_files(owner, key, environment)
+        project = str(files.project_id) if files.project_id else None
         jobs = None
         if await self.jobs.available(owner, key, project, environment):
             jobs = RunJobs(
@@ -836,8 +869,8 @@ class Sessions:
             metadata.setdefault("moegal_turns", {})[turn.id] = turn.model_dump(mode="json")
             metadata["moegal_sent_at"] = datetime.now(UTC).isoformat()
             if record is None:
-                if run.files:
-                    metadata["workspace_id"] = str(run.files.workspace_id)
+                if run.files and run.files.project_id:
+                    metadata["workspace_id"] = str(run.files.project_id)
                 title = first_title(turn.user or turn.attachments[0].name)
                 record = ConversationRecord(conversation_id=key, scope=run.owner, head_id=None, title=title, metadata=metadata)
                 await store.write_record(record, expected_revision=None)
@@ -849,7 +882,10 @@ class Sessions:
             self._notify(key)
             return await self._detail(record)
         self._live[key, turn.id] = turn
-        self._start_reply(key, self._stream_reply(run, turn, record.title), run.owner, run.files.workspace_id if run.files else None, turn)
+        self._start_reply(
+            key, self._stream_reply(run, turn, record.title), run.owner,
+            run.files.project_id if run.files else None, turn,
+        )
         self._notify(key)
         turns = [t for t in detail.turns if t.id != turn.id] if detail else []
         previous = next((t for t in detail.turns if t.id == turn.id), None) if detail else None
@@ -955,7 +991,7 @@ class Sessions:
                 run = replace(
                     run, compaction=await self.store.compaction(key, run.choice),
                     cache_monitor=self.cache_monitors.for_run(
-                        key, run.choice.id, run.choice.name, run.files is not None,
+                        key, run.choice.id, run.choice.name, bool(run.files and run.files.project_id),
                         run.commands_available, run.jobs is not None, run.environment),
                 )
                 trace = run.compaction.trace = RunTrace(self.traces.emit, key, turn.id, turn.attempt,
