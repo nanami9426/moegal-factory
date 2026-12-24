@@ -6,7 +6,7 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 ## 项目和普通聊天
 
-文件网关提供两组[内部接口](app.py)。Harness 先核对账号和工作区归属，再使用网关凭证访问。两组接口都支持创建、删除、列目录、按版本读写文本和读取图片。
+文件网关提供两组[内部接口](app.py)。Harness 先核对账号和工作区归属，再使用网关凭证访问。两组接口都能列目录、读取文件信息、下载二进制内容、上传文件、按版本读写文本和管理目录。
 
 | 归属 | 网关路径 | 云端卷内的工作目录 | 本机工作目录 |
 | --- | --- | --- | --- |
@@ -19,6 +19,21 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 可在仓库根目录运行 `uv run --locked python -m unittest tests.test_session_filesystem`，用临时目录验证重启后读取、同名项目与会话隔离、原件保护、记忆权限和删除重试。[验证用例](../tests/test_session_filesystem.py)
 
+## 文件管理与大文件传输
+
+[文件操作](operations.py)和[下载](binary.py)都使用工作区相对路径。每个接口前加上表中对应的网关路径。创建普通聊天的首个目录或文件前，Harness 会先用 `PUT` 确保该工作区已创建并设置配额。
+
+| 网关请求 | 行为 |
+| --- | --- |
+| `GET /files?details=true`、`GET /file-info?path=head.glb` | 返回文件大小、修改时间、媒体类型、权限和管理版本。原件从附件接口列出。 |
+| `HEAD /download?path=head.glb`、`GET /download?path=head.glb` | 支持单段 `Range` 和 `If-Range`。同一份文件的路径查询和下载使用相同的版本标识。原件的 `/uploads/{归属}/{账号}/{编号}/file` 接口同样支持分段传输。 |
+| `POST /files?path=head.glb&size=4` | 以原始字节为请求体。上传到普通目录，校验长度后才发布。云端单文件上限 32 MiB，本机不限。 |
+| `POST /file-operations` | 新建目录、改名、移动、复制和删除。目标不能覆盖已有路径。复制原件前由 Harness 校验附件 ID。 |
+
+使用代理时应保留 `Range`、`If-Range`、`Content-Range`、`Content-Length` 和 `ETag`。完整下载按 64 KiB 分块传输。预览模式单次最多传输 32 MiB，分段读取只计算该段长度。文件操作与普通文件上传会等待进程内写锁，若卷有前台或后台挂载则返回 409。工作目录使用 XFS 配额，空间不足时操作失败，不发布未完成的目标。
+
+可运行 `uv run --locked python -m unittest tests.test_workspace_binary tests.test_workspace_operations`，覆盖断开下载、版本变化、复制失败、非空目录、保留路径和挂载冲突。见[下载测试](../tests/test_workspace_binary.py)和[操作测试](../tests/test_workspace_operations.py)。
+
 ## 本机 Windows 工作区
 
 选择本机时，Harness 通过[进程内客户端](../moegal_factory/workspaces/local.py)调用[文件接口](app.py)，无需为本机项目启动额外的文件服务。云端项目继续使用下文的独立网关。两处存储互不迁移。
@@ -27,7 +42,7 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 本机原件按流写入磁盘，不设单文件和上传区容量上限，需有足够磁盘空间。超过 32 MiB 或像素超出视觉处理上限的本机图片保留为普通附件，不能直接用于视觉输入。云端网关保留 32 MiB 单文件限制。
 
-本机下载时，Harness 在核对账号与文件归属后打开原件，直接按 64 KiB 分块读取。下载结束或提前关闭时释放文件句柄。[下载实现](../moegal_factory/workspaces/local.py)
+本机下载时，Harness 在核对账号与文件归属后打开文件，直接按 64 KiB 分块读取。下载结束或提前关闭时释放文件句柄。[下载实现](../moegal_factory/workspaces/local.py)
 
 在仓库根目录运行 `uv run --locked python -m unittest tests.test_local_filesystem`，可用临时目录验证大文件上传下载、中断清理、读取、重试和删除，不依赖远端服务。
 
@@ -109,4 +124,4 @@ PY
 
 项目和普通聊天的[租约](locking.py)分别保存在卷根目录的 `.leases/` 和 `.sessions/.leases/`。前台命令占用期间文件访问可能返回 409，后台命令与文件面板可同时访问工作区。删除时需等待使用该目录的沙箱回收。[Sandbox 部署和迁移说明](../sandbox_service/README.md)
 
-升级时按[上传原件与升级](#上传原件与升级)的顺序更新三个服务。Sandbox 和 Filesystem 的鉴权 `GET /health` 应在 `capabilities` 中包含 `session_workspaces`。验证时在普通聊天执行 `printf 'ok' > check.txt`，下一轮执行 `cat check.txt`，应看到 `ok`。其他聊天不应出现这个文件。以前已随临时沙箱回收的文件无法恢复。
+升级时按[上传原件与升级](#上传原件与升级)的顺序更新三个服务。Sandbox 和 Filesystem 的鉴权 `GET /health` 应在 `capabilities` 中包含 `session_workspaces`。Filesystem 还需包含 `workspace_files`，运行 `python3 deploy.py filesystem status` 可检查当前版本是否支持文件管理。验证时在普通聊天执行 `printf 'ok' > check.txt`，下一轮执行 `cat check.txt`，应看到 `ok`。其他聊天不应出现这个文件。以前已随临时沙箱回收的文件无法恢复。

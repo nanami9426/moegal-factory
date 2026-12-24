@@ -12,11 +12,11 @@ from uuid import UUID, uuid4
 import httpx
 from pydantic import BaseModel, Field
 
-from filesystem_service.contracts import WorkspaceError
+from filesystem_service.contracts import FileOperation, Kind, WorkspaceError
 from filesystem_service.uploads import MAX_UPLOAD, SCOPE_LIMIT, upload_name
 from filesystem_service.images import MAX_SOURCE_BYTES, MAX_TURN_IMAGES, inspect_image
 from ..environment import ExecutionEnvironment, selected_environment
-from .client import workspace_client
+from .client import WorkspaceFiles, workspace_client
 from .local import LocalClient
 from .store import Workspaces, register_session_directory
 
@@ -87,7 +87,7 @@ class UploadScope:
     """
 
     owner: str
-    kind: str
+    kind: Kind
     key: str
     execution_environment: ExecutionEnvironment = "sandbox"
 
@@ -125,7 +125,7 @@ class Uploads:
             response = await client.send(req, stream=stream)
         except httpx.RequestError:
             raise WorkspaceError(503, "文件服务暂时不可用。") from None
-        if not response.is_success:
+        if not response.is_success and not (stream and response.status_code == 416):
             try:
                 await response.aread()
                 try:
@@ -462,6 +462,25 @@ class Uploads:
             raise WorkspaceError(415, "图片原件内容已改变，无法校验。")
         return name, data
 
+    async def copy_original(self, files: WorkspaceFiles, item: UUID, operation: FileOperation) -> None:
+        """在当前工作区内复制原件。核对 ID、位置与文件名，避免旧 ID 读到同名新文件。
+
+        Args:
+            files: 已鉴权的工作区。
+            item: 当前账号上传的原件 ID。
+            operation: 指定 user_upload/ 原件和普通目标的复制操作。
+        """
+        if operation.action != "copy":
+            raise WorkspaceError(403, "只能将上传原件复制到普通目录。")
+        async with self.pool.acquire() as db, db.transaction():
+            name = await db.fetchval("""
+                SELECT name FROM moegal_uploads WHERE owner=$1 AND id=$2 AND kind=$3 AND scope=$4
+                    AND execution_environment=$5 AND state='ready' FOR SHARE
+            """, files.owner, str(item), files.kind, str(files.workspace_id), files.execution_environment)
+            if name is None or operation.path != "user_upload/" + name:
+                raise WorkspaceError(404, "当前工作区中没有该上传原件。")
+            await files.operate(operation, original=True)
+
     async def resource(
         self,
         scope: UploadScope,
@@ -470,6 +489,9 @@ class Uploads:
         *,
         offset: int = 0,
         include_history: bool = False,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        preview: bool = False,
     ) -> tuple[str, httpx.Response]:
         """校验归属并打开原件，保持文件引用与本次读取一致。
 
@@ -479,6 +501,9 @@ class Uploads:
             operation: file 下载字节，text 读取 UTF-8 片段。
             offset: 读取文本时的起始字节位置。
             include_history: 下载及预览历史原件时允许访问同一普通聊天的另一环境。
+            method: 原件下载使用 GET，查询响应头使用 HEAD。
+            headers: 下载范围和续传条件。
+            preview: 是否限制预览响应大小。
         """
         row = await self.pool.fetchrow("""SELECT * FROM moegal_uploads WHERE owner=$1 AND kind=$2 AND scope=$3
             AND id=$4 AND state IN ('ready','publishing')""", scope.owner, scope.kind, scope.key, str(item))
@@ -497,14 +522,17 @@ class Uploads:
                 # ASGITransport 会在返回响应前收齐全部字节，本机下载直接打开受检句柄。
                 response = await self.workspaces.local_client.download(
                     scope.kind, UUID(scope.owner), UUID(scope.key), row["name"],
+                    method=method, headers=headers, preview=preview,
                 )
                 return row["name"], response
             params = {"name": row["name"]}
             if operation == "text":
                 params["offset"] = offset
+            if preview:
+                params["preview"] = True
             response = await self.request(
-                "GET", scope.url + "/" + operation, environment=row["execution_environment"],
-                params=params, stream=operation == "file",
+                method, scope.url + "/" + operation, environment=row["execution_environment"],
+                params=params, stream=operation == "file", **({"headers": headers} if headers else {}),
             )
             return row["name"], response
 

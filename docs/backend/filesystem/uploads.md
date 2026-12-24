@@ -41,7 +41,7 @@
 
 1. 普通聊天调用 `POST /uploads/drafts?name=brief.md&size=5`，项目聊天调用 `POST /uploads/drafts?workspace_id={项目 ID}&name=brief.md&size=5`。正文为 `hello`，响应含 `id`、`name`、`size` 以及 `execution_environment`（`windows` 或 `sandbox`）。同一上传请求在另一位置重试会返回 409。放弃草稿可调用 `DELETE /uploads/drafts/{id}`。
 2. 在现有的 `PUT /sessions/{id}/turns/{turn_id}` 或 `POST /chat` 请求中加入 `"attachment_ids": ["返回的 UUID"]`。如是首次通过 PUT 发消息，仍需传 `"create_session": true`。至少有一个附件时可省略文字。同一轮重发需保持附件 ID 和顺序一致。
-3. 在 `/sessions/{id}/uploads` 或 `/workspaces/{id}/uploads` 使用 GET 列表或 POST 直接上传。路径后加 `/{文件 ID}` 可 GET 下载或 DELETE 删除。项目聊天的会话入口返回其项目的上传区。
+3. 在 `/sessions/{id}/uploads` 或 `/workspaces/{id}/uploads` 使用 GET 列表或 POST 直接上传。路径后加 `/{文件 ID}` 可 HEAD 查询、GET 下载或 DELETE 删除。下载支持[单段字节读取和续传](README.md#文件信息与大文件下载)。复制原件到普通目录时使用[文件操作接口](README.md#文件和目录操作)，需同时提供原件路径和附件 ID。项目聊天的会话入口返回其项目的上传区。
 
 消息入队与草稿绑定一起提交。未完成的发布和删除会在原位置重试。切换普通聊天的执行环境后，旧消息仍可按原件 ID 预览、下载或删除，历史图片也可按 ID 取回。[接口](../../../moegal_factory/workspaces/upload_routes.py) · [绑定与恢复](../../../moegal_factory/workspaces/uploads.py) · [本机文件接口](../../../moegal_factory/workspaces/local.py)
 

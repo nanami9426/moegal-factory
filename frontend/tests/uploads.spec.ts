@@ -15,7 +15,16 @@ for (const localProject of [true, false]) {
     const uploadBase = "/workspaces/" + project.id + "/uploads"
     await page.route("/auth/execution-environment", route => route.fulfill({ json: preferences }))
     await page.route("/workspaces", route => route.fulfill({ json: [project] }))
-    await page.route("**/workspaces/*/files?**", route => route.fulfill({ json: [] }))
+    let direct = false
+    await page.route("**/workspaces/*/files?**", route => {
+      if (route.request().method() === "GET") return route.fulfill({ json: [] })
+      const params = new URL(route.request().url()).searchParams
+      expect(params.get("path")).toBe("scene.glb")
+      expect(params.get("size")).toBe(String(size))
+      expect(params.get("execution_environment")).toBe("windows")
+      direct = true
+      return route.fulfill({ status: 201 })
+    })
     await page.route(uploadBase, route => route.fulfill({ json: [] }))
     await page.route(/\/(?:uploads\/drafts|workspaces\/[^/]+\/uploads)\?/, route => {
       const { pathname, searchParams } = new URL(route.request().url())
@@ -42,7 +51,14 @@ for (const localProject of [true, false]) {
       }
       await page.getByRole("button", { name: "查看项目文件" }).click()
       const panel = page.getByRole("dialog", { name: "项目文件" })
-      await panel.getByRole("button", { name: "user_upload/" }).click()
+      await panel.getByLabel("选择要添加的文件").setInputFiles(path)
+      if (localProject) await expect.poll(() => direct).toBe(true)
+      else {
+        await expect(panel.getByText(limit, { exact: false })).toBeVisible()
+        expect(direct).toBe(false)
+        await panel.getByRole("button", { name: "移除 scene.glb" }).click()
+      }
+      await panel.getByRole("button", { name: "user_upload 上传原件", exact: true }).click()
       await panel.getByLabel("选择上传文件").setInputFiles(path)
       if (localProject) await expect.poll(() => uploaded).toEqual(["/uploads/drafts", uploadBase])
       else await expect(panel.getByText(limit, { exact: false })).toBeVisible()

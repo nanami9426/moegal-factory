@@ -137,7 +137,7 @@ test("switches the open ordinary chat file panel and its upload destination acro
   await page.getByRole("button", { name: "查看本对话文件" }).click()
   const panel = page.getByRole("dialog", { name: "本对话文件" })
   await expect(panel.getByRole("link", { name: "下载 sandbox.glb" })).toBeVisible()
-  await expect(panel.getByRole("button", { name: /user_upload/ })).toHaveCount(1)
+  await expect(panel.getByRole("button", { name: /user_upload/ })).toHaveAccessibleName("user_upload 上传原件")
   await panel.getByRole("button", { name: "sandbox 结果.md" }).click()
   await expect(panel.getByLabel("文件正文")).toHaveText("sandbox 的正文")
   await other.getByRole("radio", { name: "本机 Windows" }).click()

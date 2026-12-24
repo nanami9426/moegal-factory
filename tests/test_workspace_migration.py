@@ -20,9 +20,12 @@ class WorkspaceMigrationTests(IsolatedAsyncioTestCase):
                 with self.subTest(service=service), self.assertRaisesRegex(ValueError, "普通聊天工作区"):
                     http_status("localhost", 5001, "/health", service=service)
             response.read.return_value = b'{"capabilities":["session_workspaces"]}'
-            self.assertEqual(http_status("localhost", 5001, "/health", service="filesystem"), 200)
+            with self.assertRaisesRegex(ValueError, "分段下载"):
+                http_status("localhost", 5001, "/health", service="filesystem")
             with self.assertRaisesRegex(ValueError, "后台任务"):
                 http_status("localhost", 5002, "/health", service="sandbox")
+            response.read.return_value = b'{"capabilities":["session_workspaces","workspace_files"]}'
+            self.assertEqual(http_status("localhost", 5001, "/health", service="filesystem"), 200)
 
     async def test_active_legacy_shell_jobs_register_session_for_cleanup(self) -> None:
         settings = await self.enterAsyncContext(test_services())

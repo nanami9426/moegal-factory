@@ -28,7 +28,7 @@ def file_errors():
     except (NotADirectoryError, IsADirectoryError, FileExistsError):
         raise WorkspaceError(409, "路径类型不匹配。") from None
     except OSError:
-        raise WorkspaceError(503, "暂时无法访问项目文件。") from None
+        raise WorkspaceError(503, "暂时无法访问工作区文件。") from None
 
 
 def safe_stat(path: Path) -> os.stat_result:
@@ -51,7 +51,7 @@ def path_parts(path: str, allow_root: bool) -> list[str]:
             len(stem) == 4 and stem[:3] in {"COM", "LPT"} and stem[3] in "0123456789¹²³")
         if (not part or part.endswith((".", " ")) or reserved
                 or any(c in '\\:<>"|?*' or ord(c) < 32 for c in part)):
-            raise WorkspaceError(422, "请输入项目内的相对路径，子目录之间使用 /。")
+            raise WorkspaceError(422, "请输入工作区内的相对路径，子目录之间使用 /。")
     return parts
 
 
@@ -117,7 +117,17 @@ class WorkspaceFiles:
         for component in [self.owner, str(self.workspace_id)]:
             target = target / component
             if not stat.S_ISDIR(safe_stat(target).st_mode):
-                raise WorkspaceError(409, "项目目录不可用。")
+                raise WorkspaceError(409, "工作区目录不可用。")
+        if os.name == "nt" and parts and file_role(parts[0]) == "regular":
+            # Windows 也能用 8.3 短名称打开 user_upload。创建子目录前先核对实际目录名。
+            first = target / parts[0]
+            try:
+                safe_stat(first)
+            except FileNotFoundError:
+                pass
+            else:
+                if file_role(first.resolve(strict=True).name) != "regular":
+                    raise WorkspaceError(403, "不能通过别名访问保留目录。")
         for component in parts[:-1]:
             target = target / component
             if make_parents:

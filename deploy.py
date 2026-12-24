@@ -150,6 +150,8 @@ def http_status(
             if not isinstance(capabilities, list) or "session_workspaces" not in capabilities:
                 name = "Sandbox" if service == "sandbox" else "Filesystem"
                 raise ValueError(f"{name} 已连通，但未声明普通聊天工作区支持，请更新 {name} 服务。")
+            if service == "filesystem" and "workspace_files" not in capabilities:
+                raise ValueError("Filesystem 已连通，但未声明文件管理和分段下载支持，请更新 Filesystem 服务。")
             if service == "sandbox" and "background_jobs" not in capabilities:
                 raise ValueError("Sandbox 已连通，但节点未声明后台任务接口，请更新 Sandbox 服务。")
         return response.status

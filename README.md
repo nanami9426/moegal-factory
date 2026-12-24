@@ -13,7 +13,7 @@
 
 登录后在[设置 → 执行环境](docs/frontend/chat.md#选择执行环境)选择普通聊天和新项目的默认位置。创建项目时也能直接指定「本机 Windows」或「云端沙箱」。位置一经创建就固定。左侧栏的[筛选项目](docs/frontend/projects.md#创建与筛选项目)可按位置切换项目列表。
 
-普通聊天和项目都有[文件面板](docs/frontend/projects.md)。Agent 文件工具、前台命令和后台命令共用工作目录，上传的模型可从 `user_upload/模型.glb` 读取。普通聊天在本机和云端各自保存文件，切换环境不会复制文件。云端沙箱回收后，`/workspace` 中的文件仍然保留。同一项目的聊天共享文件。[工作区位置与验证](docs/backend/filesystem/README.md#本机与云端工作区)
+普通聊天和项目都有[文件面板](docs/frontend/projects.md#在文件面板整理素材)。Agent 文件工具、前台命令和后台命令共用工作目录，在上传区保留的原件可从 `user_upload/模型.glb` 读取，也可直接向普通目录添加文件。面板支持[预览图片和文档、分段下载高模](docs/backend/filesystem/README.md#文件信息与大文件下载)，以及[新建目录、改名、移动、复制和删除](docs/backend/filesystem/README.md#文件和目录操作)。普通聊天在本机和云端各自保存文件，切换环境不会复制文件。云端沙箱回收后，`/workspace` 中的文件仍然保留。同一项目的聊天共享文件。[工作区位置与验证](docs/backend/filesystem/README.md#本机与云端工作区)
 
 **所有登录用户都能选择本机 Windows。** 在装有 PowerShell 的 Windows 上运行 Harness 时，[Native Worker](native_worker/README.md) 直接以 Harness 的系统账号运行命令，没有沙箱隔离。这里的本机指运行 Harness 的电脑。
 

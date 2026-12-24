@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from .binary import stream_response
 from .contracts import Kind, WorkspaceError
 from .files import file_errors, path_parts, safe_stat, upload_folder
 from .images import MAX_SOURCE_BYTES, inspect_upload
@@ -296,16 +297,26 @@ def upload_router(storage: LocalStorage | None = None) -> APIRouter:
         with request.app.state.upload_scope(kind, owner, scope):
             return publish(kind, owner, scope, item, name, request)
 
+    @router.head(base + "/file")
     @router.get(base + "/file")
     def download(
-        kind: Kind, owner: UUID, scope: UUID, name: str, request: Request, image: bool = False,
-    ) -> StreamingResponse:
+        kind: Kind,
+        owner: UUID,
+        scope: UUID,
+        name: str,
+        request: Request,
+        image: bool = False,
+        preview: bool = False,
+    ) -> Response:
         if storage:
-            return _download(open_local_upload(storage, kind, owner, scope, name), image_only=image)
-        target = original(request.app.state.root, kind, owner, scope, name)
-        if not target.is_file():
-            raise WorkspaceError(404, "文件已删除。")
-        return _download(target.open("rb"))
+            stream = open_local_upload(storage, kind, owner, scope, name)
+        else:
+            target = original(request.app.state.root, kind, owner, scope, name)
+            stream = _open_local_file(target)
+        if image and os.fstat(stream.fileno()).st_size > MAX_SOURCE_BYTES:
+            stream.close()
+            raise WorkspaceError(413, "图片原件超过 32 MiB。")
+        return stream_response(stream, name, request, preview=preview)
 
     @router.get(base + "/text")
     def read(kind: Kind, owner: UUID, scope: UUID, name: str, request: Request, offset: int = 0):

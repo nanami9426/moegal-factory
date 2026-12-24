@@ -17,21 +17,60 @@
 
 Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命令](../../../moegal_factory/jobs/windows.py)和[文件接口](../../../filesystem_service/local.py)使用相同的路径规则。文件工具禁止改写上传原件，未隔离的 PowerShell 进程仍能修改文件。普通聊天的面板跟随当前账号偏好。切换环境后，两端各有自己的目录和上传列表，切回来可继续使用原来的文件。已提交的提问和后台任务沿用提交时的位置。
 
-**验证**　创建本机项目，在文件面板上传 `模型.glb`，请 Agent 执行 `Copy-Item -LiteralPath 'user_upload/模型.glb' -Destination '副本.glb'`。刷新面板后应能看到副本。切换默认环境后在同项目新开聊天，仍可读取它。另一云端项目不会出现该文件。参见[真实 PowerShell 测试](../../../tests/test_execution_environment.py)、[上传分流测试](../../../tests/test_location_uploads.py)和[旧数据升级测试](../../../tests/test_workspace_migration.py)。
+**验证**　创建本机项目，在文件面板的 `user_upload/` 中上传 `模型.glb`，请 Agent 执行 `Copy-Item -LiteralPath 'user_upload/模型.glb' -Destination '副本.glb'`。刷新面板后应能看到副本。切换默认环境后在同项目新开聊天，仍可读取它。另一云端项目不会出现该文件。参见[真实 PowerShell 测试](../../../tests/test_execution_environment.py)、[上传分流测试](../../../tests/test_location_uploads.py)和[旧数据升级测试](../../../tests/test_workspace_migration.py)。
 
 ## 面板和 Agent 如何访问同一文件
 
-[会话接口](../../../moegal_factory/chat/routes.py)使用 [Sessions.workspace_for_session](../../../moegal_factory/chat/service.py) 校验账号、项目绑定和环境。普通聊天打开空目录时返回空列表，写入文件或执行命令时才需要建立工作目录。项目聊天也可以按会话 ID 打开共享目录。
+[工作区文件接口](../../../moegal_factory/workspaces/file_routes.py)使用 [Sessions.workspace_for_session](../../../moegal_factory/chat/service.py) 校验账号、项目绑定和环境。普通聊天打开空目录时返回空列表，写入文件或执行命令时才需要建立工作目录。项目聊天也可以按会话 ID 打开共享目录。
 
 | 文件 | 网页文件面板 | Agent 文件工具 |
 | --- | --- | --- |
-| 常规文件 | 列目录、预览 UTF-8 文本 | 两种聊天都能列目录、读取文本和按版本写入 |
-| 根目录下的 `user_upload/` | 通过[附件接口](uploads.md)上传、预览、下载和删除原件 | 只读。普通聊天走附件工具，项目还可以按路径读取原件文本 |
-| 根目录下的 `memory/` | 仅项目可见，只读 | 项目可按版本读写和删除记忆文本。普通聊天没有[项目记忆](../agent/memory.md) |
+| 常规文件 | 浏览、预览、下载、添加文件、新建目录、改名、移动、复制、删除 | 查询信息、分段读取字节、按版本读写文本、管理普通文件和目录 |
+| 根目录下的 `user_upload/` | 通过[附件接口](uploads.md)上传、预览、下载和删除原件，也可复制到普通目录 | 原件只读，可按附件 ID 复制到普通目录。项目还可以按路径读取原件文本 |
+| 根目录下的 `memory/` | 仅项目可见，能预览和下载 | 项目可按版本读写和删除记忆文本。普通聊天没有[项目记忆](../agent/memory.md) |
 
 [前后台命令](../sandbox/README.md#工作目录与租约)与面板使用同一工作目录。云端原件在容器内只读，前台命令占用目录时，文件面板和文件工具可能返回 409。待本轮释放目录后再刷新。
 
 **验证云端普通聊天**　让 Agent 执行 `printf 'ok' > check.txt`，下一轮用 `read_file` 读取。刷新页面或重启 Harness 后仍应能预览 `ok`。换一段普通聊天应找不到该文件。参见[跨重启与切换测试](../../../tests/test_workspaces.py)、[文件网关测试](../../../tests/test_session_filesystem.py)和[沙箱挂载测试](../../../tests/test_session_sandbox.py)。
+
+## 文件信息与大文件下载
+
+登录后，普通聊天用 `/sessions/{会话 ID}`，项目用 `/workspaces/{项目 ID}` 作为接口前缀。以下路径接在前缀之后。普通聊天可加 `execution_environment=sandbox` 或 `windows` 核对页面显示的位置，切换环境后旧请求返回 409。
+
+| 请求 | 结果 |
+| --- | --- |
+| `GET /files?path=角色&details=true` | 每项含相对路径、类型、大小、修改时间、用途、版本和权限。省略 `details` 时只返回名称和类型。 |
+| `GET /file-info?path=角色/head.glb` | 单项信息。列目录和查询信息只读文件状态，不扫描模型内容。 |
+| `HEAD /download?path=角色/head.glb` | 查看文件大小、ETag 和可用的分段方式。 |
+| `GET /download?path=角色/head.glb` | 下载原始字节。带 `Range: bytes=0-11` 时仅返回 GLB 的 12 字节文件头。 |
+| `GET /image?path=贴图/face.png` | 复用[附件图片校验和缩放](../../../filesystem_service/images.py)，最长边 2048 像素。 |
+
+[下载链路](../../../moegal_factory/workspaces/transfer.py)按 64 KiB 分块。云端从 [Filesystem](../../../filesystem_service/binary.py) 转发响应，本机直接读已经打开并校验的句柄。浏览器关闭连接会释放资源。续传时同时发送 `Range` 和上次取得的 `If-Range` 版本。有效范围返回 206，版本变化时返回 200 并从头传输，越界或多个区间返回 416。上传原件的[附件下载接口](uploads.md)也支持这些请求头。
+
+[预览组件](../../../frontend/src/workspaces/file-preview.tsx)与聊天附件共用。文本最多展示前 1 MiB，PDF 和 Office 等预览在浏览器内完成。带 `preview=true` 的请求每次最多传输 32 MiB，完整下载没有这个限制。GLB、BLEND 等文件可直接下载，浏览目录时不会预先下载模型。
+
+Agent 可以用 `file_info` 查看元数据，用 `read_binary(path="角色/head.glb", offset=0, length=12)` 查看十六进制文件头。单次最多 4096 字节。实际处理高模时，将工作区相对路径交给本机程序或沙箱命令。
+
+## 文件和目录操作
+
+`POST /files?path=角色/head.glb&size=文件字节数` 直接写入普通目录。请求体为原始字节。父目录须已存在。Windows 本机上传不设固定大小上限，云端上传单文件最多 32 MiB，并受工作区配额限制。校验实际长度后才发布目标，同名文件不会被覆盖。
+
+网页通过 `POST /file-operations` 操作文件，Agent 调用 `manage_file`。以下示例每次提交一行，路径都从当前工作区根目录开始。
+
+```jsonl
+{"action":"mkdir","path":"角色"}
+{"action":"copy","path":"user_upload/head.glb","upload_id":"原件的附件 ID","destination":"角色/head.glb"}
+{"action":"rename","path":"角色/head.glb","destination":"角色/source.glb","expected_version":"源文件的管理版本"}
+{"action":"move","path":"角色/source.glb","destination":"source.glb","expected_version":"重新查询的管理版本"}
+{"action":"delete","path":"角色","expected_version":"目录的管理版本"}
+```
+
+- 跨目录移动时给出完整目标路径。改名只能在同一父目录内进行。目录不能移入或复制到自己内部。
+- 上传原件复制前会核对 ID、工作区、执行环境和实际文件名。复制后的文件独立保存。普通文件操作不能写入 `user_upload/` 或 `memory/`。
+- 删除非空目录还需显式传 `recursive: true`。删除不可撤销。云端有前台或后台沙箱挂载时，文件管理操作返回 409。
+- 面板和 Agent 改名、移动、删除时使用 `file_info` 的管理版本。它取自文件标识、大小和时间，方便检查大文件变化。文本编辑仍使用 `read_file` 返回的正文版本。
+
+[文件操作实现](../../../filesystem_service/operations.py) · [大文件测试](../../../tests/test_workspace_binary.py) · [复制和删除测试](../../../tests/test_workspace_operations.py) · [账号与双端联调](../../../tests/test_file_management.py)
 
 ## 两个聊天同时修改怎么办
 
@@ -45,7 +84,7 @@ Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命�
 
 工具使用工作区相对路径，目录用 `/` 分隔，根目录用空字符串。文本读写上限为 256 KiB，编码为 UTF-8。网关在锁内核对版本，并用临时文件原子替换目标。启用云端沙箱后，前台命令会持有独占租约，期间面板可能提示工作区正在使用。[网关读写实现](../../../filesystem_service/files.py) · [命令执行和项目卷](../sandbox/README.md#工作目录与租约)
 
-项目记忆的删除也在锁内核对文本版本。Agent 的 `delete_memory_file` 经服务内部 `DELETE /workspaces/{owner}/{project}/memory-file` 接口删除 `memory/` 下单个文本文件，用户侧项目接口仍只有文件浏览与读取，没有对应的删除入口。[项目记忆](../agent/memory.md)
+项目记忆的删除也在锁内核对文本版本。Agent 的 `delete_memory_file` 经服务内部 `DELETE /workspaces/{owner}/{project}/memory-file` 接口删除 `memory/` 下单个文本文件，用户可以预览和下载记忆文件，不能通过工作区管理接口修改或删除它。[项目记忆](../agent/memory.md)
 
 ## 会话绑定与项目删除
 

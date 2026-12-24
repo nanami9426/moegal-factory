@@ -2,17 +2,26 @@
 .upload-chip { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; padding: .3rem .55rem; border-radius: .55rem; background: #eee9ef; font-size: .8rem; }
 .upload-chip span, .upload-manager li span { overflow-wrap: anywhere; }
 .upload-chip button, .upload-manager li button { cursor: pointer; }
-.upload-manager { padding: 0 1rem; max-height: 42%; overflow: auto; }
+.upload-manager { padding: 0 1rem; max-height: 35%; overflow: auto; }
 .upload-heading, .upload-manager li, .upload-folder { display: flex; align-items: center; gap: .6rem; }
-.upload-heading { position: sticky; top: 0; background: var(--paper); }
+.upload-heading { position: sticky; top: 0; gap: .15rem; background: var(--paper); }
 .upload-manager > p { color: #746c76; font-size: .86rem; padding: .25rem .65rem .65rem; }
 .upload-manager ul { padding: 0; }
-.upload-manager li { padding: .5rem 0; border-bottom: 1px solid #e8e1e9; }
+.upload-manager li { gap: 0; border-top: 1px solid #e8e1e9; font-size: .88rem; }
+.upload-manager li > button:not(.file-preview-trigger, .rail-icon) { padding: .4rem; white-space: nowrap; }
 .upload-manager li span { flex: 1; min-width: 0; }
 .upload-manager small { display: block; font-size: .75rem; color: #6b626a; }
-.upload-folder { flex: 1; padding: .65rem; border-radius: .45rem; }
-.upload-folder svg { color: var(--plum); }
-.upload-folder:hover { background: #ede8ef; }
+.upload-folder {
+  flex: 1; min-width: 0; padding: .7rem .5rem; border-radius: .5rem;
+  font-size: .93rem; font-weight: 600; color: #59436e;
+}
+.upload-folder svg { flex: none; color: var(--plum); }
+.upload-folder-label { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .55rem; }
+.upload-folder-label > span {
+  padding: .1rem .45rem; border-radius: .4rem; white-space: nowrap;
+  font-size: .73rem; font-weight: 500; background: #ede5f5; color: #684687;
+}
+.upload-folder:hover { background: #f1ebf4; }
 .image-preview-trigger { display: block; width: 100%; padding: 0; text-align: start; cursor: zoom-in; }
 .image-thumbnail { display: grid; place-items: center; background: #f2eef4; width: 100%; min-width: 0; aspect-ratio: var(--preview-ratio, 4 / 3); overflow: hidden; }
 .image-thumbnail img { width: 100%; height: 100%; object-fit: contain; }

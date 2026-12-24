@@ -1,15 +1,13 @@
 import asyncio
-from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Request, Response
-from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
 
 from filesystem_service.contracts import WorkspaceError
 from filesystem_service.images import normalize_image
 from ..auth.routes import CurrentUser
 from ..environment import ExecutionEnvironment
+from .transfer import download_headers, relay_download
 from .uploads import UploadRef, UploadScope
 
 router = APIRouter(tags=["上传文件"])
@@ -139,14 +137,22 @@ async def upload(
     return result
 
 
+@router.head(base + "/{item}")
 @router.get(base + "/{item}")
-async def download(resource: str, key: UUID, item: UUID, request: Request, user: CurrentUser):
+async def download(
+    resource: str,
+    key: UUID,
+    item: UUID,
+    request: Request,
+    user: CurrentUser,
+    preview: bool = False,
+) -> Response:
     scope = await scope_for(resource, key, request, user.id)
-    name, response = await request.app.state.sessions.uploads.resource(scope, item, "file", include_history=True)
-    return StreamingResponse(response.aiter_bytes(), media_type="application/octet-stream",
-                             headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
-                                      "X-Content-Type-Options": "nosniff"},
-                             background=BackgroundTask(response.aclose))
+    name, response = await request.app.state.sessions.uploads.resource(
+        scope, item, "file", include_history=True, method=request.method,
+        headers=download_headers(request), preview=preview,
+    )
+    return relay_download(response, name)
 
 
 @router.delete(base + "/{item}", status_code=204)

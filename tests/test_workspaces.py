@@ -95,7 +95,7 @@ async def stream(messages, info):
         yield part.content
 
 
-class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
+class WorkspaceFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.root = self.folder / "project-files"
@@ -118,6 +118,8 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.files = await app.state.workspaces.open(self.owner, UUID(self.id))
         self.directory = self.root / self.owner / self.id
 
+
+class WorkspacesTests(WorkspaceFixture):
     async def test_session_files_across_restart_owners_and_transports(self) -> None:
         first = (await self.a.post("/chat", json={"message": "新建"})).raise_for_status().json()
         sid = first["session_id"]
@@ -240,7 +242,10 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tools_seen_by_the_model_in_both_chat_transports(self):
         sandbox = AsyncMock(spec=httpx.AsyncClient)
-        file_names = {"list_directory", "read_file", "write_file", "delete_memory_file"}
+        file_names = {
+            "list_directory", "read_file", "write_file", "delete_memory_file",
+            "file_info", "read_binary", "manage_file",
+        }
         session_files = file_names - {"delete_memory_file"}
         command_names = {"run_command", "submit_command", "list_tasks", "search_tasks", "get_task_result", "cancel_task"}
         cases = (
@@ -279,11 +284,13 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.a.get(self.base + "/files")).json(), [])
         plain = (await self.a.post("/chat", json={"message": "工具"})).json()
         self.assertEqual(set(plain["reply"].split(",")), {
+            "file_info", "read_binary", "manage_file",
             "list_directory", "read_file", "write_file", "list_uploads", "read_upload", "list_images", "read_image",
         })
         self.assertEqual((await self.a.post("/chat", json={**body, "session_id": plain["session_id"]})).status_code, 409)
         bound = (await self.a.post("/chat", json={"message": "工具", "workspace_id": self.id})).json()
         self.assertEqual(set(bound["reply"].split(",")), {"read_file", "write_file", "list_directory", "delete_memory_file",
+                                                         "file_info", "read_binary", "manage_file",
                                                          "list_uploads", "read_upload", "list_images", "read_image"})
         continued = await self.a.post("/chat", json={"message": "工具", "session_id": bound["session_id"]})
         self.assertEqual(continued.json()["reply"], bound["reply"])

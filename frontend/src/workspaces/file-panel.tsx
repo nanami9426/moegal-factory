@@ -1,12 +1,15 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ArrowUp, FileText, Folder, FolderOpen, RefreshCw, X } from "lucide-react"
+import { ArrowUp, Download, FileText, Folder, FolderOpen, FolderPlus, Image, RefreshCw, X } from "lucide-react"
 import { executionNames, useAccount, type ExecutionEnvironment } from "../auth/session"
 
-import { UploadManager } from "./uploads"
+import { FileActionDialog, FileActions, type FileOperation } from "./file-actions"
+import { FilePreview } from "./file-preview"
+import { fileSize, previewFormat, usesImagePreview } from "./preview-formats"
+import { UploadManager, useTransfers } from "./uploads"
+import { fileError, listDirectory, workspaceUrl, type FileEntry, type WorkspaceUrl } from "./workspace-files"
 
-interface Entry { name: string; kind: "directory" | "file" }
-type Contents = { entries: Entry[] } | { content: string } | { error: string }
+type Contents = { entries: FileEntry[] } | { content: string } | { error: string }
 
 export function FilePanel({ workspaceId, sessionId, name, environment, revision }: {
   workspaceId: string | null
@@ -42,60 +45,123 @@ function Browser({ base, project, environment, revision }: {
   revision: string
 }) {
   const { request } = useAccount()
-  const [path, setPath] = useState("")
-  const [kind, setKind] = useState<Entry["kind"]>("directory")
+  const url = useMemo(() => workspaceUrl(base, project ? undefined : environment), [base, environment, project])
+  const [stack, setStack] = useState<FileEntry[]>([])
+  const current = stack.at(-1)
+  const path = current?.path ?? ""
   const [reload, setReload] = useState(0)
   const [data, setData] = useState<Contents | null>(null)
+  const [operation, setOperation] = useState<FileOperation | null>(null)
+  const [message, setMessage] = useState("")
+  const refresh = () => setReload(value => value + 1)
+  const transfers = useTransfers(base + "/files", { directory: path, environment, received: refresh })
+  const writable = !current || (current.role === "regular" && current.permissions.create)
   useEffect(() => {
     const controller = new AbortController()
-    async function load() {
+    const signal = controller.signal
+    async function load(): Promise<void> {
       try {
-        const route = kind === "directory" ? "files" : "file"
-        const query = new URLSearchParams({ path })
-        // 项目位置已确定。普通聊天需防止另一标签页更改偏好后显示错误位置的文件。
-        if (!project) query.set("execution_environment", environment)
-        const res = await request(base + "/" + route + "?" + query,
-          { signal: controller.signal, cache: "no-store" })
-        const value = await res.json()
-        if (!res.ok) throw new Error(typeof value.detail === "string" ? value.detail : "暂时无法读取。")
-        if (controller.signal.aborted) return
-        if (kind === "directory") {
-          // 上传原件始终通过附件 ID 管理，根目录不重复渲染网关的同名目录。
-          const entries: Entry[] = value
-          setData({ entries: path ? entries : entries.filter(item => {
-            const name = item.name.toLowerCase()
-            return name !== "user_upload" && (project || name !== "memory")
-          }) })
-        } else setData({ content: value.content })
+        if (current?.kind === "file") {
+          const response = await request(url("file", { path }), { signal, cache: "no-store" })
+          if (!response.ok) throw new Error(await fileError(response, "暂时无法读取文件。"))
+          const { content } = await response.json()
+          if (!signal.aborted) setData({ content })
+        } else {
+          const entries = await listDirectory(request, url, path, signal)
+          if (!signal.aborted) setData({ entries: project ? entries : entries.filter(item => item.role !== "memory") })
+        }
       } catch (error) {
-        if (!controller.signal.aborted) setData({ error: error instanceof Error ? error.message : "暂时无法读取。" })
+        if (!signal.aborted) setData({ error: error instanceof Error ? error.message : "暂时无法读取。" })
       }
     }
     void load()
     return () => controller.abort()
-  }, [request, base, project, environment, path, kind, revision, reload])
+  }, [request, url, project, path, current, revision, reload])
 
-  function navigate(next: string, type: Entry["kind"]) {
+  function navigate(next: FileEntry[]): void {
     setData(null)
-    setKind(type)
-    setPath(next)
+    setMessage("")
+    setStack(next)
   }
   return <>
     <div className="file-path">
       {path && <button className="rail-icon" aria-label="上一级目录"
-        onClick={() => navigate(path.split("/").slice(0, -1).join("/"), "directory")}><ArrowUp size={16} /></button>}
+        onClick={() => navigate(stack.slice(0, -1))}><ArrowUp size={16} /></button>}
       <span>{path || (project ? "项目根目录" : "对话根目录")}</span>
-      <button className="rail-icon" aria-label="刷新文件" onClick={() => setReload(v => v + 1)}><RefreshCw size={16} /></button>
+      {current?.permissions.download && <DownloadLink entry={current} url={url} />}
+      <button className="rail-icon" aria-label="刷新文件" title="刷新文件" onClick={refresh}><RefreshCw size={16} /></button>
     </div>
+    {writable && data && "entries" in data && <div className="file-toolbar">
+      <button type="button" onClick={() => setOperation({ action: "mkdir", path })}>
+        <FolderPlus size={16} />新建文件夹
+      </button>
+      {transfers.button}
+    </div>}
+    {transfers.status}
+    {message && <p role="status" className="file-message">{message}
+      <button aria-label="关闭提示" onClick={() => setMessage("")}><X size={14} /></button></p>}
     <UploadManager base={base + "/uploads"} visible={!path} defaultExpanded={!project}
+      onCopy={file => setOperation({ action: "copy", uploadId: file.id, path: "user_upload/" + file.name })}
       environment={environment} revision={revision + "/" + reload} />
     <div className="file-body">
       {!data ? <p role="status">正在读取…</p> : "error" in data ? <p role="alert">{data.error}</p>
         : "content" in data ? <pre aria-label="文件正文">{data.content}</pre>
-        : data.entries.length ? <ul>{data.entries.map(entry => <li key={entry.name}>
-          <button onClick={() => navigate(path ? path + "/" + entry.name : entry.name, entry.kind)}>
-            {entry.kind === "directory" ? <Folder size={17} /> : <FileText size={17} />}{entry.name}
-          </button></li>)}</ul> : <p>{path ? "目录为空" : "暂无其他文件"}</p>}
+        : data.entries.length ? <ul>{data.entries.map(entry =>
+          <FileRow key={entry.name} entry={entry} url={url} open={() => navigate([...stack, entry])}
+            choose={setOperation} />)}</ul> : <p>{path ? "目录为空" : "暂无其他文件"}</p>}
     </div>
+    {operation && <FileActionDialog operation={operation} url={url} onClose={result => {
+      setOperation(null)
+      if (result) { setMessage(result); refresh() }
+    }} />}
   </>
+}
+
+function DownloadLink({ entry, url }: { entry: FileEntry; url: WorkspaceUrl }) {
+  return <a className="rail-icon" aria-label={"下载 " + entry.name} title="下载"
+    download={entry.name} href={url("download", { path: entry.path })}><Download /></a>
+}
+
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+})
+
+function details(entry: FileEntry): string {
+  const extension = entry.name.includes(".") ? entry.name.split(".").pop()?.toUpperCase() : ""
+  const type = entry.kind === "directory" ? "文件夹" : extension || entry.media_type || "文件"
+  const time = entry.modified_at ? Date.parse(entry.modified_at) : NaN
+  const p = entry.permissions
+  const access = entry.role === "memory" ? "记忆 · 只读"
+    : !p.read ? "不可预览" : p.rename || p.move || p.delete || p.create ? "" : "只读"
+  return [type, access, entry.size != null && fileSize(entry.size), Number.isFinite(time) && dateFormat.format(time)]
+    .filter(Boolean).join(" · ")
+}
+
+function FileRow({ entry, url, open, choose }: {
+  entry: FileEntry
+  url: WorkspaceUrl
+  open: () => void
+  choose: (operation: FileOperation) => void
+}) {
+  const format = previewFormat(entry.name)
+  const directory = entry.kind === "directory"
+  // 小文本保留原来的目录内阅读，较长文本通过下载接口分段预览。
+  const image = usesImagePreview(entry)
+  const inline = directory || (!image && (entry.size ?? 0) <= 256 * 1024 &&
+    (format.kind === "text" || (format.kind === "unsupported" && (!entry.name.includes(".") || entry.media_type?.startsWith("text/")))))
+  const Icon = directory ? Folder : image || format.kind === "image" ? Image : FileText
+  const preview = image ? url("image", { path: entry.path }) : url("download", { path: entry.path, preview: "true" })
+  const meta = details(entry)
+  const title = <>
+    <Icon size={17} />
+    <span>{entry.name}<small title={entry.media_type ?? undefined}>{meta}</small></span>
+  </>
+  return <li className="file-row">
+    {inline || !entry.permissions.read
+      ? <button className="file-name" aria-label={entry.name} aria-description={meta}
+          disabled={!entry.permissions.read} onClick={open}>{title}</button>
+      : <FilePreview file={entry} label={entry.name} endpoint={preview} original={false}>{title}</FilePreview>}
+    {entry.permissions.download && <DownloadLink entry={entry} url={url} />}
+    <FileActions entry={entry} choose={choose} />
+  </li>
 }

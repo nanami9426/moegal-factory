@@ -10,14 +10,16 @@ from threading import Lock
 from uuid import UUID
 from weakref import WeakValueDictionary
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .contracts import DirectoryEntry, FileVersion, Kind, TextFile, WorkspaceError
+from .binary import binary_response, file_info, list_files
+from .contracts import DirectoryEntry, FileInfo, FileOperation, FileVersion, Kind, TextFile, WorkspaceError
 from .config import Settings
 from .files import WorkspaceFiles, file_errors, safe_stat
 from .local import LocalStorage
+from .operations import operate, upload_file
 from .uploads import migrate_names, upload_folder, upload_router
 
 
@@ -75,7 +77,7 @@ def create_app(
 
     @api.get("/health")
     def health():
-        return {"service": "filesystem", "capabilities": ["session_workspaces"]}
+        return {"service": "filesystem", "capabilities": ["session_workspaces", "workspace_files"]}
 
     locks: WeakValueDictionary[tuple[Kind, UUID, UUID], Lock] = WeakValueDictionary()
     registry_lock = Lock()
@@ -160,6 +162,7 @@ def create_app(
                 files.check_active()
             yield
 
+    api.state.workspace = workspace
     api.state.upload_scope = upload_scope
     api.include_router(upload_router(storage))
 
@@ -215,15 +218,43 @@ def create_app(
             return remove(kind, owner, scope)
 
         @api.get(base + "/files")
-        def listing(owner: UUID, scope: UUID, path: str = "") -> list[DirectoryEntry]:
+        def listing(
+            owner: UUID,
+            scope: UUID,
+            path: str = "",
+            details: bool = False,
+        ) -> list[FileInfo] | list[DirectoryEntry]:
             files = workspace(owner, scope, kind)
             try:
+                if details:
+                    return list_files(files, path)
                 return files.list_directory(path)
             except WorkspaceError as exc:
                 # 仅打开普通聊天面板时不必创建工作目录或申请配额。
                 if exc.status == 404 and kind == "session" and path in {"", "."}:
                     return []
                 raise
+
+        @api.get(base + "/file-info")
+        def info(owner: UUID, scope: UUID, path: str) -> FileInfo:
+            return file_info(workspace(owner, scope, kind), path)
+
+        @api.head(base + "/download")
+        @api.get(base + "/download")
+        def download(
+            owner: UUID, scope: UUID, path: str, request: Request, preview: bool = False,
+        ) -> Response:
+            return binary_response(workspace(owner, scope, kind), path, request, preview=preview)
+
+        @api.post(base + "/file-operations", status_code=204)
+        def change(owner: UUID, scope: UUID, body: FileOperation) -> Response:
+            operate(workspace(owner, scope, kind), body)
+            return Response(status_code=204)
+
+        @api.post(base + "/files", status_code=201)
+        async def upload(owner: UUID, scope: UUID, path: str, size: int, request: Request) -> Response:
+            await upload_file(workspace(owner, scope, kind), path, size, request)
+            return Response(status_code=201)
 
         @api.get(base + "/file")
         def read(owner: UUID, scope: UUID, path: str) -> TextFile:

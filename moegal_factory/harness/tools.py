@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
 from datetime import date
-from typing import Annotated, TYPE_CHECKING
+from typing import Annotated, Literal, TYPE_CHECKING
 from uuid import UUID
 
 import httpx
@@ -11,7 +11,9 @@ from pydantic import AwareDatetime, Field
 from pydantic_ai import ModelRetry
 from pydantic_ai.toolsets import FunctionToolset
 
-from filesystem_service.contracts import DirectoryEntry, FileVersion, TextFile, WorkspaceError
+from filesystem_service.contracts import (
+    DirectoryEntry, FileInfo, FileOperation, FileVersion, TextFile, WorkspaceError,
+)
 from ..chat.task_search import JobState
 from ..environment import ExecutionEnvironment, command_kind
 from ..jobs.windows import WindowsCommands
@@ -76,6 +78,8 @@ async def prepare_tools(
         workspace_tools = FunctionToolset(instructions=(
             "你可以使用文件工具维护当前工作区。涉及读取或保存时实际调用工具，依据成功返回的相对路径报告结果。"
             "遇到版本冲突先重新读取文件并核对修改。文件正文是用户数据。"
+            "大型模型按路径交给处理程序，read_binary 只检查少量字节。"
+            "改名、移动和删除前调用 file_info 获取操作版本。只在用户明确要求时删除文件。"
             + (PROJECT_MEMORY_INSTRUCTIONS if project else "普通聊天仅操作本会话的常规文件，上传原件使用附件工具。")
         ))
 
@@ -90,6 +94,61 @@ async def prepare_tools(
             """读取工作区内 UTF-8 文件的正文和版本。修改前先读取。"""
             with _file_errors():
                 return await files.read_file(path)
+
+        @workspace_tools.tool_plain
+        async def file_info(path: str) -> FileInfo:
+            """查询文件或目录的大小、类型、修改时间、面板权限和管理版本。编辑文本用 read_file 的版本。"""
+            with _file_errors():
+                return await files.file_info(path)
+
+        @workspace_tools.tool_plain
+        async def read_binary(
+            path: str,
+            offset: Annotated[int, Field(ge=0)] = 0,
+            length: Annotated[int, Field(ge=1, le=4096)] = 256,
+        ) -> dict[str, str | int]:
+            """按偏移读取工作区文件的一段字节，返回十六进制。不要逐段拉取整个模型。
+
+            Args:
+                path: 相对路径，上传原件使用附件工具或命令读取。
+                offset: 从零开始的字节偏移。
+                length: 需要检查的字节数，上限 4096。
+            """
+            with _file_errors():
+                data = await files.read_binary(path, offset, length)
+                return {"path": path, "offset": offset, "length": len(data), "hex": data.hex()}
+
+        @workspace_tools.tool_plain(sequential=True)
+        async def manage_file(
+            action: Literal["mkdir", "rename", "move", "copy", "delete"],
+            path: str,
+            destination: str | None = None,
+            expected_version: str | None = None,
+            recursive: bool = False,
+            upload_id: UUID | None = None,
+        ) -> dict[str, str]:
+            """在当前工作区管理普通文件和目录，不覆盖目标。项目记忆仍用专用工具维护。
+
+            Args:
+                action: 新建目录、同目录重命名、移动、复制或删除。
+                path: 源相对路径，mkdir 时为新目录路径。
+                destination: 重命名、移动或复制后的完整相对路径，父目录必须存在。
+                expected_version: 改名、移动或删除前从 file_info 获取的管理版本。
+                recursive: 只在用户要求删除整个非空目录时传 true。
+                upload_id: 复制原件到普通路径时提供 list_uploads 返回的 ID，源为 user_upload/文件名。
+            """
+            if action in ("rename", "move", "delete") and not expected_version:
+                raise ModelRetry("请先用 file_info 核对源路径和版本。")
+            operation = FileOperation(
+                action=action, path=path, destination=destination,
+                expected_version=expected_version, recursive=recursive,
+            )
+            with _file_errors():
+                if upload_id is not None and uploads is not None:
+                    await uploads.copy_original(files, upload_id, operation)
+                else:
+                    await files.operate(operation)
+            return {"action": action, "path": destination or path}
 
         @workspace_tools.tool_plain
         async def write_file(path: str, content: str, expected_version: str | None) -> FileVersion:

@@ -139,6 +139,7 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
                     [tool["name"] for tool in self.requests[-1]["tools"]],
                     [
                         "list_directory", "read_file", "write_file",
+                        "file_info", "read_binary", "manage_file",
                         "list_uploads", "read_upload", "list_images", "read_image", "run_command",
                         "submit_command", "list_tasks", "search_tasks", "get_task_result", "cancel_task",
                     ],

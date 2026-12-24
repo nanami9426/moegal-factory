@@ -23,6 +23,8 @@
 | 启用条件 | 工具 | 调用去向 |
 | --- | --- | --- |
 | 当前环境已接入文件服务 | `list_directory`、`read_file`、`write_file` | 普通聊天和项目都能读写工作区文本，修改时传入上次读取的版本。上传原件只读。[文件写入示例](../filesystem/README.md#两个聊天同时修改怎么办) |
+| 当前环境已接入文件服务 | `file_info`、`read_binary` | 查询大小、类型和管理版本，按偏移读取最多 4096 字节，返回十六进制。[读取模型文件头](../filesystem/README.md#文件信息与大文件下载) |
+| 当前环境已接入文件服务 | `manage_file` | 组织普通文件和目录，支持从上传区复制原件。改名、移动或删除要传 `file_info` 的版本。操作回执进入[中断恢复](../../../moegal_factory/chat/recovery.py)。[参数示例](../filesystem/README.md#文件和目录操作) |
 | 会话已绑定项目并通过归属检查 | `delete_memory_file` | 仅删除 `memory/` 内的单个文本文件，删除前要核对版本。[项目记忆](memory.md) |
 | Harness 已连接上传服务（包括暂时没有原件） | `list_uploads`、`read_upload` | 按当前归属列出原件，无原件时返回空列表；按 ID 和字节位置分段读取时仍核对归属。[附件读取示例](../filesystem/uploads.md#按-id-读取原件) |
 | 所有聊天模型 | `list_images` | 按页列出本会话的图号、轮次、附件 ID、快照及删除标记。 |

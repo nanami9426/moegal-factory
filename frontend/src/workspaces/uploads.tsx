@@ -1,30 +1,38 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import "./uploads.css"
-import { ChevronDown, ChevronRight, Download, Folder, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
+import { ChevronDown, ChevronRight, Copy, Download, FilePlus2, FolderUp, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
 import { useAccount, type ExecutionEnvironment } from "@/auth/session"
 import type { UploadRef } from "@/chat/session"
+import { FilePreview } from "./file-preview"
+import { fileSize } from "./preview-formats"
+import { joinPath } from "./workspace-files"
 
-export function fileSize(bytes: number) {
-  if (bytes < 1024) return bytes + " B"
-  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + " GiB"
-  return bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + " KiB" : (bytes / 1024 ** 2).toFixed(1) + " MiB"
+export { fileSize }
+
+interface Transfer {
+  key: string
+  file: File
+  progress: number
+  error?: string
+  environment?: ExecutionEnvironment
+  directory?: string
 }
 
-interface Transfer { key: string; file: File; progress: number; error?: string; environment?: ExecutionEnvironment }
+type Destination = { workspaceId?: string | null; environment?: ExecutionEnvironment } & (
+  | { directory?: undefined; received: (ref: UploadRef, laterIds: string[]) => void }
+  | { directory: string; received: () => void }
+)
 
 /**
- * 将输入框草稿或文件面板中的原件上传到当前工作区。
- * @param endpoint 上传接口地址。
- * @param received 保存上传成功的文件和选择顺序。
- * @param destination 上传时预期的环境，项目聊天草稿还带上项目编号。
+ * 以原始文件流上传草稿、上传原件或直接向指定目录添加文件。
+ *
+ * Args:
+ *   endpoint: 上传接口地址。
+ *   destination: 预期环境、项目或目录及上传成功后的回调。目录上传没有原件 ID。
  */
-export function useTransfers(
-  endpoint: string,
-  received: (ref: UploadRef, laterIds: string[]) => void,
-  destination: { workspaceId?: string | null; environment?: ExecutionEnvironment },
-) {
-  const { workspaceId, environment } = destination
+export function useTransfers(endpoint: string, destination: Destination) {
+  const { workspaceId, environment, directory } = destination
   const { user } = useAccount()
   const [transfers, setTransfers] = useState<Transfer[]>([])
   const requests = useRef(new Map<string, XMLHttpRequest>())
@@ -49,9 +57,9 @@ export function useTransfers(
     setTransfers(items => items.filter(item => item.key !== key))
     clearFinishedOrder()
   }
-  function start(file: File, key = crypto.randomUUID() as string, target = environment) {
-    if (!order.current.includes(key)) order.current.push(key)
-    const entry = { key, file, progress: 0, environment: target }
+  function start(file: File, key = crypto.randomUUID() as string, target = environment, folder = directory) {
+    if (folder == null && !order.current.includes(key)) order.current.push(key)
+    const entry = { key, file, progress: 0, environment: target, directory: folder }
     setTransfers(items => [...items.filter(item => item.key !== key), entry])
     const update = (change: Partial<Transfer>) => setTransfers(items => items.map(t => t.key === key ? { ...t, ...change } : t))
     if (!environment) { update({ error: "尚未确认上传位置，请稍后重试。" }); return }
@@ -62,7 +70,10 @@ export function useTransfers(
     }
     const req = new XMLHttpRequest()
     requests.current.set(key, req)
-    const query = new URLSearchParams({ name: file.name, size: String(file.size) })
+    const query = new URLSearchParams({ size: String(file.size) })
+    // 上传期间切换目录不改变目标，重试也写回选择文件时的目录。
+    if (folder != null) query.set("path", joinPath(folder, file.name))
+    else query.set("name", file.name)
     if (workspaceId) query.set("workspace_id", workspaceId)
     // 让服务端在写入前核对位置，避免另一个标签页切换偏好后误传到另一端。
     query.set("execution_environment", environment)
@@ -74,14 +85,17 @@ export function useTransfers(
     req.onerror = () => { requests.current.delete(key); update({ error: "上传中断。" }) }
     req.onload = () => {
       requests.current.delete(key)
-      if (req.status >= 200 && req.status < 300 && typeof req.response?.id === "string") {
+      if (req.status >= 200 && req.status < 300 && destination.directory != null) {
+        destination.received()
+        setTransfers(items => items.filter(item => item.key !== key))
+      } else if (req.status >= 200 && req.status < 300 && typeof req.response?.id === "string") {
         const index = order.current.indexOf(key)
         if (index < 0) return
         // 成功的原件立即持久化到标签页，较早的上传完成时插到较晚的原件之前。
         // 即使其他上传尚未完成就刷新，已上传的草稿也不会丢失。
         const later = order.current.slice(index + 1).flatMap(id => completed.current.get(id) ?? [])
         completed.current.set(key, req.response.id)
-        received(req.response, later)
+        destination.received(req.response, later)
         setTransfers(items => items.filter(item => item.key !== key))
         clearFinishedOrder()
       } else update({ error: typeof req.response?.detail === "string" ? req.response.detail : "上传失败。" })
@@ -100,18 +114,20 @@ export function useTransfers(
     drag: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() },
     button: <>
       {/* 确认目标后才挂载文件选择器，位置改变时使旧的选择操作失效。 */}
-      {environment && <input key={workspaceId ?? environment} hidden ref={picker} type="file" multiple
-        aria-label="选择上传文件" onChange={e => {
+      {environment && <input key={directory ?? workspaceId ?? environment} hidden ref={picker} type="file" multiple
+        aria-label={directory == null ? "选择上传文件" : "选择要添加的文件"} onChange={e => {
           for (const file of Array.from(e.target.files ?? [])) start(file)
           e.target.value = ""
         }} />}
-      <button className="rail-icon upload-trigger" type="button" disabled={!environment}
+      {directory != null ? <button type="button" onClick={() => picker.current?.click()} title="上传到当前目录">
+        <FilePlus2 size={16} />添加文件
+      </button> : <button className="rail-icon upload-trigger" type="button" disabled={!environment}
         title={environment ? "上传文件" : "尚未确认上传位置"} aria-label="上传文件"
-        onClick={() => picker.current?.click()}><Paperclip size={17} /></button>
+        onClick={() => picker.current?.click()}><Paperclip size={17} /></button>}
     </>,
     status: transfers.length > 0 && <div className="upload-chips" aria-live="polite">{transfers.map(t =>
-      <span className="upload-chip" key={t.key}><span>{t.file.name} · {fileSize(t.file.size)} · {t.error ?? t.progress + "%"}</span>
-        {t.error && <button type="button" title="重试上传" onClick={() => start(t.file, t.key, t.environment)}><RotateCcw size={14} /></button>}
+      <span className="upload-chip" key={t.key}><span>{joinPath(t.directory ?? "", t.file.name)} · {fileSize(t.file.size)} · {t.error ?? t.progress + "%"}</span>
+        {t.error && <button type="button" title="重试上传" onClick={() => start(t.file, t.key, t.environment, t.directory)}><RotateCcw size={14} /></button>}
         <button type="button" aria-label={"移除 " + t.file.name} onClick={() => remove(t.key)}><X size={14} /></button></span>)}</div>,
   }
 }
@@ -180,12 +196,13 @@ export function ImageThumbnail({ file, endpoint, fallback, caption }: {
   </>
 }
 
-export function UploadManager({ base, revision, environment, visible, defaultExpanded }: {
+export function UploadManager({ base, revision, environment, visible, defaultExpanded, onCopy }: {
   base: string
   revision: string
   environment: ExecutionEnvironment
   visible: boolean
   defaultExpanded: boolean
+  onCopy: (file: UploadRef) => void
 }) {
   const { request } = useAccount()
   const [expanded, setExpanded] = useState(defaultExpanded)
@@ -193,7 +210,7 @@ export function UploadManager({ base, revision, environment, visible, defaultExp
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
   const [deleting, setDeleting] = useState<string | null>(null)
-  const transfers = useTransfers(base, () => setReload(n => n + 1), { environment })
+  const transfers = useTransfers(base, { received: () => setReload(n => n + 1), environment })
   useEffect(() => {
     if (!visible || !expanded) return
     const abort = new AbortController()
@@ -223,7 +240,9 @@ export function UploadManager({ base, revision, environment, visible, defaultExp
     <div className="upload-heading">
       <button className="upload-folder" type="button" aria-expanded={expanded}
         onClick={() => { setDeleting(null); setExpanded(!expanded) }}>
-        <Folder size={17} />user_upload/{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        <FolderUp size={18} />
+        <span className="upload-folder-label">user_upload <span>上传原件</span></span>
+        {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
       </button>
       {expanded && transfers.button}
       {expanded && <button className="rail-icon" type="button" aria-label="刷新上传文件"
@@ -232,10 +251,17 @@ export function UploadManager({ base, revision, environment, visible, defaultExp
     {transfers.status}
     {expanded && error && <p role="alert">{error}</p>}
     {expanded && items.length === 0 && !error && <p>暂无上传文件</p>}
-    {expanded && <ul>{items.map(item => <li key={item.id}><span>{item.name}<small>{fileSize(item.size)}</small></span>
-      <a href={base + "/" + item.id} download={item.name} aria-label={"下载 " + item.name}><Download size={16} /></a>
+    {expanded && <ul>{items.map(item => <li key={item.id}>
+      <FilePreview file={item} endpoint={base + "/" + item.id}>
+        <span>{item.name}<small>{fileSize(item.size)} · 原件</small></span>
+      </FilePreview>
+      <a className="rail-icon" href={base + "/" + item.id} download={item.name}
+        aria-label={"下载 " + item.name} title="下载原件"><Download size={16} /></a>
+      {deleting !== item.id && <button className="rail-icon" type="button" aria-label={"复制 " + item.name}
+        title="复制到工作区" onClick={() => onCopy(item)}><Copy size={16} /></button>}
       {deleting === item.id ? <><button type="button" onClick={() => void remove(item)}>确认删除</button>
         <button type="button" onClick={() => setDeleting(null)}>取消</button></> :
-        <button type="button" aria-label={"删除 " + item.name} onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>}
+        <button className="rail-icon" type="button" title="删除原件" aria-label={"删除 " + item.name}
+          onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>}
   </section>
 }

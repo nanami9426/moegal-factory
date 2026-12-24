@@ -2,6 +2,12 @@ const officeFormats = ["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "csv"
 export type OfficeFormat = typeof officeFormats[number]
 export type OfficePreviewResult = { html: string } | { failed: true }
 
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return bytes + " B"
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + " GiB"
+  return bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + " KiB" : (bytes / 1024 ** 2).toFixed(1) + " MiB"
+}
+
 const textFormats = new Set(
   "txt md markdown log json jsonl xml html htm css js jsx ts tsx py toml ini cfg yaml yml sh sql c h cpp hpp java rs go tsv".split(" "),
 )
@@ -16,6 +22,11 @@ type PreviewFormat =
   | { kind: "office"; extension: OfficeFormat }
   | { kind: "pdf" | "image" | "audio" | "video"; mime: string }
   | { kind: "text" | "unsupported" }
+
+export function usesImagePreview(file: { name: string; media_type?: string | null }): boolean {
+  return /\.(?:jpe?g|png|gif|webp)$/i.test(file.name) ||
+    /^image\/(jpeg|png|gif|webp)$/i.test(file.media_type ?? "")
+}
 
 export function previewFormat(name: string): PreviewFormat {
   const extension = name.includes(".") ? name.split(".").pop()!.toLowerCase() : ""

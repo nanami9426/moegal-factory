@@ -6,7 +6,6 @@ from pydantic import BaseModel, StringConstraints
 
 from ..auth.routes import CurrentUser
 from ..environment import ExecutionEnvironment
-from filesystem_service.contracts import DirectoryEntry, TextFile
 from .store import Workspace
 
 router = APIRouter(prefix="/workspaces", tags=["项目"])
@@ -34,15 +33,3 @@ async def create_workspace(body: CreateWorkspace, request: Request, user: Curren
 async def remove_workspace(workspace_id: UUID, request: Request, user: CurrentUser) -> Response:
     await request.app.state.sessions.delete_workspace(workspace_id, user.id)
     return Response(status_code=204)
-
-
-@router.get("/{workspace_id}/files")
-async def list_directory(workspace_id: UUID, request: Request, user: CurrentUser, path: str = "") -> list[DirectoryEntry]:
-    files = await request.app.state.workspaces.open(user.id, workspace_id)
-    return await files.list_directory(path)
-
-
-@router.get("/{workspace_id}/file")
-async def read_file(workspace_id: UUID, path: str, request: Request, user: CurrentUser) -> TextFile:
-    files = await request.app.state.workspaces.open(user.id, workspace_id)
-    return await files.read_file(path)

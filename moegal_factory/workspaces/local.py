@@ -1,8 +1,7 @@
-"""使用进程内文件服务访问 Windows 工作目录，不启动额外的监听端口。"""
+"""本机工作区通过进程内文件服务读写。下载直接消费受检句柄，避免 ASGITransport 整包缓冲。"""
 
-import os
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import BinaryIO
@@ -12,30 +11,33 @@ import httpx
 from anyio import to_thread
 
 from filesystem_service.app import create_app
+from filesystem_service.binary import open_binary, prepare_download, read_chunks
+from filesystem_service.contracts import Kind
+from filesystem_service.files import WorkspaceFiles
 from filesystem_service.local import LocalStorage
 from filesystem_service.uploads import open_local_upload
 
 
-class _OriginalStream(httpx.AsyncByteStream):
-    """分块读取持有的原件句柄，读完、读取出错和提前退出都会关闭。
+class _FileStream(httpx.AsyncByteStream):
+    """从已定位的文件句柄分块读取，支持提前结束下载。
 
     Args:
         stream: 已通过文件服务路径检查的只读文件句柄。
+        length: 此次响应的实际字节数，范围请求可能只读文件的一部分。
     """
 
-    def __init__(self, stream: BinaryIO) -> None:
+    def __init__(self, stream: BinaryIO, length: int) -> None:
         self._stream = stream
-        self.size = os.fstat(stream.fileno()).st_size
+        self.length = length
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
+        if not self.length:
+            return
         try:
-            remaining = self.size
-            while remaining:
-                data = await to_thread.run_sync(self._stream.read, min(remaining, 64 * 1024))
-                if not data:
-                    raise httpx.ReadError("本机文件在下载时被截断。")
-                remaining -= len(data)
+            async for data in read_chunks(self._stream, self.length):
                 yield data
+        except OSError as error:
+            raise httpx.ReadError("本机文件传输中断。") from error
         finally:
             await self.aclose()
 
@@ -44,15 +46,22 @@ class _OriginalStream(httpx.AsyncByteStream):
 
 
 class LocalClient(httpx.AsyncClient):
-    """本机文件客户端，普通操作复用进程内接口，下载绕开 ASGI 响应整包缓冲。
+    """本机文件适配器与进程内的网关共用工作区锁和文件校验。
 
     Args:
         root: 与本机文件服务共享的存储根目录。
         transport: 连接该服务实例的 ASGI 传输层。
         token: 进程内请求的随机凭证。
+        workspace: 本机文件服务创建工作区对象的工厂。
     """
 
-    def __init__(self, root: Path, transport: httpx.ASGITransport, token: str) -> None:
+    def __init__(
+        self,
+        root: Path,
+        transport: httpx.ASGITransport,
+        token: str,
+        workspace: Callable[[UUID, UUID, Kind], WorkspaceFiles],
+    ) -> None:
         super().__init__(
             transport=transport,
             base_url="http://workspace.local",
@@ -60,24 +69,46 @@ class LocalClient(httpx.AsyncClient):
             trust_env=False,
         )
         self._storage = LocalStorage(root)
+        self._workspace = workspace
 
-    async def download(self, kind: str, owner: UUID, scope: UUID, name: str) -> httpx.Response:
-        """持行锁时打开原件，返回与远端下载相同的异步响应。
+    async def download(
+        self,
+        kind: Kind,
+        owner: UUID,
+        scope: UUID,
+        name: str,
+        *,
+        original: bool = True,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        preview: bool = False,
+    ) -> httpx.Response:
+        """通过文件服务的句柄与范围检查构造本机分块响应。
 
         Args:
             kind: 已鉴权的普通聊天或项目。
             owner: 账号编号。
             scope: 会话或项目编号。
-            name: 原件记录中的文件名。
+            name: 上传记录的名称或工作区相对路径。
+            original: 是否通过已鉴权的附件 ID 读取原件。
+            method: GET 或仅查询元数据的 HEAD。
+            headers: 请求的字节范围和续传条件。
+            preview: 是否限制预览响应大小。
         """
-        file = await to_thread.run_sync(open_local_upload, self._storage, kind, owner, scope, name)
+        def open_file() -> BinaryIO:
+            if original:
+                return open_local_upload(self._storage, kind, owner, scope, name)
+            return open_binary(self._workspace(owner, scope, kind), name)
+
+        file = await to_thread.run_sync(open_file)
         try:
-            stream = _OriginalStream(file)
+            request = self.build_request(method, "/download", headers=headers)
+            result = prepare_download(file, name, request.headers, method=method, preview=preview)
+            if not result.length:
+                file.close()
             return httpx.Response(
-                200,
-                request=self.build_request("GET", f"/uploads/{kind}/{owner}/{scope}/file", params={"name": name}),
-                headers={"Content-Type": "application/octet-stream", "Content-Length": str(stream.size)},
-                stream=stream,
+                result.status_code, request=request, headers=result.headers,
+                stream=_FileStream(file, result.length),
             )
         except BaseException:
             file.close()
@@ -92,11 +123,11 @@ async def local_client(root: Path) -> AsyncIterator[LocalClient]:
         root: 本机工作目录的根路径，须与 Windows 命令执行器使用同一配置。
 
     Yields:
-        通过 ASGI 直接调用本地文件服务的客户端，不发出网络请求。
+        使用进程内文件服务的客户端，不发出网络请求。
     """
     token = secrets.token_urlsafe()
     service = create_app(root, token, local=True)
     async with service.router.lifespan_context(service), LocalClient(
-        root, httpx.ASGITransport(app=service), token,
+        root, httpx.ASGITransport(app=service), token, service.state.workspace,
     ) as client:
         yield client

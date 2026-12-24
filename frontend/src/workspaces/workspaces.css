@@ -50,15 +50,52 @@ button.project-choice { max-width: min(16rem, 40%); }
 }
 .file-path, .project-files header { display: flex; align-items: center; gap: .45rem; }
 .file-trigger { margin-left: auto; }
-.project-files { position: fixed; z-index: 50; inset: 0 0 0 auto; width: min(30rem, 100vw); display: flex; flex-direction: column; background: var(--paper); border-left: 1px solid #dfd9dd; box-shadow: -8px 0 36px #3024391c; }
+.project-files { position: fixed; z-index: 50; inset: 0 0 0 auto; width: min(32rem, 100vw); display: flex; flex-direction: column; background: var(--paper); border-left: 1px solid #dfd9dd; box-shadow: -8px 0 36px #3024391c; }
 .project-files header { padding: 1rem 1.2rem; justify-content: space-between; border-bottom: 1px solid #e6e0e3; }
 .project-files header div, .file-path span { min-width: 0; overflow-wrap: anywhere; }
 .project-files h2 { font-size: 1.12rem; font-weight: 600; }
 .project-files header span, .file-body > p { color: #746c76; font-size: .86rem; }
-.file-path { margin: .65rem 1rem; font-size: .86rem; }
-.file-path span { flex: 1; }
-.file-body { flex: 1; overflow: auto; padding: 0 1rem 1rem; }
-.file-body li button { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .65rem; border-radius: .45rem; overflow-wrap: anywhere; text-align: left; }
-.file-body li button:hover { background: #ede8ef; }
-.file-body svg { flex-shrink: 0; color: var(--plum); }
+.file-path { margin: .55rem 1rem; font-size: .9rem; font-weight: 550; }
+.file-path span { flex: 1; max-height: 12dvh; overflow: auto; }
+.file-toolbar, .file-toolbar button, .file-row, .file-message, .folder-picker button, .folder-picker > div {
+  display: flex; align-items: center;
+}
+.file-toolbar { gap: .5rem; margin: 0 1rem .65rem; }
+.file-toolbar button {
+  justify-content: center; gap: .4rem; padding: .5rem .7rem; color: var(--plum); font-size: .86rem;
+  background: #eee9f1; border-radius: .55rem;
+}
+.file-toolbar button:hover { background: #e6deeb; }
+.file-message { justify-content: space-between; gap: .5rem; margin: 0 1rem .4rem; color: var(--plum); font-size: .82rem; overflow-wrap: anywhere; }
+.file-message button { padding: .4rem; }
+.project-files > .upload-chips, .file-message { max-height: 14dvh; margin-inline: 1rem; overflow: auto; }
+.file-body { flex: 1; min-height: 0; overflow: auto; padding: 0 1rem 1rem; }
+.file-body > p { padding: .65rem; }
+.file-body > [role=alert], .upload-manager > [role=alert] { color: #9d433b; }
+.file-row { border-top: 1px solid #ebe6ea; }
+.file-row .file-name, .project-files .file-preview-trigger {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: .65rem; padding: .7rem .5rem;
+  text-align: left; overflow-wrap: anywhere; border-radius: .5rem; font-size: .93rem;
+}
+.file-row .file-name:disabled { color: #79727d; }
+.file-row .file-name:not(:disabled):hover, .project-files .file-preview-trigger:hover { background: #ede8ef; }
+.file-row svg { flex-shrink: 0; color: var(--plum); }
+.file-row small { display: block; margin-top: .1rem; color: #746c76; font-size: .75rem; font-weight: 400; }
 .file-body pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: .88rem; line-height: 1.6; }
+.file-menu [role=menuitem] { gap: .55rem; padding: .55rem .7rem; }
+.file-menu [role=menuitem][data-highlighted], .folder-picker button:hover { background: #f1ebf4; }
+.file-menu [data-variant=destructive] { color: #9d433b; }
+.file-dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.file-destination { margin-top: .6rem; }
+.file-destination > button { float: right; margin-left: .65rem; padding: .15rem 0; color: var(--plum); font-size: .86rem; text-decoration: underline; }
+.file-destination p { font-size: .82rem; }
+.folder-picker { clear: both; margin-top: .65rem; max-height: 24dvh; overflow: auto; border-radius: .5rem; border: 1px solid #e3dce5; }
+.folder-picker > div { position: sticky; top: 0; background: #f5f1f6; }
+.folder-picker span { flex: 1; overflow-wrap: anywhere; font-size: .85rem; padding: .4rem; }
+.folder-picker button { gap: .45rem; padding: .5rem; font-size: .85rem; color: var(--plum); }
+.folder-picker > button { width: 100%; overflow-wrap: anywhere; text-align: left; }
+.folder-picker > p { padding: .6rem; }
+@media (max-width: 767px) {
+  .file-toolbar button { flex: 1; min-height: 2.6rem; }
+  .file-menu [role=menuitem], .folder-picker button { min-height: 2.75rem; }
+}

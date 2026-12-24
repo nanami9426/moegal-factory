@@ -3,9 +3,8 @@ import { Dialog } from "@base-ui/react/dialog"
 import { FileText, X } from "lucide-react"
 
 import { useAccount } from "@/auth/session"
-import { previewFormat, type OfficePreviewResult } from "./preview-formats"
-import { fileSize } from "./uploads"
-import type { UploadRef } from "@/chat/session"
+import { fileSize, previewFormat, usesImagePreview, type OfficePreviewResult } from "./preview-formats"
+import { fileError } from "./workspace-files"
 
 type Preview =
   | { kind: "text"; text: string; truncated: boolean }
@@ -14,6 +13,8 @@ type Preview =
   | { kind: "notice"; message: string }
 
 const textLimit = 1024 * 1024
+const binaryLimit = 32 * 1024 * 1024
+const tooLarge = "此文件超过 32 MiB 预览上限，请下载后查看。"
 const unsupported = "暂不支持此文件格式的预览。"
 const failed = "无法预览此文件，请检查原件或重新打开预览。"
 
@@ -44,31 +45,70 @@ async function officeDocument(fragment: string): Promise<string> {
     </style></head><body>${clean}</body></html>`
 }
 
-async function readTextPreview(blob: Blob): Promise<Extract<Preview, { kind: "text" }>> {
+/**
+ * 原件接口可能不支持 Range。即使没有 Content-Length，也限制读取量并取消剩余响应。
+ *
+ * Args:
+ *   response: 下载接口的成功响应。
+ *   text: 文本允许截断，其他格式必须完整读取。
+ */
+async function previewBytes(response: Response, text: boolean): Promise<Blob> {
+  const limit = text ? textLimit + 1 : binaryLimit
+  const reader = response.body?.getReader()
+  if (!reader) return new Blob()
+  const chunks: BlobPart[] = []
+  let size = 0
+  try {
+    if (!text && Number(response.headers.get("content-length")) > limit) throw new RangeError(tooLarge)
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (size + value.length > limit && !text) throw new RangeError(tooLarge)
+      chunks.push(value.slice(0, limit - size))
+      size += value.length
+      if (text && size >= limit) break
+    }
+    return new Blob(chunks)
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+
+async function readTextPreview(blob: Blob, size: number | null): Promise<Extract<Preview, { kind: "text" }>> {
   const bytes = new Uint8Array(await blob.slice(0, textLimit).arrayBuffer())
   let encoding = "utf-8"
   if (bytes[0] === 255 && bytes[1] === 254) encoding = "utf-16le"
   if (bytes[0] === 254 && bytes[1] === 255) encoding = "utf-16be"
-  const truncated = blob.size > textLimit
+  const truncated = blob.size > textLimit || (size ?? 0) > textLimit
   // 达到上限时丢弃末尾被截断的半个字符。
   return { kind: "text", text: new TextDecoder(encoding).decode(bytes, { stream: truncated }), truncated }
+}
+
+interface PreviewSource {
+  file: { name: string; size: number | null; media_type?: string | null }
+  endpoint?: string
+  original?: boolean
 }
 
 /**
  * 仅在弹窗打开期间读取当前附件，关闭时释放下载请求、解析线程和临时地址。
  *
  * Args:
- *   name: 原件名称，用于选择预览格式。
- *   endpoint: 会话中的原件地址，消息待确认时为空。
+ *   file: 显示名称和已知的文件字节数。
+ *   endpoint: 文件预览地址，消息待确认时为空。
+ *   original: 上传原件需要拼接单独的图片预览路径。
  */
-function PreviewContent({ name, endpoint }: { name: string; endpoint?: string }) {
+function PreviewContent({ file, endpoint, original }: PreviewSource) {
+  const { name, size } = file
+  const image = usesImagePreview(file)
   const { request } = useAccount()
   const [preview, setPreview] = useState<Preview | null>(null)
   useEffect(() => {
-    const format = previewFormat(name)
+    const format = image ? { kind: "image", mime: "image/png" } as const : previewFormat(name)
     const notice = (message: string) => setPreview({ kind: "notice", message })
     if (format.kind === "unsupported") { notice(unsupported); return }
     if (!endpoint) { notice("正在发送文件…"); return }
+    if (format.kind !== "text" && size != null && size > binaryLimit) { notice(tooLarge); return }
     if (format.kind === "pdf" && !navigator.pdfViewerEnabled) {
       notice("当前浏览器不支持 PDF 预览。")
       return
@@ -78,9 +118,17 @@ function PreviewContent({ name, endpoint }: { name: string; endpoint?: string })
     let url: string | undefined
     let worker: Worker | undefined
     const load = async (path: string): Promise<void> => {
-      const response = await request(path, { signal: controller.signal })
-      if (!response.ok) throw new Error()
-      const blob = await response.blob()
+      const partial = format.kind === "text" && size != null && size > textLimit
+      const response = await request(path, {
+        signal: controller.signal, cache: "no-store",
+        headers: partial ? { Range: "bytes=0-" + (textLimit - 1) } : undefined,
+      })
+      if (!response.ok) {
+        const message = await fileError(response, response.status === 413 ? tooLarge : failed)
+        if (!controller.signal.aborted) notice(message)
+        return
+      }
+      const blob = await previewBytes(response, format.kind === "text")
       if (controller.signal.aborted) return
       if (format.kind === "office") {
         worker = new Worker(new URL("./office-preview.worker.ts", import.meta.url), { type: "module" })
@@ -98,7 +146,7 @@ function PreviewContent({ name, endpoint }: { name: string; endpoint?: string })
         worker.onerror = () => { worker?.terminate(); if (!controller.signal.aborted) notice(failed) }
         worker.postMessage({ file: blob, extension: format.extension })
       } else if (format.kind === "text") {
-        const text = await readTextPreview(blob)
+        const text = await readTextPreview(blob, size)
         if (!controller.signal.aborted) setPreview(text)
       } else if ("mime" in format) {
         if (format.kind === "pdf" && await blob.slice(0, 5).text() !== "%PDF-") {
@@ -106,13 +154,16 @@ function PreviewContent({ name, endpoint }: { name: string; endpoint?: string })
           return
         }
         if (controller.signal.aborted) return
-        url = URL.createObjectURL(blob.slice(0, blob.size, format.mime))
+        const mime = image && response.headers.get("content-type") === "image/jpeg" ? "image/jpeg" : format.mime
+        url = URL.createObjectURL(blob.slice(0, blob.size, mime))
         setPreview({ kind: format.kind, url })
       }
     }
-    void load(endpoint).catch(() => { if (!controller.signal.aborted) notice(failed) })
+    void load(image && original ? endpoint + "/preview?full=true" : endpoint).catch(error => {
+      if (!controller.signal.aborted) notice(error instanceof RangeError ? tooLarge : failed)
+    })
     return () => { controller.abort(); worker?.terminate(); if (url) URL.revokeObjectURL(url) }
-  }, [endpoint, name, request])
+  }, [endpoint, name, size, original, image, request])
 
   const mediaError = () => setPreview({ kind: "notice", message: "此文件损坏或当前浏览器不支持该格式。" })
   if (!preview || preview.kind === "notice") return <div className="file-preview-status" role="status">
@@ -132,20 +183,20 @@ function PreviewContent({ name, endpoint }: { name: string; endpoint?: string })
   }
 }
 
-export function FilePreview({ file, endpoint, children }: {
-  file: UploadRef; endpoint?: string; children: ReactNode
+export function FilePreview({ file, endpoint, original = true, children, label }: PreviewSource & {
+  children: ReactNode; label?: string
 }) {
   const [open, setOpen] = useState(false)
   return <Dialog.Root open={open} onOpenChange={setOpen}>
-    <Dialog.Trigger className="file-preview-trigger" aria-label={"预览 " + file.name}>{children}</Dialog.Trigger>
+    <Dialog.Trigger className="file-preview-trigger" aria-label={label ?? "预览 " + file.name}>{children}</Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="modal-backdrop" />
       <Dialog.Popup className="file-preview-dialog" aria-describedby={undefined}>
         <header>
-          <div><Dialog.Title>{file.name}</Dialog.Title><small>{fileSize(file.size)}</small></div>
+          <div><Dialog.Title>{file.name}</Dialog.Title>{file.size != null && <small>{fileSize(file.size)}</small>}</div>
           <Dialog.Close className="rail-icon" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
         </header>
-        <div className="file-preview-body">{open && <PreviewContent name={file.name} endpoint={endpoint} />}</div>
+        <div className="file-preview-body">{open && <PreviewContent file={file} endpoint={endpoint} original={original} />}</div>
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>

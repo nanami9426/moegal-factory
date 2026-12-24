@@ -1,12 +1,17 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 import httpx
 
-from filesystem_service.contracts import DirectoryEntry, FileVersion, Kind, TextFile, WorkspaceError, file_role
+from filesystem_service.contracts import (
+    DirectoryEntry, FileInfo, FileOperation, FileVersion, Kind, TextFile, WorkspaceError, file_role,
+)
+from filesystem_service.files import path_parts
+from filesystem_service.uploads import MAX_UPLOAD
 from ..environment import ExecutionEnvironment
+from .local import LocalClient
 
 
 def workspace_client(
@@ -67,25 +72,153 @@ class WorkspaceFiles:
         if role == "memory" and self.kind == "session":
             raise WorkspaceError(403, "普通聊天没有项目记忆。")
 
-    async def request(self, method: str, suffix: str = "", **kwargs: Any) -> httpx.Response:
+    async def request(
+        self, method: str, suffix: str = "", *, stream: bool = False, **kwargs: Any,
+    ) -> httpx.Response:
         if self.client is None:
             raise WorkspaceError(503, "当前执行环境的文件服务不可用。")
         resource = "workspaces" if self.kind == "project" else "sessions"
         url = f"/{resource}/{self.owner}/{self.workspace_id}{suffix}"
         try:
-            response = await self.client.request(method, url, **kwargs)
+            if stream:
+                request = self.client.build_request(method, url, **kwargs)
+                response = await self.client.send(request, stream=True)
+            else:
+                response = await self.client.request(method, url, **kwargs)
         except httpx.RequestError:
             raise WorkspaceError(503, "暂时无法访问工作区。") from None
-        if not response.is_success:
-            if response.status_code in (403, 404, 409, 410, 413, 415, 422):
-                raise WorkspaceError(response.status_code, str(response.json().get("detail", "文件操作失败。")))
-            raise WorkspaceError(503, "暂时无法访问工作区。")
+        if not response.is_success and not (stream and response.status_code == 416):
+            try:
+                if response.status_code in (403, 404, 409, 410, 413, 415, 422, 503):
+                    await response.aread()
+                    try:
+                        detail = response.json()["detail"]
+                    except (ValueError, TypeError, KeyError):
+                        detail = "文件操作失败。"
+                    raise WorkspaceError(response.status_code, str(detail))
+                raise WorkspaceError(503, "暂时无法访问工作区。")
+            finally:
+                await response.aclose()
         return response
 
     async def list_directory(self, path: str = "") -> list[DirectoryEntry]:
         self.check_path(path)
         response = await self.request("GET", "/files", params={"path": path})
         return [DirectoryEntry.model_validate(item) for item in response.json()]
+
+    async def list_files(self, path: str = "") -> list[FileInfo]:
+        self.check_path(path)
+        response = await self.request("GET", "/files", params={"path": path, "details": True})
+        return [FileInfo.model_validate(item) for item in response.json()]
+
+    async def file_info(self, path: str) -> FileInfo:
+        self.check_path(path)
+        response = await self.request("GET", "/file-info", params={"path": path})
+        return FileInfo.model_validate(response.json())
+
+    async def download(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        preview: bool = False,
+    ) -> httpx.Response:
+        """返回未缓存的文件响应，调用方在传输结束或取消时负责关闭。
+
+        Args:
+            path: 工作区内的普通文件或项目记忆路径。
+            method: GET 或 HEAD。
+            headers: Range 和 If-Range 请求头。
+            preview: 是否限制本次传输的字节数。
+        """
+        self.check_path(path)
+        if file_role(path) == "upload":
+            raise WorkspaceError(403, "请通过附件 ID 下载上传原件。")
+        if isinstance(self.client, LocalClient):
+            return await self.client.download(
+                self.kind, UUID(self.owner), self.workspace_id, path,
+                original=False, method=method, headers=headers, preview=preview,
+            )
+        return await self.request(
+            method, "/download", params={"path": path, "preview": preview},
+            headers=headers, stream=True, timeout=120,
+        )
+
+    async def read_binary(self, path: str, offset: int = 0, length: int = 256) -> bytes:
+        """只取模型需要检查的一小段。大文件处理程序应直接使用路径或下载流。
+
+        Args:
+            path: 工作区内的文件路径。
+            offset: 从零开始的字节偏移。
+            length: 最多读取 4096 字节。
+        """
+        if offset < 0 or not 1 <= length <= 4096:
+            raise WorkspaceError(422, "请指定非负偏移和 1 到 4096 的字节数。")
+        response = await self.download(path, headers={"Range": f"bytes={offset}-{offset + length - 1}"})
+        try:
+            if response.status_code == 416:
+                if offset == 0 and response.headers.get("Content-Range") == "bytes */0":
+                    return b""
+                raise WorkspaceError(416, "读取位置超出文件范围。")
+            if response.status_code != 206:
+                raise WorkspaceError(503, "当前文件服务未支持分段读取。")
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(data) + len(chunk) > length:
+                    raise WorkspaceError(503, "文件服务返回的数据超出请求范围。")
+                data.extend(chunk)
+            return bytes(data)
+        except httpx.RequestError:
+            raise WorkspaceError(503, "读取文件时连接中断。") from None
+        finally:
+            await response.aclose()
+
+    async def operate(self, operation: FileOperation, *, original: bool = False) -> None:
+        """提交工作区内的文件或目录操作。文件服务在锁内再次检查路径和版本。
+
+        Args:
+            operation: 源路径、目标完整路径及可选的版本约束。
+            original: 已按附件 ID 锁定的原件，仅允许复制到普通路径。
+        """
+        path_parts(operation.path, allow_root=False)
+        role = file_role(operation.path)
+        if role != "regular" and not (role == "upload" and original and operation.action == "copy"):
+            raise WorkspaceError(403, "上传原件或项目记忆不允许此操作。")
+        if operation.destination is not None:
+            path_parts(operation.destination, allow_root=False)
+            if file_role(operation.destination) != "regular":
+                raise WorkspaceError(403, "目标必须是普通工作区路径。")
+        if operation.action == "mkdir":
+            await self.prepare_session()
+        elif original and self.kind == "session":
+            # 原件接纳时已登记清理位置。复制时持有附件行锁，不能再反向申请会话事务锁。
+            await self.request("PUT")
+        await self.request(
+            "POST", "/file-operations", json=operation.model_dump(),
+            timeout=None if self.execution_environment == "windows" else 120,
+        )
+
+    async def upload(self, path: str, size: int, chunks: AsyncIterable[bytes]) -> None:
+        """直接在当前普通目录新建文件，保留本机和云端各自的容量策略。
+
+        Args:
+            path: 目标相对路径，含文件名。
+            size: 请求申报的字节数。
+            chunks: 客户端发送的文件流。
+        """
+        path_parts(path, allow_root=False)
+        if file_role(path) != "regular":
+            raise WorkspaceError(403, "只能向普通工作目录新增文件。")
+        if size < 0:
+            raise WorkspaceError(422, "文件大小不能为负数。")
+        if self.execution_environment == "sandbox" and size > MAX_UPLOAD:
+            raise WorkspaceError(413, "云端单文件上传上限为 32 MiB。")
+        await self.prepare_session()
+        await self.request(
+            "POST", "/files", params={"path": path, "size": size}, content=chunks,
+            timeout=None if self.execution_environment == "windows" else 120,
+        )
 
     async def read_file(self, path: str) -> TextFile:
         self.check_path(path)

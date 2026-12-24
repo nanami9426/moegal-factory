@@ -33,6 +33,7 @@ from .jobs.windows import WindowsCommands
 from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
 from .workspaces.upload_routes import router as upload_router
+from .workspaces.file_routes import router as file_router
 from .workspaces.local import local_client
 from .workspaces.routes import router as workspace_router
 from .workspaces.store import Workspaces
@@ -189,6 +190,7 @@ install_auth(app)
 install_http_handlers(app)
 app.include_router(auth_router)
 app.include_router(workspace_router)
+app.include_router(file_router)
 app.include_router(model_router)
 app.include_router(chat_router)
 app.include_router(upload_router)

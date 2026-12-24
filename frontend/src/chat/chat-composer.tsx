@@ -79,10 +79,13 @@ export function ChatComposer({
   supportsImages, sessionId, workspaceId, environment, children, contextUsage, inputRef, onDraft, onSend, onStop,
 }: ComposerProps) {
   const { request } = useAccount()
-  const uploads = useTransfers("/uploads/drafts", (f, later) => setAttachments(items => {
-    const at = items.findIndex(item => later.includes(item.id))
-    return at < 0 ? [...items, f] : [...items.slice(0, at), f, ...items.slice(at)]
-  }), { workspaceId, environment })
+  const uploads = useTransfers("/uploads/drafts", {
+    workspaceId, environment,
+    received: (f, later) => setAttachments(items => {
+      const at = items.findIndex(item => later.includes(item.id))
+      return at < 0 ? [...items, f] : [...items.slice(0, at), f, ...items.slice(at)]
+    }),
+  })
   const hasContent = Boolean(draft.trim() || attachments.length)
   // 上传时已确定存储位置，切换目标后不把原件静默转存到另一环境。
   const misplaced = environment && attachments.find(f => f.execution_environment && f.execution_environment !== environment)
