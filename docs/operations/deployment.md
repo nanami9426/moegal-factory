@@ -28,10 +28,12 @@ python deploy.py harness init
 | `[database]` | `dsn` 连接正式库，`test_dsn` 用于独立测试库。连接串中的密码按 URL 规则编码。 |
 | `[filesystem]` | `url` 为 Harness 可达的网关地址，`token` 与文件服务的服务端令牌一致。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
-| `[sandbox]` | `enabled` 开启命令工具，`url` 和 `token` 指向内部沙箱协调器。 |
+| `[sandbox]` | `enabled` 开启前后台命令工具，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
 | `[ssh]`、`.local/ssh/` | SSH 主机、账号、各服务的远端端口、转发私钥和可信主机公钥。 |
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
+
+升级 Harness 时，[启动初始化](../../moegal_factory/database.py) 会给已有的 `moegal_jobs` 表补充任务类型、执行器标识和参数列。旧命令沿用原来的沙箱和任务编号，不需要修改配置。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
 
 ## 上游模型配置
 

@@ -136,8 +136,8 @@ async def prepare_tools(
         if active_shells is not None:
             active_shells[shell] = session_id
         command_rules = []
-        if jobs is not None:
-            command_rules.append("预计超过 60 秒的命令提交到后台。需要等待时使用阻塞等待，等待超时就结束本轮，由 Harness 通知结果。")
+        if jobs is not None and jobs.can_submit_command:
+            command_rules.append("预计超过 60 秒的命令提交到后台。")
         if project:
             command_rules.append("前台沙箱启动后独占项目工作区，本轮剩余的项目文件读写和记忆清理都通过该沙箱完成，修改或删除前先核对最新内容。")
         command_tools = FunctionToolset(sequential=True, instructions="".join(command_rules) or None)
@@ -154,7 +154,7 @@ async def prepare_tools(
             """
             return await shell.execute(command, description)
 
-        if jobs is not None:
+        if jobs is not None and jobs.can_submit_command:
             @command_tools.tool_plain
             async def submit_command(command: Annotated[str, Field(min_length=1, max_length=8192)],
                                      description: Annotated[str, Field(min_length=1, max_length=64)]) -> dict:
@@ -167,34 +167,46 @@ async def prepare_tools(
                 """
                 return await jobs.submit(command, description)
 
-            @command_tools.tool_plain
-            async def list_tasks() -> dict:
-                """用户询问进度时，查询本会话执行中和排队中的后台任务以及最近的输出。"""
-                return await jobs.list_tasks()
-
-            @command_tools.tool_plain
-            async def search_tasks(keywords: list[str] | None = None, state: JobState | None = None,
-                                   created_from: AwareDatetime | date | None = None,
-                                   created_before: AwareDatetime | date | None = None, cursor: str | None = None) -> dict:
-                """搜索本会话的历史任务，每页最多五条。每个关键词都要出现，可以分布在描述、命令或原始提问里。
-                日期按用户当地零点解释，也可传含时区的时间戳。包含起点、不含终点。上周指上周一至本周一。
-                无结果可放宽关键词。翻页只传上次的 next_cursor。同名任务按日期区分，再按编号核对输出。查警告时也要考虑成功的任务。
-                """
-                return await jobs.search_tasks(keywords, state, created_from, created_before, cursor)
-
-            @command_tools.tool_plain
-            async def get_task_result(
-                job_id: UUID,
-                log_after: Annotated[int, Field(ge=0)] | None = None,
-                wait: bool = False,
-                timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 30,
-            ) -> dict:
-                """按任务编号读取本会话已保存的结果，包括退出码和命令输出。查日志片段时传 log_after=0，
-                后续页传返回的 next_after。日志有保留上限，truncated 表示较早的日志已过期。
-                等待执行结束用 wait=true，timeout_seconds 为最多等待秒数；超时不取消任务。日志分页时不要同时等待。"""
-                return await jobs.get_task_result(str(job_id), log_after, wait, timeout_seconds)
-
         toolsets.append(command_tools)
+
+    if jobs is not None:
+        task_tools = FunctionToolset(
+            sequential=True,
+            instructions="需要等待时使用阻塞等待，等待超时就结束本轮，由 Harness 通知结果。",
+        )
+
+        @task_tools.tool_plain
+        async def list_tasks() -> dict:
+            """用户询问进度时，查询本会话执行中和排队中的后台任务以及最近的输出。"""
+            return await jobs.list_tasks()
+
+        @task_tools.tool_plain
+        async def search_tasks(
+            keywords: list[str] | None = None,
+            state: JobState | None = None,
+            created_from: AwareDatetime | date | None = None,
+            created_before: AwareDatetime | date | None = None,
+            cursor: str | None = None,
+        ) -> dict:
+            """搜索本会话的历史任务，每页最多五条。每个关键词都要出现，可以分布在描述、命令或原始提问里。
+            日期按用户当地零点解释，也可传含时区的时间戳。包含起点、不含终点。上周指上周一至本周一。
+            无结果可放宽关键词。翻页只传上次的 next_cursor。同名任务按日期区分，再按编号核对输出。查警告时也要考虑成功的任务。
+            """
+            return await jobs.search_tasks(keywords, state, created_from, created_before, cursor)
+
+        @task_tools.tool_plain
+        async def get_task_result(
+            job_id: UUID,
+            log_after: Annotated[int, Field(ge=0)] | None = None,
+            wait: bool = False,
+            timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 30,
+        ) -> dict:
+            """按任务编号读取本会话已保存的结果，包括退出码和命令输出。查日志片段时传 log_after=0，
+            后续页传返回的 next_after。日志有保留上限，truncated 表示较早的日志已过期。
+            等待执行结束用 wait=true，timeout_seconds 为最多等待秒数；超时不取消任务。日志分页时不要同时等待。"""
+            return await jobs.get_task_result(str(job_id), log_after, wait, timeout_seconds)
+
+        toolsets.append(task_tools)
 
     if images is not None:
         image_rule = (

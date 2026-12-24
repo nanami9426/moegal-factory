@@ -2,7 +2,7 @@
 
 [Agent](README.md) · [沙箱执行节点](../sandbox/README.md) · [网页任务面板](../../frontend/tasks.md)
 
-Agent 把耗时命令交给沙箱后，可以继续处理当前提问。Harness 里的 `RunJobs` 负责把任务和原会话对应起来，将节点结果送回模型。短命令当场返回结果，执行方式见[前台命令](../sandbox/README.md#前台命令与后台任务)。
+Agent 把耗时命令交给沙箱后，可以继续处理当前提问。Harness 里的 `RunJobs` 负责把任务和原会话对应起来，将节点结果送回模型。[任务调度器](../../../moegal_factory/jobs/queue.py) 管理生命周期，[执行器](../../../moegal_factory/jobs/executors.py) 负责提交、查询、取消和读取日志。短命令当场返回结果，执行方式见[前台命令](../sandbox/README.md#前台命令与后台任务)。
 
 | Agent 工具 | 适用场景 | 结果从哪里来 |
 | --- | --- | --- |
@@ -11,10 +11,20 @@ Agent 把耗时命令交给沙箱后，可以继续处理当前提问。Harness 
 | `search_tasks` | 按描述、状态或日期找历史任务 | Harness 在 PostgreSQL 中按会话筛选候选。 |
 | `get_task_result` | 已知编号，核对退出码、警告或输出，也可等待任务结束 | 读取已保存的结果快照；`wait: true` 时在 Harness 等待；指定日志游标时，再向节点取一页日志。 |
 
+## 执行器与历史记录
+
+现有命令工具只向 Sandbox 发送 Bash。无论配置的是 WSL 还是远端服务器，模型都不能指定执行器或选择宿主机。关闭 Sandbox 后，已有任务的会话仍能查询历史和已保存的结果。日志分页、取消确认和运行进度需要原执行器在线。离线时保留上一次状态和待确认的取消请求。
+
+例如，在已有后台命令的聊天里问「上次导出报了什么警告？」。即使此时关掉 Sandbox，仍可用 `search_tasks` 找到任务，再调用 `get_task_result(job_id)` 读取快照。此时带 `log_after` 的请求会提示执行器不可用。
+
+[注册表](../../../moegal_factory/jobs/registry.py) 根据服务端登记的任务类型选择执行器。`shell` 和 `sandbox` 专供沙箱命令使用。专用工具可通过 `RunJobs.submit_task` 提交已校验的结构化参数，模型没有通用的任务派发工具。默认部署只装配沙箱命令执行器。
+
+[数据库初始化](../../../moegal_factory/database.py) 为 `moegal_jobs` 增加 `kind`、`backend` 和 `payload`。旧记录按 `shell` 和 `sandbox` 处理，继续从 `command` 读取命令。其他任务的参数保存在 `payload` 中，会话快照只展示类型、描述、执行状态和结果。重启后仅当任务类型和执行器标识都匹配时才会继续同步，找不到原执行器时保留任务。
+
 ## 从提交到自动续答
 
-1. Harness 先把提交记录写入 PostgreSQL，再用稳定的任务编号联系节点。提交回执丢失后，Harness 用同一编号重试，节点可识别重复请求。排队任务拿到名额后，原会话可收到一次「已提交」通知。[提交与状态同步](../../../moegal_factory/chat/jobs.py) · [节点队列](../../../sandbox_service/jobs.py)
-2. Harness 轮询节点并保存结果快照。模型正在工作时，`RunJobs.before_model_request` 在下一次请求前注入终态通知，内容包括任务编号、状态、结果和原始提问。会话空闲时，Harness 可以唤醒原会话处理结果。[会话调度](../../../moegal_factory/chat/service.py) · [旧通知如何压缩](context.md#哪些内容会缩短)
+1. Harness 先把提交记录写入 PostgreSQL，再用稳定的任务编号联系节点。提交回执丢失后，Harness 用同一编号重试，节点可识别重复请求。排队任务拿到名额后，原会话可收到一次「已提交」通知。[提交与状态同步](../../../moegal_factory/jobs/queue.py) · [沙箱命令协议](../../../moegal_factory/jobs/sandbox.py) · [节点队列](../../../sandbox_service/jobs.py)
+2. Harness 轮询节点并保存结果快照。模型正在工作时，`RunJobs.before_model_request` 在下一次请求前注入终态通知，内容包括任务编号、状态、结果和原始提问。会话空闲时，Harness 可以唤醒原会话处理结果。[通知投递](../../../moegal_factory/chat/jobs.py) · [会话调度](../../../moegal_factory/chat/service.py) · [旧通知如何压缩](context.md#哪些内容会缩短)
 3. 网页通过会话快照显示任务。Harness 的 `GET /sessions/{id}/tasks/{job}/logs` 按游标取日志，`DELETE /sessions/{id}/tasks/{job}` 请求取消单个任务。删除已结束任务的 `/list-entry` 只隐藏列表条目，历史结果仍可按 ID 查询。[任务接口](../../../moegal_factory/chat/routes.py)
 
 ### 等待耗时任务
@@ -43,3 +53,21 @@ Agent 把耗时命令交给沙箱后，可以继续处理当前提问。Harness 
 3. 若有两个同名导出，分别传候选 ID 给 `get_task_result(job_id)`，用时间和实际的 `stdout`、`stderr` 核对警告，再回答用户。要查节点仍保留的日志块，从 `log_after=0` 开始，用 `next_after` 取下一页。`truncated` 表示较早的日志已过期。查询已保存的结果不会重新执行导出。
 
 [任务检索与分页](../../../moegal_factory/chat/task_search.py) · [作用域、取消与恢复测试](../../../tests/test_background_jobs.py) · [200 个历史任务中重启后找回警告的用例](../../../tests/test_compaction.py)
+
+## 验证分发与恢复
+
+先[配置独立测试库](../../operations/deployment.md#开发验证)。在仓库根目录执行以下命令。
+
+```sh
+uv run --locked python -m unittest tests.test_job_executors tests.test_background_jobs
+```
+
+[执行器测试](../../../tests/test_job_executors.py) 使用内存执行器验证关闭 Sandbox 后的结构化任务、自动续答、跨账号拒绝、取消与重启恢复，并检查命令不会转交其他执行器。[沙箱路由测试](../../../tests/test_background_jobs.py) 把调度器接到沙箱接口和队列，模拟容器创建失败，检查旧任务保持失败、新任务可独立执行。
+
+要核对真实节点，在已配置 Sandbox 的 PowerShell 中单独执行以下用例。它用一次性会话提交 `pwd` 和固定文本，核对工作目录为 `/workspace`、输出和日志一致，最后清理任务。
+
+```powershell
+$env:MOEGAL_TEST_LIVE_SANDBOX = "1"
+uv run --locked python -m unittest tests.test_background_jobs.BackgroundChat.test_live_background_sandbox
+Remove-Item Env:MOEGAL_TEST_LIVE_SANDBOX
+```

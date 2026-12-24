@@ -13,7 +13,8 @@ from filesystem_service.contracts import WorkspaceError
 from ..harness.compaction import ContextCompaction
 from ..harness.policy import turn_suffix
 from .history import first_title, user_text
-from .jobs import TERMINAL, TaskEvent
+from ..jobs.queue import TERMINAL
+from .jobs import TaskEvent
 from .stops import UserStopEvent
 
 

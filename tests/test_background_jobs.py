@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sqlite3
 import unittest
 from datetime import UTC, date, datetime, timedelta
@@ -15,9 +16,13 @@ from pydantic_ai import Agent, Conversation
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from moegal_factory.app import app
+from moegal_factory.app import app, filesystem_client
+from moegal_factory.config import Settings
 from moegal_factory.chat.history import session_detail, session_summary
-from moegal_factory.chat.jobs import JobQueue, RunJobs, TaskEvent
+from moegal_factory.chat.jobs import RunJobs, TaskEvent
+from moegal_factory.jobs.executors import JobRequest
+from moegal_factory.jobs.queue import ACTIVE, JobQueue
+from moegal_factory.jobs.registry import ExecutorRegistry
 from moegal_factory.chat.store import ChatStore
 from moegal_factory.database import initialize
 from moegal_factory.harness.run import ChatRun
@@ -60,6 +65,49 @@ class Runtime:
 
 
 class NodeJobs(unittest.IsolatedAsyncioTestCase):
+    async def test_harness_uses_the_node_even_when_container_start_fails(self) -> None:
+        """将调度器连到真实的沙箱路由和队列，仅替换容器运行时。"""
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(
+            asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1)
+        )
+        await initialize(pool)
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.row_factory = sqlite3.Row
+        self.addCleanup(db.close)
+        runtime = Runtime()
+        # 创建失败时节点会暂时保留该名额，第二个名额用于验证后续任务。
+        runtime.config.background_slots = 2
+        runtime.release.set()
+        node = BackgroundJobs(SimpleNamespace(db=db, runtime=runtime))
+        self.addAsyncCleanup(node.shutdown)
+        self.enterContext(patch.object(node_app.state, "manager", SimpleNamespace(jobs=node), create=True))
+        self.enterContext(patch.object(node_app.state, "token", "node-test", create=True))
+        client = await self.enterAsyncContext(httpx.AsyncClient(
+            base_url="http://node", transport=httpx.ASGITransport(node_app),
+            headers={"Authorization": "Bearer node-test"},
+        ))
+        queue = JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None)
+        owner, session, turn = (str(uuid4()) for _ in range(3))
+        jobs = RunJobs(queue, owner, session, turn, None, "test", "检查执行结果")
+        with patch.object(runtime, "create", side_effect=RuntimeError("container unavailable")) as create:
+            with self.assertLogs("sandbox_service.jobs", level="ERROR"):
+                receipt = await jobs.submit("pwd", "检查工作目录")
+                await asyncio.gather(*list(node.workers.values()))
+            await queue.poll()
+            create.assert_awaited_once()
+        failed = await jobs.get_task_result(receipt["id"])
+        self.assertEqual(failed["state"], "failed")
+        self.assertIn("沙箱启动或执行失败", failed["result"]["stderr"])
+        self.assertEqual(node.row(owner, receipt["id"])["command"], "pwd")
+        # 容器恢复后只执行新任务，原任务保持失败。
+        next_job = await jobs.submit("pwd", "重新检查工作目录")
+        await asyncio.gather(*list(node.workers.values()))
+        await queue.poll()
+        self.assertEqual((await jobs.get_task_result(next_job["id"]))["state"], "completed")
+        self.assertEqual((await jobs.get_task_result(receipt["id"]))["state"], "failed")
+        self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
+
     async def test_node_api_capacity_is_shared_and_timeout_releases_a_slot(self):
         class TimedRuntime(Runtime):
             async def execute(self, container, command, seconds, on_log):
@@ -145,6 +193,36 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundChat(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("MOEGAL_TEST_LIVE_SANDBOX") == "1", "未启用真实沙箱联调")
+    async def test_live_background_sandbox(self) -> None:
+        """通过真实节点执行短命令，使用独立测试库和一次性普通会话。"""
+        live = Settings.load()
+        settings = await self.enterAsyncContext(test_services())
+        pool = await self.enterAsyncContext(
+            asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1)
+        )
+        await initialize(pool)
+        client = await self.enterAsyncContext(filesystem_client(live.sandbox))
+        queue = JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None)
+        owner, session, turn = (str(uuid4()) for _ in range(3))
+        jobs = RunJobs(queue, owner, session, turn, None, "test", "查看沙箱工作目录")
+        try:
+            receipt = await jobs.submit("pwd && printf 'sandbox-ok'", "验证后台沙箱")
+            job = receipt["id"]
+            async with asyncio.timeout(60):
+                while (row := await queue.sync(job))["state"] in ACTIVE:
+                    await asyncio.sleep(0.25)
+            self.assertEqual((row["backend"], row["kind"]), ("sandbox", "shell"))
+            result = await jobs.get_task_result(job)
+            self.assertEqual(result["state"], "completed", result)
+            self.assertEqual(result["result"]["stdout"].strip(), "/workspace\nsandbox-ok")
+            logs = await queue.logs(owner, session, job)
+            self.assertIn("sandbox-ok", "".join(entry["content"] for entry in logs["entries"]))
+        finally:
+            await pool.execute("UPDATE moegal_jobs SET discarded=true, cancel_requested=true WHERE session_id=$1", session)
+            await queue.poll()
+        self.assertFalse(await pool.fetchval("SELECT 1 FROM moegal_jobs WHERE session_id=$1", session))
+
     async def test_wait_reads_terminal_result_once_without_model_polling(self):
         settings = await self.enterAsyncContext(test_services())
         pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
@@ -169,7 +247,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
 
         client = await self.enterAsyncContext(httpx.AsyncClient(
             base_url="http://sandbox", transport=httpx.MockTransport(node)))
-        queue = JobQueue(pool, lambda: client, lambda _: None)
+        queue = JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None)
         original_wait = queue.wait_terminal
 
         async def wait_terminal(*args, **kwargs):
@@ -218,7 +296,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         pool = await self.enterAsyncContext(asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1))
         await initialize(pool)
         owner, session = str(uuid4()), str(uuid4())
-        queue = JobQueue(pool, lambda: None, lambda _: None)
+        queue = JobQueue(pool, ExecutorRegistry(), lambda _: None)
         jobs = RunJobs(queue, owner, session, str(uuid4()), None, "test", "", timezone="Asia/Shanghai")
         start = datetime(2026, 11, 29, 16, tzinfo=UTC)  # Monday midnight in Shanghai.
         end = start + timedelta(days=7)
@@ -279,9 +357,12 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"entries": entries, "truncated": after < 2})
 
         client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://sandbox", transport=httpx.MockTransport(node)))
-        queue = JobQueue(pool, lambda: client, lambda _: None)
+        queue = JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None)
         jobs = RunJobs(queue, owner, session, str(uuid4()), None, "test", "回查")
-        await queue.register(job, owner, session, jobs.tid, None, "test", "导出", "render", "导出动作")
+        await queue.register(
+            JobRequest(job, owner, session, None, "shell", "导出动作", {"command": "render"}),
+            tid=jobs.tid, model="test", prompt="导出",
+        )
         snapshot = {"result": {"exit_code": 0, "stdout": "saved warning", "stderr": ""}}
         await pool.execute("UPDATE moegal_jobs SET state='completed', snapshot=$2, delivered=2 WHERE id=$1",
                            job, json.dumps(snapshot))
@@ -389,7 +470,10 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
         await client.put(other + "/turns/" + tid, json={"message": "另一个聊天", "create_session": True})
         await asyncio.gather(*manager._workers)
         owner = (await client.get("/auth/me")).json()["id"]
-        await manager.jobs.register(job, owner, key, tid, None, "deepseek::deepseek-flash", "任务", "sleep 1", "已完成的等待")
+        await manager.jobs.register(
+            JobRequest(job, owner, key, None, "shell", "已完成的等待", {"command": "sleep 1"}),
+            tid=tid, model="deepseek::deepseek-flash", prompt="任务",
+        )
         await manager.jobs.sync(job)
         states[job] = "completed"
         other_stop = other + "/stops/" + str(uuid4())
@@ -560,7 +644,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
                 queued=False, admitted=1, started=2 if done else None, result={"stdout": "verified"} if done else None))
         client = await self.enterAsyncContext(httpx.AsyncClient(base_url="http://sandbox", transport=httpx.MockTransport(node)))
         owner, key, tid = (str(uuid4()) for _ in range(3))
-        jobs = RunJobs(JobQueue(pool, lambda: client, lambda _: None), owner, key, tid, None, "model", "开始")
+        jobs = RunJobs(JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None), owner, key, tid, None, "model", "开始")
         receipts = []
         def respond(messages, _):
             for part in messages[-1].parts:

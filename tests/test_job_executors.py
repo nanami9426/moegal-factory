@@ -1,0 +1,286 @@
+"""用隔离数据库和内存执行器验证后台任务调度，不启用真实沙箱或宿主机命令。"""
+
+import asyncio
+import json
+import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+from fastapi import HTTPException
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from moegal_factory.app import app
+from moegal_factory.chat.jobs import RunJobs
+from moegal_factory.chat.service import Sessions
+from moegal_factory.jobs.executors import ExecutorUnavailable, JobRejected, JobRequest
+from tests.services import TEST_MODEL_ID, test_services
+
+
+class InspectionExecutor:
+    """只在内存中记录任务和回执，可模拟首次提交响应丢失。"""
+
+    def __init__(self) -> None:
+        self.submissions: list[JobRequest] = []
+        self.checks: list[JobRequest] = []
+        self.cancellations: list[tuple[str, bool]] = []
+        self.reads: list[tuple[str, int, bool]] = []
+        self.lose_receipt = False
+        self.done = False
+
+    async def submit(self, job: JobRequest) -> dict:
+        self.submissions.append(job)
+        if self.lose_receipt:
+            self.lose_receipt = False
+            raise ExecutorUnavailable()
+        return {"state": "running", "started": 2, "admitted": 1, "queued": False}
+
+    async def status(self, job: JobRequest) -> dict:
+        self.checks.append(job)
+        return {
+            "state": "completed" if self.done else "running",
+            "started": 2,
+            "admitted": 1,
+            "queued": False,
+            "result": {"triangles": 12345} if self.done else None,
+        }
+
+    async def cancel(self, job: JobRequest, *, discard: bool, submitting: bool) -> dict:
+        self.cancellations.append((job.id, discard))
+        return {"state": "cancelled"}
+
+    async def logs(
+        self,
+        job: JobRequest,
+        *,
+        after: int,
+        recent: bool,
+        terminal: bool,
+    ) -> dict:
+        self.reads.append((job.id, after, recent))
+        entry = {"seq": 1, "at": 2, "stream": "stdout", "content": "读取网格"}
+        return {"entries": [entry] if after == 0 else [], "truncated": False}
+
+
+class JobExecutors(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        await self.enterAsyncContext(test_services())
+        self.executor = InspectionExecutor()
+        self.owner, self.key, self.tid = (str(uuid4()) for _ in range(3))
+        self.tools: list[set[str]] = []
+        self.wakes: list[str] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            self.tools.append({tool.name for tool in info.function_tools})
+            return ModelResponse(parts=[TextPart("等待检查")])
+
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            self.tools.append({tool.name for tool in info.function_tools})
+            self.wakes.append(repr(messages[-1].parts))
+            yield "已完成检查"
+
+        # 手动轮询，精确控制任务完成、重启和自动续答的先后顺序。
+        self.enterContext(patch("moegal_factory.app.monitor_jobs", return_value=None))
+        self.enterContext(patch("moegal_factory.app.create_provider"))
+        agent = Agent(FunctionModel(respond, stream_function=stream))
+        self.enterContext(patch("moegal_factory.app.create_agent", return_value=agent))
+        title = Agent(FunctionModel(lambda *_: ModelResponse(parts=[TextPart("检查模型")])))
+        self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=title))
+        self.client = await self.enterAsyncContext(
+            httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app))
+        )
+
+    @asynccontextmanager
+    async def server(self, backend: str | None = "mock") -> AsyncIterator[Sessions]:
+        async with app.router.lifespan_context(app):
+            sessions = app.state.sessions
+            self.assertIsNone(sessions.sandbox)
+            if backend is not None:
+                sessions.jobs.executors.register(backend, self.executor, kinds=("test.inspect",))
+            yield sessions
+
+    def run_jobs(self, sessions: Sessions) -> RunJobs:
+        return RunJobs(sessions.jobs, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "检查模型")
+
+    async def register_user(self) -> None:
+        response = await self.client.post(
+            "/auth/register", json={"username": "tester", "password": "test-password"}
+        )
+        response.raise_for_status()
+        self.owner = response.json()["id"]
+
+    async def test_without_sandbox_progress_and_wake_reach_the_original_chat(self) -> None:
+        async with self.server() as sessions:
+            await self.register_user()
+            response = await self.client.post("/chat", json={"message": "检查模型"})
+            response.raise_for_status()
+            self.key = response.json()["session_id"]
+            path = "/sessions/" + self.key
+            self.tid = (await self.client.get(path)).json()["turns"][0]["id"]
+            jobs = self.run_jobs(sessions)
+            receipt = await jobs.submit_task("test.inspect", {"source": "a.glb"}, "检查模型")
+            task, = (await jobs.list_tasks())["执行中"]
+            self.assertEqual(task["id"], receipt["id"])
+            self.assertEqual(task["recent_output"][0]["content"], "读取网格")
+            self.executor.done = True
+            await sessions.poll_jobs(app.state.agent, app.state.catalog)
+            await asyncio.gather(*sessions._workers)
+            await sessions.poll_jobs(app.state.agent, app.state.catalog)
+            first, wake = (await self.client.get(path)).json()["turns"]
+            task, = first["tasks"]
+            self.assertEqual(task["kind"], "test.inspect")
+            self.assertNotIn("payload", task)
+            self.assertEqual(task["result"], {"triangles": 12345})
+            self.assertTrue(wake["task_update"])
+            self.assertEqual(wake["assistant"], "已完成检查")
+            self.assertEqual(len(self.wakes), 1)
+            self.assertIn("12345", self.wakes[0])
+            self.assertEqual(len(self.tools), 2)
+            for names in self.tools:
+                self.assertTrue({"list_tasks", "search_tasks", "get_task_result"} <= names)
+                self.assertFalse({"submit_command", "run_command"} & names)
+
+        # 所有执行器下线后，仍可回查本会话的快照，实时日志需要原执行器。
+        async with self.server(None) as sessions:
+            jobs = self.run_jobs(sessions)
+            self.assertTrue(await sessions.jobs.available(self.owner, self.key))
+            self.assertFalse(await sessions.jobs.available(self.owner, str(uuid4())))
+            saved = await jobs.get_task_result(receipt["id"])
+            self.assertEqual(saved["result"], {"triangles": 12345})
+            self.assertIn("error", await jobs.get_task_result(receipt["id"], log_after=0))
+
+    async def test_restart_retains_payload_id_and_original_backend(self) -> None:
+        self.executor.lose_receipt = True
+        payload = {"source": "a.glb", "options": {"mesh": 0, "uv": True}}
+        async with self.server() as sessions:
+            receipt = await self.run_jobs(sessions).submit_task("test.inspect", payload, "检查模型")
+            self.assertEqual([job.id for job in self.executor.submissions], [receipt["id"]] * 2)
+            self.assertEqual(self.executor.submissions[-1].payload, payload)
+
+        # 同一类型改绑其他执行器，不能转派已有任务，也不能回退到沙箱。
+        async with self.server("replacement") as sessions:
+            sessions.sandbox = self.client
+            with patch.object(self.client, "request") as sandbox_request:
+                await sessions.poll_jobs(None, None)
+                sandbox_request.assert_not_called()
+            self.assertFalse(self.executor.checks)
+
+        async with self.server() as sessions:
+            jobs = self.run_jobs(sessions)
+            await jobs.restore([])
+            reordered = {"options": {"uv": True, "mesh": 0}, "source": "a.glb"}
+            restored = await jobs.submit_task("test.inspect", reordered, "恢复检查")
+            self.assertEqual(restored["id"], receipt["id"])
+            self.assertEqual(len(self.executor.submissions), 2)
+            await sessions.poll_jobs(None, None)
+            self.assertEqual(self.executor.checks[-1].payload, payload)
+            changed = await jobs.submit_task("test.inspect", {"source": "b.glb"}, "检查模型")
+            self.assertNotEqual(changed["id"], receipt["id"])
+
+    async def test_invalid_executor_responses_do_not_block_other_jobs(self) -> None:
+        async with self.server() as sessions:
+            other = InspectionExecutor()
+            sessions.jobs.executors.register("other", other, kinds=("test.other",))
+            jobs = self.run_jobs(sessions)
+            first = await jobs.submit_task("test.inspect", {}, "读取网格")
+            second = await jobs.submit_task("test.other", {}, "读取贴图")
+            self.executor.done = True
+            # 一个执行器失联或给出损坏的回执，另一个仍应能保存结果。
+            responses = [
+                TimeoutError(),
+                {"state": "running", "started": "错误时间"},
+                {"state": "completed", "id": first["id"]},
+                {"state": "completed", "result": {"data": object()}},
+                {"state": "submitting"},
+            ]
+            with patch.object(other, "status", side_effect=responses), self.assertLogs(
+                "moegal_factory.jobs.queue", level="WARNING"
+            ):
+                for _ in responses:
+                    await sessions.poll_jobs(None, None)
+                    saved = await sessions.jobs.scoped(self.owner, self.key, second["id"])
+                    self.assertEqual(saved["state"], "running")
+                    self.assertEqual(json.loads(saved["snapshot"])["started"], 2)
+            self.assertEqual((await jobs.get_task_result(first["id"]))["state"], "completed")
+            self.assertEqual(len(other.submissions), 1)
+            with patch.object(other, "logs", side_effect=TimeoutError()), self.assertLogs(
+                "moegal_factory.jobs.queue", level="WARNING"
+            ):
+                task, = (await jobs.list_tasks())["执行中"]
+                self.assertEqual(task["recent_output"], [])
+
+    async def test_structured_submission_rejection_is_terminal(self) -> None:
+        async with self.server() as sessions:
+            jobs = self.run_jobs(sessions)
+            failure = JobRejected({"phase": "submit", "message": "缺少输入文件"})
+            with patch.object(self.executor, "submit", side_effect=failure) as submit:
+                receipt = await jobs.submit_task("test.inspect", {}, "缺少模型")
+                self.assertEqual(receipt["error"], "缺少输入文件")
+                await sessions.poll_jobs(None, None)
+                submit.assert_awaited_once()
+            self.assertEqual((await jobs.get_task_result(receipt["id"]))["state"], "failed")
+
+    async def test_only_sandbox_accepts_shell_including_legacy_rows(self) -> None:
+        async with self.server() as sessions:
+            queue = sessions.jobs
+            for backend, kind in (("sandbox", "test.other"), ("other", "shell")):
+                with self.assertRaises(ValueError):
+                    queue.executors.register(backend, self.executor, kinds=(kind,))
+            jobs = self.run_jobs(sessions)
+            self.assertIn("error", await jobs.submit("echo test", "测试"))
+            self.assertIn("error", await jobs.submit_task("missing", {}, "未登记的任务"))
+            self.assertFalse(await queue.rows(self.owner, self.key))
+            self.assertFalse(self.executor.submissions)
+            job_id = str(uuid4())
+            await queue.pool.execute(
+                """INSERT INTO moegal_jobs(id,owner,session_id,turn_id,model,prompt,command,description)
+                   VALUES($1,$2,$3,$4,$5,'测试','echo test','旧命令')""",
+                job_id, self.owner, self.key, self.tid, TEST_MODEL_ID,
+            )
+            await queue.poll()
+            self.assertFalse(self.executor.submissions)
+
+            def sandbox(request: httpx.Request) -> httpx.Response:
+                self.assertEqual(request.method, "PUT")
+                self.assertEqual(request.url.path, f"/jobs/{self.owner}/{job_id}")
+                self.assertEqual(json.loads(request.content)["command"], "echo test")
+                return httpx.Response(200, json={"state": "completed", "queued": False})
+
+            async with httpx.AsyncClient(
+                base_url="http://sandbox", transport=httpx.MockTransport(sandbox)
+            ) as client:
+                sessions.sandbox = client
+                self.assertIn("error", await jobs.submit_task("shell", {"command": "echo test"}, "测试"))
+                await queue.poll()
+            self.assertEqual((await queue.scoped(self.owner, self.key, job_id))["state"], "completed")
+            self.assertFalse(self.executor.submissions)
+
+    async def test_logs_cancellation_and_project_deletion_stay_scoped(self) -> None:
+        async with self.server() as sessions:
+            await self.register_user()
+            project = await sessions.workspaces.create(self.owner, "角色")
+            files = await sessions.workspaces.open(self.owner, project.id)
+            queue = sessions.jobs
+            jobs = RunJobs(queue, self.owner, self.key, self.tid, files, TEST_MODEL_ID, "检查模型")
+            job_id = (await jobs.submit_task("test.inspect", {"source": "a.glb"}, "检查模型"))["id"]
+            self.assertEqual(self.executor.submissions[0].project, str(project.id))
+            for owner, key in ((str(uuid4()), self.key), (self.owner, str(uuid4()))):
+                for action in (queue.logs, queue.cancel):
+                    with self.assertRaises(HTTPException) as caught:
+                        await action(owner, key, job_id)
+                    self.assertEqual(caught.exception.status_code, 404)
+            self.assertFalse(self.executor.reads)
+            self.assertFalse(self.executor.cancellations)
+            await jobs.get_task_result(job_id, log_after=4)
+            self.assertEqual(self.executor.reads, [(job_id, 4, False)])
+            task = await queue.cancel(self.owner, self.key, job_id)
+            self.assertEqual((task["state"], task["ended_by_user"]), ("cancelled", True))
+            second = await jobs.submit_task("test.inspect", {"source": "b.glb"}, "检查模型")
+            await sessions.delete_workspace(project.id, self.owner)
+            self.assertIn((job_id, False), self.executor.cancellations)
+            self.assertIn((second["id"], True), self.executor.cancellations)
+            self.assertFalse(await queue.pool.fetch("SELECT id FROM moegal_jobs"))

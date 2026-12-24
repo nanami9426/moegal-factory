@@ -96,7 +96,7 @@ class CacheMonitors:
     """按会话和当前模型/权限配置监测缓存，主动切换配置时重新建立基线。"""
 
     def __init__(self) -> None:
-        self.monitors: OrderedDict[str, tuple[tuple[str, str, bool, bool], WarnOnCacheBusts]] = OrderedDict()
+        self.monitors: OrderedDict[str, tuple[tuple[str, str, bool, bool, bool], WarnOnCacheBusts]] = OrderedDict()
 
     def for_run(
         self,
@@ -105,8 +105,9 @@ class CacheMonitors:
         model_name: str,
         project: bool,
         sandbox: bool,
+        tasks: bool = False,
     ) -> WarnOnCacheBusts:
-        identity = (model_id, model_name, project, sandbox)
+        identity = (model_id, model_name, project, sandbox, tasks)
         prior = self.monitors.get(session)
         if prior is None or prior[0] != identity:
             prior = (identity, WarnOnCacheBusts())
@@ -124,7 +125,7 @@ class ExecutionPolicy(AbstractCapability):
     """有限重试模型步骤，工具或其他服务错误不自动重放。
 
     Args:
-        jobs: 当前运行的后台任务协调器（无沙箱时为 None）。
+        jobs: 当前运行的后台任务协调器（没有可用执行器和历史任务时为 None）。
     """
 
     def __init__(self, jobs: "RunJobs | None" = None) -> None:

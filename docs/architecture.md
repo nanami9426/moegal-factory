@@ -12,7 +12,8 @@ flowchart LR
         Sessions --> Agent["ChatRun 与工具"]
         API --> Files["文件客户端"]
         Agent --> Files
-        Agent --> Jobs["后台任务协调"]
+        Agent --> Jobs["后台任务调度"]
+        Jobs -->|"按任务类型分发"| Executors["执行器注册表"]
         Jobs -->|"任务通知"| Sessions
     end
     Sessions -->|"快照与 SSE 增量"| UI
@@ -22,7 +23,7 @@ flowchart LR
     Agent -->|"web_search 和 web_fetch"| Web["DeepSeek Search 和 Fetch API"]
     Files --> FS["Filesystem 网关"]
     Agent -->|"前台命令"| SB["Sandbox 节点"]
-    Jobs -->|"提交与轮询"| SB
+    Executors -->|"shell · 沙箱执行器"| SB
     FS -.->|"启用项目配额时"| SB
     FS --> Volume[("项目卷与上传原件")]
     SB -->|"挂载"| Volume
@@ -50,8 +51,8 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 
 ## 从后台命令到原会话续答
 
-1. Agent 调用 `submit_command` 时，Harness 将任务编号和所属会话写入 PostgreSQL，然后向 Sandbox 提交命令。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
+1. Agent 调用 `submit_command` 时，Harness 把任务编号、所属会话、类型和执行器写入 PostgreSQL。命令类型 `shell` 固定由 [Sandbox 执行器](../moegal_factory/jobs/sandbox.py) 提交。WSL 和远程 Linux 节点使用同一套接口。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
 2. 在项目聊天中，Sandbox 把 Filesystem 管理的项目目录挂到容器的 `/workspace`，命令写出的文件可在网页面板预览。原件目录单独只读挂到 `/workspace/user_upload/`。配置 XFS 配额时，Filesystem 还会调用 Sandbox 的配额接口，为项目文件和原件设置共同的空间上限。[沙箱挂载与租约](backend/sandbox/README.md#工作目录与租约) · [上传原件](backend/filesystem/uploads.md)
-3. Harness 轮询节点，将终态和结果快照存入 PostgreSQL。模型仍在工作时，通知进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求；会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
+3. [调度器](../moegal_factory/jobs/queue.py) 通过任务登记时的执行器查询状态，将终态和结果快照存入 PostgreSQL。禁用 Sandbox 后，原会话仍可查阅已保存的结果。模型仍在工作时，通知进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求；会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
 
 流式提交和重连分别有[服务端用例](../tests/test_streaming.py)和[浏览器用例](../frontend/tests/streaming.spec.ts)。要验证关闭页面后任务仍可续答，见[后台任务测试](../tests/test_background_jobs.py)。运行方式见[开发验证](operations/deployment.md#开发验证)。

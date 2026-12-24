@@ -17,6 +17,34 @@ test("shows a normal wait rather than a failed answer", async ({ page, history }
   await expect(page.getByRole("alert")).toHaveCount(0)
 })
 
+test("shows structured results and logs without assuming a shell command", async ({ page, history }) => {
+  const session = history.save("检查输入", "已返回检查报告")
+  const result = {
+    meshes: [{ name: "测试模型", triangles: 42 }],
+    stderr: { note: "非命令字段" }, exit_code: 1, truncated: true, report: "x".repeat(500),
+  }
+  const task: BackgroundTask = {
+    id: crypto.randomUUID(), kind: "test.inspect", description: "检查模型", command: "", state: "failed",
+    created: 1, queued: false, started: 2, admitted: null, cancel_requested: false, result,
+  }
+  session.turns[0].tasks = [task]
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: {
+    truncated: false, entries: [{ seq: 1, stream: "progress", content: "检查已结束" }],
+  } }))
+  await page.goto("/")
+  await page.getByRole("link", { name: session.title, exact: true }).click()
+  await page.getByRole("button", { name: /检查模型.*执行失败/ }).click()
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  await expect(detail.getByText("test.inspect")).toBeVisible()
+  await expect(detail.getByRole("heading", { name: "命令" })).toHaveCount(0)
+  await expect(detail.getByText(/退出码|输出已截断|暂无输出/)).toHaveCount(0)
+  await expect(detail.getByLabel("任务结果")).toHaveJSProperty("textContent", JSON.stringify(result, null, 2))
+  await expect(detail.getByLabel("任务日志")).toHaveText("检查已结束")
+  await detail.getByRole("separator").press("Home")
+  expect(await detail.getByLabel("任务结果").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+  expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
 test("keeps background tasks between their introduction and the foreground fallback", async ({ page, history }) => {
   const session = history.save("测试长任务", "最终回复")
   const turn = session.turns[0]
@@ -175,6 +203,7 @@ test("keeps same-name tasks distinct and in-turn text intact on mobile", async (
   const project = crypto.randomUUID()
   Object.assign(session, { workspace_id: project })
   await page.route("**/workspaces", route => route.fulfill({ json: [{ id: project, name: "角色项目" }] }))
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
   const turn = session.turns[0]
   turn.tasks = [0, 1].map(i => ({
     id: crypto.randomUUID(), description: "制作草图", command: "echo " + i, state: i ? "completed" : "failed", created: i + 1,
@@ -347,7 +376,7 @@ test("keeps lifecycle events on separate rows and preserves original mixed outpu
     { stream: "stdout", content: "\t第二行  " }, { stream: "stderr", content: "结尾" },
   ]
   const result = { stdout: "\n  开头\t第二行  ", stderr: "\r\n\n结尾", exit_code: 0 }
-  session.turns[0].tasks = [{ id: crypto.randomUUID(), command, description: "检查格式", state: "completed",
+  session.turns[0].tasks = [{ id: crypto.randomUUID(), kind: "shell", command, description: "检查格式", state: "completed",
     created: 1, queued: true, queued_at: 2, admitted: 3, started: 4, cancel_requested: false, result,
     notice: { at: new Date(5000).toISOString(), turn_id: null, attempt: 1, activity_index: 0, text_offset: 0 } }]
   let hasLogs = true

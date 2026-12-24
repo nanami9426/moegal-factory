@@ -18,10 +18,16 @@ export function isActiveTask(task: BackgroundTask) {
   return ["submitting", "queued", "starting", "running"].includes(task.state)
 }
 
+function isShellTask(task: BackgroundTask): boolean {
+  // 旧会话没有任务类型，当时所有后台任务都在沙箱执行命令。
+  return task.kind == null || task.kind === "shell"
+}
+
 export function taskLabel(task: BackgroundTask) {
   if (task.state === "cancelled" && task.ended_by_user) return "已由你结束"
   if (task.cancel_requested && isActiveTask(task)) return "正在结束"
-  return task.state === "failed" && (task.result?.phase === "submit" || (!task.result?.phase && task.admitted == null && !task.queued))
+  return task.state === "failed" && (task.result?.phase === "submit" ||
+    (isShellTask(task) && !task.result?.phase && task.admitted == null && !task.queued))
     ? "提交失败" : labels[task.state]
 }
 
@@ -69,17 +75,20 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [path, active, rejected, request])
 
-  const result = task.result
+  const shell = isShellTask(task)
+  const result = shell ? task.result : null
   // Log entries are ordered pipe reads; a newline can arrive in the next read.
   const output = entries.map(entry => entry.content).join("")
-  const savedStreams = (["stdout", "stderr"] as const).filter(stream => {
+  const savedStreams = ["stdout", "stderr"].flatMap(stream => {
     const saved = result?.[stream]
-    return saved && !entries.filter(entry => entry.stream === stream).map(entry => entry.content).join("").includes(saved)
+    if (typeof saved !== "string" || !saved) return []
+    const logged = entries.filter(entry => entry.stream === stream).map(entry => entry.content).join("")
+    return logged.includes(saved) ? [] : [{ stream, saved }]
   })
   return <div className="task-details">
     <section>
-      <h4>命令</h4>
-      <pre className="task-command">{task.command}</pre>
+      <h4>{shell ? "命令" : "任务类型"}</h4>
+      <pre className="task-command">{shell ? task.command : task.kind}</pre>
     </section>
     <section className="task-history">
       <h4>执行记录</h4>
@@ -89,22 +98,26 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
         {task.admitted != null && <li><time>{clock.format(task.admitted * 1000)}</time> 已提交</li>}
         {task.started != null && <li><time>{clock.format(task.started * 1000)}</time> 开始执行</li>}
         {!active && <li>{task.notice && <time>{clock.format(new Date(task.notice.at))}</time>} {taskLabel(task)}</li>}
-        {result?.exit_code != null && <li>退出码 {result.exit_code}</li>}
+        {typeof result?.exit_code === "number" && <li>退出码 {result.exit_code}</li>}
       </ul>
     </section>
-    <section>
-      <h4>原始输出</h4>
+    {!shell && task.result && <section>
+      <h4>任务结果</h4>
+      <pre className="task-log" aria-label="任务结果">{JSON.stringify(task.result, null, 2)}</pre>
+    </section>}
+    {(shell || active || output || truncated || logError) && <section>
+      <h4>{shell ? "原始输出" : "日志"}</h4>
       {output && <pre className="task-log" aria-label="任务日志">{output}</pre>}
-      {savedStreams.map(stream => <div key={stream}>
+      {savedStreams.map(({ stream, saved }) => <div key={stream}>
         {(output.length > 0 || savedStreams.length > 1) &&
           <p className="task-output-note">{stream === "stdout" ? "保存的标准输出" : "保存的标准错误"}</p>}
-        <pre className="task-log" aria-label={stream === "stdout" ? "标准输出" : "标准错误"}>{result?.[stream]}</pre>
+        <pre className="task-log" aria-label={stream === "stdout" ? "标准输出" : "标准错误"}>{saved}</pre>
       </div>)}
       {!output && !savedStreams.length && !logError && <p className="task-output-note">暂无输出</p>}
       {truncated && <p className="task-output-note">仅显示最近的日志</p>}
-      {result?.truncated && <p className="task-output-note">输出已截断</p>}
+      {result?.truncated === true && <p className="task-output-note">输出已截断</p>}
       {logError && <p className="task-output-note" role="status">日志连接中断，正在重连…</p>}
-    </section>
+    </section>}
   </div>
 }
 

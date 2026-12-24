@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
+import asyncpg
 import httpx
 from fastapi import HTTPException
 from pydantic_ai import Agent, AgentRunResult, Conversation
@@ -30,13 +31,15 @@ from ..harness.policy import (
 from ..harness.trajectory import RunTrace
 from ..harness.tools import prepare_tools
 from ..harness.web import DeepSeekWeb, WebCard
+from ..jobs.queue import ACTIVE, TERMINAL, JobQueue, task_view
+from ..jobs.registry import ExecutorRegistry
 from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import Uploads, UploadScope
 from .events import SessionChanges
-from .jobs import ACTIVE, TERMINAL, JobQueue, RunJobs, task_view, wake_id
+from .jobs import RunJobs, wake_id
 from .history import delivered_task_notices, first_title, session_detail, session_summary
 from .schemas import (
     BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, SessionSummary,
@@ -85,7 +88,10 @@ class Sessions:
         self._running: dict[str, Turn] = {}
         self.traces = Trajectories(workspaces.pool, trace_secrets)
         self.cache_monitors = CacheMonitors()
-        self.jobs = JobQueue(workspaces.pool, lambda: self.sandbox, self._notify, self._notice_position, self.traces.emit)
+        self.jobs = JobQueue(
+            workspaces.pool, ExecutorRegistry(lambda: self.sandbox), self._notify,
+            self._notice_position, self._trace_terminal,
+        )
         self._title_agent = title_agent
         self._default_model_id = default_model_id
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -101,6 +107,10 @@ class Sessions:
         self.queue_changed = asyncio.Event()
         self.stop_changed = asyncio.Event()
         self._titles: dict[str, asyncio.Task[None]] = {}
+
+    def _trace_terminal(self, row: asyncpg.Record) -> None:
+        trace = RunTrace(self.traces.emit, row["session_id"], row["turn_id"], purpose="后台任务")
+        trace.note("job", row["description"], task_view(row), job=row["id"], job_state=row["state"])
 
     def _notice_position(self, key: str) -> dict:
         turn = self._running.get(key)
@@ -155,15 +165,20 @@ class Sessions:
         if not await self.workspaces.begin_removal(owner, workspace_id):
             return
         keys = await self.store.workspace_session_ids(owner, workspace_id)
-        if self.sandbox and await self.jobs.pool.fetchval("""SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2
+        if await self.jobs.pool.fetchval("""SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2
                 AND state=ANY($3::text[]) LIMIT 1""", owner, str(workspace_id), list(ACTIVE)):
             await self.jobs.pool.execute("UPDATE moegal_jobs SET discarded=true,cancel_requested=true WHERE owner=$1 AND project=$2",
                                          owner, str(workspace_id))
-            try:
-                response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
-                response.raise_for_status()
-            except httpx.HTTPError:
-                logger.warning("Project task cancellation pending for %s", workspace_id)
+            # 先阻止派发。每个会话随后按原执行器逐项清理，沙箱另有项目挂载要回收。
+            if self.sandbox and await self.jobs.pool.fetchval(
+                "SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2 AND backend='sandbox' LIMIT 1",
+                owner, str(workspace_id),
+            ):
+                try:
+                    response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
+                    response.raise_for_status()
+                except httpx.HTTPError:
+                    logger.warning("Project task cancellation pending for %s", workspace_id)
         # A synchronous /chat request may still be generating its first, as-yet unsaved reply.
         keys.update(key for key, account, project in self._workers.values() if account == owner and project == workspace_id)
         for key in keys:
@@ -330,7 +345,7 @@ class Sessions:
             executions = []
             web_cards: list[WebCard] = []
             jobs = RunJobs(self.jobs, owner, key, str(uuid4()), files, choice.id, body.message,
-                           timezone=body.timezone.key) if self.sandbox else None
+                           timezone=body.timezone.key) if await self.jobs.available(owner, key) else None
             async def before_external_call() -> None:
                 # 同步 /chat 也要经过会话锁，避免确认中止后才发出新命令或联网请求。
                 async with self._edits.setdefault(key, asyncio.Lock()):
@@ -363,7 +378,7 @@ class Sessions:
                 local_time=sent_at.astimezone(body.timezone),
                 images=images,
                 cache_monitor=self.cache_monitors.for_run(
-                    key, choice.id, choice.name, files is not None, self.sandbox is not None),
+                    key, choice.id, choice.name, files is not None, self.sandbox is not None, jobs is not None),
             )
             trace = run.compaction.trace = RunTrace(self.traces.emit, key, jobs.tid if jobs else str(uuid4()))
             with self.traces.first_turn(key, new=record is None):
@@ -644,7 +659,7 @@ class Sessions:
                                 created_at=existing.created_at if existing else datetime.now(UTC),
                                 web_cards=list(existing.web_cards) if existing else [],
                                 executions=existing.executions if existing else [], activity=list(existing.activity) if existing else [])
-                    run = self._make_run(agent, owner, key, model, files, turn, record)
+                    run = await self._make_run(agent, owner, key, model, files, turn, record)
                     if existing:
                         if not choice.supports_images and any(f.media_type and not f.deleted for f in existing.attachments):
                             raise WorkspaceError(422, "当前模型不支持图片输入，请切换到视觉模型。")
@@ -667,7 +682,7 @@ class Sessions:
     def _upload_scope(owner, key, files):
         return UploadScope(owner, "project" if files else "session", str(files.workspace_id) if files else key)
 
-    def _make_run(
+    async def _make_run(
         self,
         agent: Agent[None, str],
         owner: str,
@@ -711,7 +726,7 @@ class Sessions:
             await persist_activity()
 
         jobs = RunJobs(self.jobs, owner, key, tid, files, turn.model.id, turn.user, task_registered,
-                       timezone=turn.timezone) if self.sandbox else None
+                       timezone=turn.timezone) if await self.jobs.available(owner, key) else None
         images = ImageContext(self.uploads, self._upload_scope(owner, key, files), key, turn.model.supports_images, tid)
         tools = prepare_tools(
             files=files, sandbox=self.sandbox, owner=owner, executions=turn.executions, on_change=changed,
@@ -869,7 +884,7 @@ class Sessions:
                 run = replace(
                     run, compaction=await self.store.compaction(key, run.choice),
                     cache_monitor=self.cache_monitors.for_run(
-                        key, run.choice.id, run.choice.name, run.files is not None, run.jobs is not None),
+                        key, run.choice.id, run.choice.name, run.files is not None, self.sandbox is not None, run.jobs is not None),
                 )
                 trace = run.compaction.trace = RunTrace(self.traces.emit, key, turn.id, turn.attempt,
                                                         "后台任务唤醒" if turn.task_update else "回复")
@@ -1033,7 +1048,7 @@ class Sessions:
                     except ModelNotFoundError:
                         model = None
                         turn.status, turn.error = "failed", "model_unavailable"
-                    run = self._make_run(agent, owner, key, model, files, turn, record)
+                    run = await self._make_run(agent, owner, key, model, files, turn, record)
                     if turn.status == "failed":
                         turn.resumable = False
                     await self._start_turn(run, record, detail, turn)
@@ -1041,8 +1056,6 @@ class Sessions:
                 logger.exception("Could not dispatch queued message for %s", key)
 
     async def poll_jobs(self, agent, catalog):
-        if not self.sandbox:
-            return
         await self.jobs.poll()
         if not agent or not catalog:
             return

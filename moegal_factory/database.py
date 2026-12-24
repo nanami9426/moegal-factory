@@ -69,6 +69,9 @@ async def initialize(pool: asyncpg.Pool):
                 cancel_requested boolean NOT NULL DEFAULT false, discarded boolean NOT NULL DEFAULT false,
                 confirm_later boolean NOT NULL DEFAULT false
             );
+            ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'sandbox';
+            ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'shell';
+            ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS payload jsonb NOT NULL DEFAULT '{}';
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS notice jsonb;
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS list_hidden boolean NOT NULL DEFAULT false;
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS suppress_wake boolean NOT NULL DEFAULT false;

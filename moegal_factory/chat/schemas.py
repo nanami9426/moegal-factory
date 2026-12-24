@@ -41,6 +41,7 @@ class TaskNotice(BaseModel):
 
 
 class BackgroundTask(BaseModel):
+    kind: str = "shell"
     list_hidden: bool = False
     ended_by_user: bool = False
     notice: TaskNotice | None = None

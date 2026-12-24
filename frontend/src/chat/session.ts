@@ -33,6 +33,7 @@ export interface TaskNotice {
 }
 
 export interface BackgroundTask {
+  kind?: string
   list_hidden?: boolean
   ended_by_user?: boolean
   notice?: TaskNotice | null
@@ -46,7 +47,7 @@ export interface BackgroundTask {
   admitted: number | null
   started: number | null
   cancel_requested: boolean
-  result: { stdout?: string; stderr?: string; exit_code?: number | null; truncated?: boolean; phase?: string } | null
+  result: Record<string, unknown> | null
 }
 
 export interface UploadRef {

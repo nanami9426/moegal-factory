@@ -28,11 +28,12 @@
 | 已配置 DeepSeek 官方地址和密钥 | `web_search`、`web_fetch` | 各聊天模型都可[搜索公开资料、阅读原文并引用来源](web.md)，无需绑定项目或启用沙箱。 |
 | 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。首次启动前台沙箱前走文件网关，启动后走同一容器的只读接口。 |
 | Harness 已启用 Sandbox | `run_command` | 交给本轮前台沙箱，命令输出直接返回模型。[工作目录与租约](../sandbox/README.md#工作目录与租约) |
-| 已启用 Sandbox 且本轮有任务协调器 | `submit_command`、`list_tasks`、`search_tasks`、`get_task_result` | 交给 Harness 的任务协调器，分别用于提交、跟踪和回查本会话任务。[历史回查示例](tasks.md#找回上周导出的警告) |
+| 已启用 Sandbox 且本轮有任务协调器 | `submit_command` | 通过沙箱执行器提交后台 Bash 命令。 |
+| 有可用执行器，或当前会话已有任务记录 | `list_tasks`、`search_tasks`、`get_task_result` | 跟踪和回查本会话任务。未连接执行器时仍能读取已保存的结果。[历史回查示例](tasks.md#找回上周导出的警告) |
 
 [工具装配](../../../moegal_factory/harness/tools.py)按可用能力加入各组工具。[工作区测试](../../../tests/test_workspaces.py)和[联网测试](../../../tests/test_web_tools.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。
 
-在[对话轨迹](../../frontend/trajectory.md)里展开一次上游请求，可以对照 `tools` 和模型输入。Responses 的指令可见于 `instructions` 或 `input`，Chat Completions 的指令位于 `messages`。例如启用后台任务时，指令告诉模型把预计超过 60 秒的命令交给后台，`get_task_result` 的工具描述说明怎样传 `wait=true`。图片指令约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。
+在[对话轨迹](../../frontend/trajectory.md)里展开一次上游请求，可以对照 `tools` 和模型输入。Responses 的指令可见于 `instructions` 或 `input`，Chat Completions 的指令位于 `messages`。例如启用沙箱后台命令时，指令告诉模型把预计超过 60 秒的命令交给后台，`get_task_result` 的工具描述说明怎样传 `wait=true`。图片指令约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。
 
 例如模型运行命令保存 `render.png` 后，可调用 `read_image(path="render.png")`，Harness 将该版本保存为会话内快照并把像素送入下一次模型请求。后来渲染图被覆盖，旧快照仍可以用返回的 ID 重看。会话级快照按内容去重，上限 64 MiB，删除会话时清理。用户上传图片不需要另存快照。[视觉工具与快照](../../../moegal_factory/harness/images.py) · [离线模型测试](../../../tests/test_images.py)
 

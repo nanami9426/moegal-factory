@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import DataCapabilityPart, OperatorSource
 
-from .jobs import ACTIVE
+from ..jobs.queue import ACTIVE
 from .schemas import StopReceipt
 
 
@@ -85,7 +85,7 @@ async def finish_stop(db, record, operation):
                           key, operation["jobs"])
     if any(job["state"] in ACTIVE for job in jobs):
         return False
-    # DELETE 也可能返回已自然完成的任务，以沙箱最终回执决定是否写入用户中止提示。
+    # 取消时任务也可能已自然完成，以执行器最终回执决定是否写入用户中止提示。
     stopped = operation["interrupted_reply"] or any(json.loads(job["snapshot"]).get("ended_by_user") for job in jobs)
     if stopped:
         # 保留工具结果供下次提问使用，同时阻止这些旧任务再次主动唤醒 Agent。

@@ -4,7 +4,7 @@
 
 Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspace` 执行 Bash 命令。执行节点的 `sandbox.network_mode` 决定前台和后台命令能否联网。例如，启用 `moegal-egress` 后，让 Agent 执行 `curl -fsS --max-time 10 https://example.com/` 可读取网页正文，也可以用 Python 调用 API。节点配置和验收步骤见 [让沙箱命令联网](../../../sandbox_service/README.md#让沙箱命令联网)。
 
-节点负责容器、任务队列、近期日志和回收。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
+节点负责容器、命令队列、近期日志和回收。无论节点位于 WSL 还是远程服务器，前后台 Bash 命令都只能在沙箱里执行。关闭开关后，Harness 不再提供两个命令工具，也不会把命令转给其他执行器或宿主机。Harness 负责把已鉴权的用户、会话和项目传给节点，并把结果关联回提问。[工具装配](../../../moegal_factory/harness/tools.py) · [节点接口](../../../sandbox_service/app.py)
 
 联网沙箱可以通过节点的 `sandbox.dns_servers` 指定域名解析服务器。运行时只读挂载生成的 DNS 配置，并在执行命令前核对挂载来源和权限。[运行时实现](../../../sandbox_service/runtime.py)
 
@@ -18,7 +18,7 @@ Harness 开启 `sandbox.enabled` 后，Agent 可以在 Linux 沙箱的 `/workspa
 | Harness 如何调用 | `ShellTurn` 调用 `PUT /turns/{owner}/{turn}/commands/{call}`，同一轮复用沙箱 | Harness 先登记任务，再调用 `PUT /jobs/{owner}/{job}`。节点有名额就执行，满员则排队 |
 | 如何取结果 | 本轮取得退出码、标准输出、标准错误和截断标记。回复结束时释放沙箱 | 每项任务有独立容器。节点在 SQLite 保存队列和近期日志，Harness 轮询状态并保存结果快照 |
 
-[前台命令客户端](../../../moegal_factory/harness/shell.py) · [节点任务队列](../../../sandbox_service/jobs.py) · [从结果快照到 Agent 续答](../agent/tasks.md#从提交到自动续答)
+[前台命令客户端](../../../moegal_factory/harness/shell.py) · [后台命令执行器](../../../moegal_factory/jobs/sandbox.py) · [节点任务队列](../../../sandbox_service/jobs.py) · [从结果快照到 Agent 续答](../agent/tasks.md#从提交到自动续答)
 
 例如，同时在两个普通聊天里调用 `run_command("pwd")`，两个命令都可以立即获得独立沙箱。每个节点默认有两个前台名额，可配置 `sandbox.foreground_slots`。若两个聊天绑定同一项目，后一个会等待前一个释放项目。名额满时也会等待，Harness 最多重试 5 分钟；只有节点明确回复命令尚未登记时才会重试。[前台名额与项目租约](../../../sandbox_service/app.py) · [并行与中止验收](../../../sandbox_service/smoke.py)
 
