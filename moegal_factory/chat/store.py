@@ -7,7 +7,7 @@ from datetime import datetime
 import asyncpg
 from pydantic_ai import AgentRunResult, Conversation
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, ToolReturnPart
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 from filesystem_service.contracts import WorkspaceError
@@ -16,7 +16,7 @@ from ..harness.compaction import ContextCompaction
 from ..harness.policy import turn_suffix
 from .history import first_title, user_text
 from ..jobs.queue import TERMINAL
-from .jobs import TaskEvent
+from .jobs import TaskEvent, terminal_tool_job_id
 from .stops import UserStopEvent
 
 
@@ -263,12 +263,10 @@ class ChatStore(PostgresConversationStore):
                 if isinstance(part, TaskEvent):
                     await connection.execute("""UPDATE moegal_jobs SET delivered=GREATEST(delivered,$1)
                                                 WHERE id=$2 AND session_id=$3""", part.stage, part.job_id, record.conversation_id)
-                if (isinstance(part, ToolReturnPart) and part.tool_name == "get_task_result"
-                        and isinstance(part.content, dict) and part.content.get("state") in TERMINAL
-                        and isinstance(part.content.get("id"), str)):
+                if job_id := terminal_tool_job_id(part):
                     await connection.execute("""UPDATE moegal_jobs SET delivered=2
                         WHERE id=$1 AND session_id=$2 AND state=ANY($3::text[])""",
-                        part.content["id"], record.conversation_id, list(TERMINAL))
+                        job_id, record.conversation_id, list(TERMINAL))
             if isinstance(entry.message, ModelResponse):
                 tid = (entry.message.metadata or {}).get("moegal_turn_id")
                 if tid:

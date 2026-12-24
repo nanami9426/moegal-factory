@@ -171,11 +171,12 @@ class WorkspacesTests(unittest.IsolatedAsyncioTestCase):
     async def test_tools_seen_by_the_model_in_both_chat_transports(self):
         sandbox = AsyncMock(spec=httpx.AsyncClient)
         file_names = {"list_directory", "read_file", "write_file", "delete_memory_file"}
+        command_names = {"run_command", "submit_command", "list_tasks", "search_tasks", "get_task_result", "cancel_task"}
         cases = (
             (None, None, set()),
             (self.id, None, file_names),
-            (None, sandbox, {"run_command", "submit_command", "list_tasks", "search_tasks", "get_task_result"}),
-            (self.id, sandbox, file_names | {"run_command", "submit_command", "list_tasks", "search_tasks", "get_task_result"}),
+            (None, sandbox, command_names),
+            (self.id, sandbox, file_names | command_names),
         )
         for project, client, expected in cases:
             with self.subTest(project=project, sandbox=client is not None):

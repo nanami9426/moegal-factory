@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Literal
 from weakref import WeakValueDictionary
 
 import asyncpg
@@ -39,8 +40,14 @@ def request_from_row(row: asyncpg.Record) -> JobRequest:
     )
 
 
+def cancellation_actor(snapshot: dict) -> str | None:
+    """旧快照只记录了用户手动结束的标记。"""
+    return "user" if snapshot.get("ended_by_user") else snapshot.get("ended_by")
+
+
 def task_view(row: asyncpg.Record) -> dict:
     snapshot = json.loads(row["snapshot"])
+    ended_by = cancellation_actor(snapshot)
     return {
         "id": row["id"],
         "kind": row.get("kind", "shell"),
@@ -54,7 +61,8 @@ def task_view(row: asyncpg.Record) -> dict:
         "admitted": snapshot.get("admitted"),
         "started": snapshot.get("started"),
         "list_hidden": row["list_hidden"],
-        "ended_by_user": snapshot.get("ended_by_user", False),
+        "ended_by": ended_by,
+        "ended_by_user": ended_by == "user",
         "cancel_requested": row["cancel_requested"],
         "result": snapshot.get("result"),
     }
@@ -198,8 +206,13 @@ class JobQueue:
                 self.workspaces, request.owner, request.project, request.id, response,
                 environment=backend_environment(row["backend"]),
             )
-        if row["cancel_requested"] and not row["discarded"] and response.state == "cancelled":
-            snapshot["ended_by_user"] = True
+        if row["cancel_requested"] and not row["discarded"]:
+            # 整段聊天中止及旧版请求均由用户发起。取消期间自然完成时不标记结束人。
+            actor = json.loads(row["snapshot"]).get("cancel_requested_by", "user")
+            if response.state in ACTIVE:
+                snapshot["cancel_requested_by"] = actor
+            elif response.state == "cancelled":
+                snapshot["ended_by"] = actor
         return snapshot
 
     async def sync(self, job: str) -> asyncpg.Record | None:
@@ -286,10 +299,27 @@ class JobQueue:
             raise HTTPException(404, "任务不存在。")
         return row
 
-    async def cancel(self, owner: str, key: str, job: str) -> dict:
-        changed = await self.pool.fetchval("""UPDATE moegal_jobs SET cancel_requested=true
+    async def cancel(
+        self,
+        owner: str,
+        key: str,
+        job: str,
+        *,
+        requested_by: Literal["user", "agent"] = "user",
+    ) -> dict:
+        """登记本会话的单项取消请求，返回执行器最近确认的状态。
+
+        Args:
+            owner: 当前账号。
+            key: 当前会话 ID。
+            job: 要结束的任务 ID。
+            requested_by: 发起操作的用户或 Agent，由调用入口指定。
+        """
+        # 首次请求和发起人一起落库，重复请求、执行器离线和重启都不会改变归属。
+        changed = await self.pool.fetchval("""UPDATE moegal_jobs SET cancel_requested=true,
+            snapshot=snapshot || jsonb_build_object('cancel_requested_by', $5::text)
             WHERE id=$1 AND owner=$2 AND session_id=$3 AND NOT discarded AND NOT cancel_requested
-              AND state=ANY($4::text[]) RETURNING id""", job, owner, key, list(ACTIVE))
+              AND state=ANY($4::text[]) RETURNING id""", job, owner, key, list(ACTIVE), requested_by)
         if changed:
             self.notify(key)
             await self.sync(job)

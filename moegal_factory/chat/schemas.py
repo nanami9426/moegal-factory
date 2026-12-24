@@ -46,6 +46,7 @@ class BackgroundTask(BaseModel):
     execution_environment: ExecutionEnvironment = "sandbox"
     kind: str = "shell"
     list_hidden: bool = False
+    ended_by: Literal["user", "agent"] | None = None
     ended_by_user: bool = False
     notice: TaskNotice | None = None
     queued_at: float | None = None

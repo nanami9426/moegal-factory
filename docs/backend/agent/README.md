@@ -29,6 +29,7 @@
 | 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。云端启动前台沙箱后走同一容器的只读接口。Windows 从项目或普通聊天的本机工作目录读取。 |
 | 所选环境支持命令 | `run_command` | 在[云端沙箱](../sandbox/README.md#工作目录与租约)使用 Bash，或在[本机 Windows](../../../native_worker/README.md) 使用 PowerShell，直接返回命令输出。 |
 | 所选环境支持后台命令 | `submit_command` | 提交到本轮对应的后台执行器，返回任务编号和状态。 |
+| 有可用执行器，或当前会话已有任务记录 | `cancel_task` | 按编号[取消本会话的单个后台任务](tasks.md#取消单个后台任务)，由原执行器确认最终状态。 |
 | 有可用执行器，或当前会话已有任务记录 | `list_tasks`、`search_tasks`、`get_task_result` | 跟踪和回查本会话任务。未连接执行器时仍能读取已保存的结果。[历史回查示例](tasks.md#找回上周导出的警告) |
 
 [工具装配](../../../moegal_factory/harness/tools.py)按可用能力加入各组工具。[工作区测试](../../../tests/test_workspaces.py)和[联网测试](../../../tests/test_web_tools.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。

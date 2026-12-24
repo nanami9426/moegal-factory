@@ -258,6 +258,21 @@ test("places tasks without their original turn by creation time, even without a 
   await expect(page.getByRole("complementary", { name: "任务详情" }).getByText("echo 较晚的任务")).toBeVisible()
 })
 
+test("identifies an agent cancellation in the chat and task details", async ({ page, history }) => {
+  const session = history.save("只保留新预览", "旧预览已取消")
+  session.turns[0].tasks = [{
+    id: crypto.randomUUID(), description: "渲染旧预览", command: "render old", created: 1, state: "cancelled",
+    queued: false, admitted: 1, started: 2, cancel_requested: false, ended_by: "agent", result: null,
+  }]
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
+  await page.goto("/")
+  await page.getByRole("link", { name: session.title, exact: true }).click()
+  await page.getByRole("button", { name: /渲染旧预览.*已由鸽酱结束/ }).click()
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  await expect(detail).toContainText("已由鸽酱结束")
+  await expect(detail.getByRole("button", { name: "结束任务" })).toHaveCount(0)
+})
+
 test("confirms each list action and retains hidden tasks in the conversation after reload", async ({ page, history }) => {
   const session = history.save("处理队列", "已安排")
   const job: BackgroundTask = { id: crypto.randomUUID(), description: "压缩图片", command: "zip preview",

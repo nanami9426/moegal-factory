@@ -1138,7 +1138,7 @@ class Sessions:
             return
         rows = await self.jobs.pool.fetch("""SELECT * FROM moegal_jobs WHERE NOT discarded AND NOT suppress_wake AND
             ((delivered<2 AND wake_failed<2 AND state = ANY($1::text[])) OR
-             (delivered=0 AND wake_failed=0 AND (confirm_later OR snapshot->>'queued'='true')
+             (delivered=0 AND wake_failed=0 AND NOT cancel_requested AND (confirm_later OR snapshot->>'queued'='true')
               AND snapshot->>'admitted' IS NOT NULL))
             ORDER BY created""",
                                           list(TERMINAL))

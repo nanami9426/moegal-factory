@@ -198,8 +198,19 @@ async def prepare_tools(
 
         @task_tools.tool_plain
         async def list_tasks() -> dict:
-            """用户询问进度时，查询本会话执行中和排队中的后台任务以及最近的输出。"""
+            """查询本会话的活动任务、编号和最近输出。cancel_requested 为 true 表示正在等待取消确认。"""
             return await jobs.list_tasks()
+
+        @task_tools.tool_plain
+        async def cancel_task(job_id: UUID) -> dict:
+            """结束本会话中不再需要或用户要求停止的单个后台任务，包括排队中的任务。
+            先核对任务编号，必要时用 list_tasks 查找。只有 state 为 cancelled 才表示已取消。
+            cancel_requested 为 true 时仍在等待确认，无需重复取消。若任务已结束，以返回的实际状态为准。
+
+            Args:
+                job_id: 提交回执或任务列表中的任务编号。
+            """
+            return await jobs.cancel_task(str(job_id))
 
         @task_tools.tool_plain
         async def search_tasks(

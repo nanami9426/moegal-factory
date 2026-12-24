@@ -135,8 +135,13 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(detail["turns"][0]["assistant"], "完成")
                 self.assertEqual(detail["context_usage"]["cache_read_tokens"], 60)
                 self.assertEqual(self.requests[-1]["model"], model)
-                self.assertEqual(len(self.requests[-1]["tools"]), 9)
-                self.assertIn("list_uploads", [t["name"] for t in self.requests[-1]["tools"]])
+                self.assertCountEqual(
+                    [tool["name"] for tool in self.requests[-1]["tools"]],
+                    [
+                        "list_uploads", "read_upload", "list_images", "read_image", "run_command",
+                        "submit_command", "list_tasks", "search_tasks", "get_task_result", "cancel_task",
+                    ],
+                )
                 self.assertIn({"role": "user", "content": "你好"}, self.requests[-1]["input"])
                 self.tool = ("list_uploads", {})
                 path, detail = await self.submit(model, message="查看附件")

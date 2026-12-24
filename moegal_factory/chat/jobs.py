@@ -1,4 +1,4 @@
-"""协调本轮的任务提交、结果查询与通知投递。"""
+"""协调本轮的任务提交、取消、结果查询与通知投递。"""
 import json
 import time
 from collections.abc import Sequence
@@ -55,6 +55,16 @@ class TaskEvent(DataCapabilityPart[str], namespace="moegal", tag="background_tas
 
 def wake_id(job: str, stage: int = 2) -> str:
     return str(uuid5(NAMESPACE_URL, f"moegal:task-event:{job}:{stage}"))
+
+
+def terminal_tool_job_id(part: object) -> str | None:
+    """提取模型已通过工具读到终态的任务编号，恢复和提交会话时共用。"""
+    if not isinstance(part, ToolReturnPart) or part.tool_name not in {"get_task_result", "cancel_task"}:
+        return None
+    data = part.content
+    if isinstance(data, dict) and data.get("state") in TERMINAL and isinstance(data.get("id"), str):
+        return data["id"]
+    return None
 
 
 def _identity(kind: str, payload: dict[str, Any]) -> tuple[str, str]:
@@ -124,10 +134,8 @@ class RunJobs(AbstractCapability):
                 for part in message.parts:
                     if isinstance(part, TaskEvent):
                         self.seen[part.job_id] = max(self.seen.get(part.job_id, 0), part.stage)
-                    if (isinstance(part, ToolReturnPart) and part.tool_name == "get_task_result"
-                            and isinstance(part.content, dict) and part.content.get("state") in TERMINAL
-                            and isinstance(part.content.get("id"), str)):
-                        self.seen[part.content["id"]] = 2
+                    if job_id := terminal_tool_job_id(part):
+                        self.seen[job_id] = 2
 
     async def submit(self, command: str, description: str) -> dict:
         if "\x00" in command or "\x00" in description or not command.strip() or not description.strip():
@@ -198,7 +206,9 @@ class RunJobs(AbstractCapability):
             if row["state"] not in ACTIVE:
                 continue
             task = task_view(row)
-            item = {k: task[k] for k in ("id", "description", "created", "started", "state", "execution_environment")}
+            item = {k: task[k] for k in (
+                "id", "description", "created", "started", "state", "execution_environment", "cancel_requested",
+            )}
             if task["started"]:
                 item["elapsed_seconds"] = max(0, int(time.time() - task["started"]))
                 try:
@@ -209,7 +219,7 @@ class RunJobs(AbstractCapability):
             group = {"submitting": "等待提交确认", "queued": "排队中"}.get(task["state"], "执行中")
             groups[group].append(item)
         # elapsed_seconds 不是任务进展；状态或新日志才会重置等待计数。
-        signature = tuple((item["id"], item["state"], item.get("recent_output", []))
+        signature = tuple((item["id"], item["state"], item["cancel_requested"], item.get("recent_output", []))
                           for group in groups.values() for item in group)
         self.list_count = self.list_count + 1 if signature == self.list_signature else 1
         self.list_signature = signature
@@ -227,6 +237,37 @@ class RunJobs(AbstractCapability):
     async def search_tasks(self, keywords=None, state=None, created_from=None, created_before=None, cursor=None):
         return await search_tasks(self.queue.pool, self.owner, self.key, self.zone, keywords, state, created_from,
                                   created_before, cursor)
+
+    def _task_result(self, task: dict[str, Any]) -> dict[str, Any]:
+        """生成查询或取消回执，只有模型拿到最终结果后才跳过后续通知。
+
+        Args:
+            task: 通过账号和会话归属校验的任务快照。
+        """
+        job_id = task["id"]
+        result = {k: task[k] for k in (
+            "id", "description", "state", "execution_environment", "cancel_requested", "ended_by", "ended_by_user", "result",
+        )}
+        if task["state"] in TERMINAL:
+            self.waiting.discard(job_id)
+            self.seen[job_id] = 2
+        elif task["cancel_requested"]:
+            result["message"] = "已登记取消请求，执行器尚未确认任务结束。无需重复取消。"
+        elif job_id in self.waiting:
+            result["message"] = "任务仍在运行；Harness 将在任务结束后自动通知，请结束本轮等待。"
+        return result
+
+    async def cancel_task(self, job_id: str) -> dict[str, Any]:
+        """请求原执行器取消本会话的单个任务，保留已经产生的结果。
+
+        Args:
+            job_id: 提交回执或任务列表中的任务编号。
+        """
+        try:
+            task = await self.queue.cancel(self.owner, self.key, job_id, requested_by="agent")
+        except HTTPException as exc:
+            return {"error": exc.detail}
+        return self._task_result(task)
 
     async def get_task_result(
         self,
@@ -251,14 +292,7 @@ class RunJobs(AbstractCapability):
                 row = await self.queue.wait_terminal(self.owner, self.key, job_id, max(1, min(60, timeout_seconds)))
                 if row["state"] in ACTIVE:
                     self.waiting.add(job_id)
-            task = task_view(row)
-            if task["state"] in TERMINAL:
-                self.waiting.discard(job_id)
-                self.seen[job_id] = 2
-            result = {k: task[k] for k in ("id", "description", "state", "ended_by_user", "result", "execution_environment")}
-            if job_id in self.waiting:
-                result["message"] = "任务仍在运行；Harness 将在任务结束后自动通知，请结束本轮等待。"
-            return result
+            return self._task_result(task_view(row))
         except HTTPException as exc:
             return {"error": exc.detail}
 
@@ -269,12 +303,15 @@ class RunJobs(AbstractCapability):
             task = task_view(row)
             delivered = max(self.seen.get(row["id"], 0), row["delivered"])
             updates = []
-            if delivered < 1 and not task["ended_by_user"] and (task["queued"] or row["confirm_later"]) and task["admitted"]:
+            if (delivered < 1 and not task["cancel_requested"] and not task["ended_by"]
+                    and (task["queued"] or row["confirm_later"]) and task["admitted"]):
                 updates.append((1, {"message": "已提交"}))
             if delivered < 2 and task["state"] in TERMINAL:
                 outcome = {"state": task["state"], "result": task["result"], "original_request": row["prompt"]}
                 if task["ended_by_user"]:
                     outcome.update(ended_by="user", message="用户已手动结束此任务。")
+                elif task["ended_by"] == "agent":
+                    outcome.update(ended_by="agent", message="Agent 已取消此任务。")
                 updates.append((2, outcome))
             for stage, value in updates:
                 value["execution_environment"] = task["execution_environment"]

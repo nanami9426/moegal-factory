@@ -91,8 +91,12 @@ python.exe -c "import os,sys; print(os.getcwd()); print('子进程错误',file=s
 
         # 在确认两个进程均存活后取消，再用同一批句柄验证它们确实退出。
         executable = sys.executable.replace("'", "''")
+        # Windows PowerShell 5.1 的 Start-Process 会把工作目录里的方括号当作通配符。
         command = f"""
-$child = Start-Process -WindowStyle Hidden -PassThru -FilePath '{executable}' -ArgumentList '-I -c "import time; time.sleep(30)"'
+$dir = $PWD.Path
+if ($PSVersionTable.PSVersion.Major -eq 5) {{ $dir = [System.Management.Automation.WildcardPattern]::Escape($dir) }}
+$child = Start-Process -WindowStyle Hidden -PassThru -WorkingDirectory $dir -FilePath '{executable}' `
+    -ArgumentList '-I -c "import time; time.sleep(30)"'
 [Console]::WriteLine("$PID $($child.Id)")
 Start-Sleep -Seconds 30
 """

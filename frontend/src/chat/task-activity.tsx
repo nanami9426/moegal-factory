@@ -24,7 +24,10 @@ function isShellTask(task: BackgroundTask): boolean {
 }
 
 export function taskLabel(task: BackgroundTask) {
-  if (task.state === "cancelled" && task.ended_by_user) return "已由你结束"
+  if (task.state === "cancelled") {
+    if (task.ended_by === "agent") return "已由鸽酱结束"
+    if (task.ended_by === "user" || task.ended_by_user) return "已由你结束"
+  }
   if (task.cancel_requested && isActiveTask(task)) return "正在结束"
   return task.state === "failed" && (task.result?.phase === "submit" ||
     (isShellTask(task) && !task.result?.phase && task.admitted == null && !task.queued))

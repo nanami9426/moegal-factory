@@ -91,7 +91,7 @@ class SandboxExecutor:
         return _snapshot(await self._request("GET", job))
 
     async def cancel(self, job: JobRequest, *, discard: bool, submitting: bool) -> dict:
-        """回收已删除会话的任务，或核实用户手动取消后的真实终态。
+        """回收已删除会话的任务，或核实取消后的真实终态。
 
         Args:
             job: 已登记的后台命令。

@@ -256,9 +256,10 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         write = ToolCallPart("write_file", {"path": "a.txt", "content": "new"}, tool_call_id="write")
         delete = ToolCallPart("delete_memory_file", {"path": "memory/a.md", "expected_version": "old"},
                               tool_call_id="delete")
+        cancel = ToolCallPart("cancel_task", {"job_id": str(uuid4())}, tool_call_id="cancel")
         frontier = [
             ModelRequest(parts=[UserPromptPart("修改")], run_id="turn"),
-            ModelResponse(parts=[read, write, delete], run_id="turn"),
+            ModelResponse(parts=[read, write, delete, cancel], run_id="turn"),
         ]
         read_return = ModelMessagesTypeAdapter.dump_json([
             ModelRequest(parts=[ToolReturnPart("read_file", {"content": "old"}, tool_call_id="read")]),
@@ -267,17 +268,18 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         pool.fetchrow.return_value = {
             "frontier": ModelMessagesTypeAdapter.dump_json(frontier).decode(),
             "settled": None,
-            "effects": json.dumps({"read": {"status": "completed", "return": read_return},
-                                   "write": {"status": "started"}, "delete": {"status": "started"}}),
+            "effects": json.dumps({
+                "read": {"status": "completed", "return": read_return},
+                "write": {"status": "started"}, "delete": {"status": "started"}, "cancel": {"status": "started"},
+            }),
         }
         store = RecoveryStore(pool, "session", "turn", 2)
         restored = await store.restore()
         self.assertEqual(restored[-1].parts[0].content, {"content": "old"})
-        self.assertEqual(restored[-1].parts[1].content["error"], UNKNOWN_RESULT)
-        self.assertEqual(restored[-1].parts[2].content["error"], UNKNOWN_RESULT)
+        self.assertEqual([p.content["error"] for p in restored[-1].parts[1:]], [UNKNOWN_RESULT] * 3)
         store.tool_return = AsyncMock()
         handler = AsyncMock()
-        for call in (write, delete):
+        for call in (write, delete, cancel):
             denied = await RecoveryEffects(store).wrap_tool_execute(
                 None, call=call, tool_def=None, args=call.args_as_dict(), handler=handler)
             self.assertEqual(denied["error"], UNKNOWN_RESULT)

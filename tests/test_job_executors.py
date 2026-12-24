@@ -141,7 +141,7 @@ class JobExecutors(unittest.IsolatedAsyncioTestCase):
             self.assertIn("12345", self.wakes[0])
             self.assertEqual(len(self.tools), 2)
             for names in self.tools:
-                self.assertTrue({"list_tasks", "search_tasks", "get_task_result"} <= names)
+                self.assertTrue({"list_tasks", "search_tasks", "get_task_result", "cancel_task"} <= names)
                 self.assertFalse({"submit_command", "run_command"} & names)
 
         # 所有执行器下线后，仍可回查本会话的快照，实时日志需要原执行器。
@@ -180,6 +180,58 @@ class JobExecutors(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.executor.checks[-1].payload, payload)
             changed = await jobs.submit_task("test.inspect", {"source": "b.glb"}, "检查模型")
             self.assertNotEqual(changed["id"], receipt["id"])
+
+    async def test_pending_agent_cancellation_survives_restart_and_notifies_once(self) -> None:
+        async with self.server() as sessions:
+            await self.register_user()
+            reply = await self.client.post("/chat", json={"message": "检查模型"})
+            self.key = reply.raise_for_status().json()["session_id"]
+            path = "/sessions/" + self.key
+            self.tid = (await self.client.get(path)).json()["turns"][0]["id"]
+            job_id = (await self.run_jobs(sessions).submit_task("test.inspect", {}, "检查模型"))["id"]
+
+        async with self.server(None) as sessions:
+            jobs = self.run_jobs(sessions)
+            pending = await jobs.cancel_task(job_id)
+            self.assertTrue(pending["cancel_requested"])
+            self.assertEqual(pending["state"], "running")
+            self.assertIsNone(pending["ended_by"])
+            self.assertNotIn(job_id, jobs.seen)
+            self.assertEqual(await jobs.get_task_result(job_id), pending)
+            task, = (await jobs.list_tasks())["执行中"]
+            self.assertTrue(task["cancel_requested"])
+            # 用户重复点击结束，不能覆盖先前发起取消的 Agent。
+            await sessions.jobs.cancel(self.owner, self.key, job_id)
+            self.assertFalse(self.executor.cancellations)
+
+        async with self.server() as sessions:
+            with patch.object(self.executor, "cancel", return_value={"state": "running"}):
+                await sessions.jobs.poll()
+            await sessions.poll_jobs(app.state.agent, app.state.catalog)
+            await asyncio.gather(*sessions._workers)
+            await sessions.poll_jobs(app.state.agent, app.state.catalog)
+            self.assertEqual(self.executor.cancellations, [(job_id, False)])
+            self.assertEqual(len(self.wakes), 1)
+            self.assertIn("Agent 已取消此任务", self.wakes[0])
+            original, wake = (await self.client.get(path)).json()["turns"]
+            self.assertTrue(wake["task_update"])
+            task, = original["tasks"]
+            self.assertEqual((task["state"], task["ended_by"]), ("cancelled", "agent"))
+            self.assertFalse(task["ended_by_user"])
+
+    async def test_cancel_returns_actual_result_when_task_finishes_first(self) -> None:
+        async with self.server() as sessions:
+            jobs = self.run_jobs(sessions)
+            job_id = (await jobs.submit_task("test.inspect", {}, "检查模型"))["id"]
+            finished = {"state": "completed", "result": {"triangles": 12345}}
+            with patch.object(self.executor, "cancel", return_value=finished) as cancel:
+                receipt = await jobs.cancel_task(job_id)
+                self.assertEqual(receipt["state"], "completed")
+                self.assertEqual(receipt["result"], finished["result"])
+                self.assertIsNone(receipt["ended_by"])
+                self.assertFalse(receipt["cancel_requested"])
+                self.assertEqual(await jobs.cancel_task(job_id), receipt)
+                cancel.assert_awaited_once()
 
     async def test_invalid_executor_responses_do_not_block_other_jobs(self) -> None:
         async with self.server() as sessions:
@@ -269,6 +321,8 @@ class JobExecutors(unittest.IsolatedAsyncioTestCase):
             job_id = (await jobs.submit_task("test.inspect", {"source": "a.glb"}, "检查模型"))["id"]
             self.assertEqual(self.executor.submissions[0].project, str(project.id))
             for owner, key in ((str(uuid4()), self.key), (self.owner, str(uuid4()))):
+                other = RunJobs(queue, owner, key, self.tid, None, TEST_MODEL_ID, "取消任务")
+                self.assertEqual(await other.cancel_task(job_id), {"error": "任务不存在。"})
                 for action in (queue.logs, queue.cancel):
                     with self.assertRaises(HTTPException) as caught:
                         await action(owner, key, job_id)
@@ -279,6 +333,7 @@ class JobExecutors(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.executor.reads, [(job_id, 4, False)])
             task = await queue.cancel(self.owner, self.key, job_id)
             self.assertEqual((task["state"], task["ended_by_user"]), ("cancelled", True))
+            self.assertEqual((await jobs.cancel_task(job_id))["ended_by"], "user")
             second = await jobs.submit_task("test.inspect", {"source": "b.glb"}, "检查模型")
             await sessions.delete_workspace(project.id, self.owner)
             self.assertIn((job_id, False), self.executor.cancellations)

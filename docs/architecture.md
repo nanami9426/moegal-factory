@@ -94,6 +94,7 @@ Windows 上的 [Native Worker](../native_worker/README.md) 按需启动进程。
 
 1. Agent 调用 `submit_command` 时，Harness 把任务编号、所属会话、类型和执行器写入 PostgreSQL。本机后台命令由 [Native 执行器](../moegal_factory/jobs/native.py) 调度。云端命令 `shell` 由 [Sandbox 执行器](../moegal_factory/jobs/sandbox.py) 提交。WSL 和远程 Linux 节点使用同一套接口。节点在 SQLite 保存队列和近期日志，拿到名额后启动独立容器。[任务提交与回执](backend/agent/tasks.md#从提交到自动续答)
 2. 在项目聊天中，Sandbox 把 Filesystem 管理的项目目录挂到容器的 `/workspace`，命令写出的文件可在网页面板预览。原件目录单独只读挂到 `/workspace/user_upload/`。配置 XFS 配额时，Filesystem 还会调用 Sandbox 的配额接口，为项目文件和原件设置共同的空间上限。[沙箱挂载与租约](backend/sandbox/README.md#工作目录与租约) · [上传原件](backend/filesystem/uploads.md)
-3. [调度器](../moegal_factory/jobs/queue.py) 通过任务登记时的执行器查询状态，将终态和结果快照存入 PostgreSQL。禁用 Sandbox 后，原会话仍可查阅已保存的结果。模型仍在工作时，通知进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求；会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
+3. Agent 用 [`cancel_task`](backend/agent/tasks.md#取消单个后台任务) 或用户从任务面板结束单个任务时，[调度器](../moegal_factory/jobs/queue.py) 校验账号和会话，向原执行器请求取消。任务若已完成，保留实际结果。
+4. 调度器通过任务登记时的执行器查询状态，将终态和结果快照存入 PostgreSQL。禁用 Sandbox 后，原会话仍可查阅已保存的结果。模型仍在工作时，尚未通过工具读到的结果进入下一次模型请求。Agent 可在 Harness 等待任务状态变化，不消耗模型请求。会话正常结束并空闲时，Harness 可以唤醒原会话续答。异常中断的轮次由用户手动恢复。网页重连后可看[任务详情](frontend/tasks.md)，也可以在[对话轨迹](frontend/trajectory.md)核对模型收到的通知。
 
 流式提交和重连分别有[服务端用例](../tests/test_streaming.py)和[浏览器用例](../frontend/tests/streaming.spec.ts)。要验证关闭页面后任务仍可续答，见[后台任务测试](../tests/test_background_jobs.py)。运行方式见[开发验证](operations/deployment.md#开发验证)。

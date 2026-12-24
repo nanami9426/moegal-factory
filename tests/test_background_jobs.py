@@ -13,8 +13,8 @@ import asyncpg
 import httpx
 from fastapi import HTTPException
 from pydantic_ai import Agent, Conversation
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from moegal_factory.app import app, filesystem_client
 from moegal_factory.config import Settings
@@ -65,7 +65,7 @@ class Runtime:
 
 
 class NodeJobs(unittest.IsolatedAsyncioTestCase):
-    async def test_harness_uses_the_node_even_when_container_start_fails(self) -> None:
+    async def harness_node(self) -> tuple[BackgroundJobs, RunJobs]:
         """将调度器连到真实的沙箱路由和队列，仅替换容器运行时。"""
         settings = await self.enterAsyncContext(test_services())
         pool = await self.enterAsyncContext(
@@ -76,9 +76,6 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
         db.row_factory = sqlite3.Row
         self.addCleanup(db.close)
         runtime = Runtime()
-        # 创建失败时节点会暂时保留该名额，第二个名额用于验证后续任务。
-        runtime.config.background_slots = 2
-        runtime.release.set()
         node = BackgroundJobs(SimpleNamespace(db=db, runtime=runtime))
         self.addAsyncCleanup(node.shutdown)
         self.enterContext(patch.object(node_app.state, "manager", SimpleNamespace(jobs=node), create=True))
@@ -89,7 +86,14 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
         ))
         queue = JobQueue(pool, ExecutorRegistry(lambda: client), lambda _: None)
         owner, session, turn = (str(uuid4()) for _ in range(3))
-        jobs = RunJobs(queue, owner, session, turn, None, "test", "检查执行结果")
+        return node, RunJobs(queue, owner, session, turn, None, "test", "检查执行结果")
+
+    async def test_harness_uses_the_node_even_when_container_start_fails(self) -> None:
+        node, jobs = await self.harness_node()
+        runtime, queue = node.runtime, jobs.queue
+        # 创建失败时节点会暂时保留该名额，第二个名额用于验证后续任务。
+        runtime.config.background_slots = 2
+        runtime.release.set()
         with patch.object(runtime, "create", side_effect=RuntimeError("container unavailable")) as create:
             with self.assertLogs("sandbox_service.jobs", level="ERROR"):
                 receipt = await jobs.submit("pwd", "检查工作目录")
@@ -99,14 +103,61 @@ class NodeJobs(unittest.IsolatedAsyncioTestCase):
         failed = await jobs.get_task_result(receipt["id"])
         self.assertEqual(failed["state"], "failed")
         self.assertIn("沙箱启动或执行失败", failed["result"]["stderr"])
-        self.assertEqual(node.row(owner, receipt["id"])["command"], "pwd")
+        self.assertEqual(node.row(jobs.owner, receipt["id"])["command"], "pwd")
         # 容器恢复后只执行新任务，原任务保持失败。
         next_job = await jobs.submit("pwd", "重新检查工作目录")
         await asyncio.gather(*list(node.workers.values()))
         await queue.poll()
         self.assertEqual((await jobs.get_task_result(next_job["id"]))["state"], "completed")
         self.assertEqual((await jobs.get_task_result(receipt["id"]))["state"], "failed")
-        self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
+        self.assertEqual(node.db.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
+
+    async def test_agent_cancels_one_running_job_and_consumes_its_result_once(self) -> None:
+        node, origin = await self.harness_node()
+        store = ChatStore(origin.queue.pool)
+        await store.install_guard()
+        running = (await origin.submit("render old", "旧预览"))["id"]
+        queued = (await origin.submit("render new", "新预览"))["id"]
+        self.assertEqual(node.status(origin.owner, queued)["state"], "queued")
+        # 切换环境后，原任务仍由原节点取消，无需本轮有提交命令的能力。
+        jobs = RunJobs(
+            origin.queue, origin.owner, origin.key, str(uuid4()), None, "test", "停掉旧预览",
+            environment="windows",
+        )
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            self.assertNotIn("submit_command", {tool.name for tool in info.function_tools})
+            part = next((p for p in messages[-1].parts if isinstance(p, ToolReturnPart)), None)
+            if part is None:
+                return ModelResponse(parts=[ToolCallPart("list_tasks", {})])
+            if part.tool_name == "list_tasks":
+                target, = part.content["执行中"]
+                self.assertEqual(target["id"], running)
+                return ModelResponse(parts=[ToolCallPart("cancel_task", {"job_id": target["id"]})])
+            self.assertEqual(part.tool_name, "cancel_task")
+            result = part.content
+            self.assertEqual((result["state"], result["ended_by"]), ("cancelled", "agent"))
+            self.assertFalse(result["ended_by_user"])
+            self.assertFalse(result["cancel_requested"])
+            self.assertEqual(result["execution_environment"], "sandbox")
+            self.assertIn("进行到第二步", result["result"]["stdout"])
+            return ModelResponse(parts=[TextPart("旧预览已取消")])
+
+        tools = prepare_tools(files=None, sandbox=None, owner=jobs.owner, executions=[], jobs=jobs, environment="windows")
+        run = ChatRun(
+            Agent(FunctionModel(respond)), jobs.owner, jobs.key, None, ModelOption(id="test", name="Test"),
+            None, tools, jobs, environment="windows",
+        )
+        result = await run.reply(jobs.prompt, Conversation(conversation_id=jobs.key))
+        self.assertEqual(result.output, "旧预览已取消")
+        self.assertEqual(node.status(jobs.owner, running)["state"], "cancelled")
+        self.assertEqual(node.status(jobs.owner, queued)["state"], "running")
+        messages = result.new_messages()
+        self.assertFalse([p for m in messages for p in m.parts if isinstance(p, TaskEvent) and p.job_id == running])
+        await jobs.restore(messages)
+        self.assertEqual(jobs.seen[running], 2)
+        await store.save(result, scope=jobs.owner)
+        self.assertEqual((await jobs.queue.scoped(jobs.owner, jobs.key, running))["delivered"], 2)
 
     async def test_node_api_capacity_is_shared_and_timeout_releases_a_slot(self):
         class TimedRuntime(Runtime):

@@ -38,6 +38,7 @@ export interface BackgroundTask {
   kind?: string
   execution_environment?: ExecutionEnvironment
   list_hidden?: boolean
+  ended_by?: "user" | "agent" | null
   ended_by_user?: boolean
   notice?: TaskNotice | null
   queued_at?: number | null

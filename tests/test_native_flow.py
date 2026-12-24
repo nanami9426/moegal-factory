@@ -107,6 +107,19 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.terminal(next_job))["state"], "completed")
         self.assertNotIn("artifacts", [entry.name for entry in await self.files.list_directory()])
 
+    async def test_agent_can_cancel_queued_and_running_native_tasks(self) -> None:
+        jobs = await self.jobs("windows")
+        running = (await jobs.submit_task(KIND, {"wait": True}, "正在运行"))["id"]
+        queued = (await jobs.submit_task(KIND, {}, "等待执行"))["id"]
+        self.assertEqual((await jobs.get_task_result(queued))["state"], "queued")
+        self.assertEqual((await jobs.cancel_task(queued))["state"], "cancelled")
+        self.assertEqual((await jobs.get_task_result(running))["state"], "running")
+        receipt = await jobs.cancel_task(running)
+        self.assertEqual((receipt["state"], receipt["ended_by"]), ("cancelled", "agent"))
+        self.assertFalse(receipt["ended_by_user"])
+        await jobs.queue.poll()
+        self.assertEqual((await jobs.get_task_result(queued))["state"], "cancelled")
+
     async def test_other_registered_executors_share_the_result_path(self) -> None:
         # 仅模拟适配器回执，验证调度器和项目文件服务都不依赖本机进程。
         jobs = await self.jobs("sandbox")
@@ -165,7 +178,7 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
         jobs = await self.jobs("sandbox")
         self.assertEqual(
             await names(jobs) - await names(None),
-            {"list_tasks", "search_tasks", "get_task_result"},
+            {"list_tasks", "search_tasks", "get_task_result", "cancel_task"},
         )
 
     async def test_native_program_requires_windows_project_and_registered_kind(self) -> None:

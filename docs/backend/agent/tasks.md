@@ -1,4 +1,4 @@
-# 后台任务通知与历史回查
+# 后台任务的取消、通知与历史回查
 
 [Agent](README.md) · [沙箱执行节点](../sandbox/README.md) · [网页任务面板](../../frontend/tasks.md)
 
@@ -8,8 +8,29 @@ Agent 把耗时命令交给所选环境的执行器后，可以继续处理当�
 | --- | --- | --- |
 | `submit_command` | 提交一次耗时命令 | Harness 登记后联系对应的执行器，返回任务编号和提交或排队回执。 |
 | `list_tasks` | 用户问「还在跑吗」 | 查询本会话的活动任务，运行中的任务可附最近输出。 |
+| `cancel_task` | 停止不再需要的后台任务 | 按任务编号请求原执行器取消，返回当前状态和已有结果。 |
 | `search_tasks` | 按描述、状态或日期找历史任务 | Harness 在 PostgreSQL 中按会话筛选候选。 |
 | `get_task_result` | 已知编号，核对退出码、警告或输出，也可等待任务结束 | 读取已保存的结果快照；`wait: true` 时在 Harness 等待；指定日志游标时，再向节点取一页日志。 |
+
+## 取消单个后台任务
+
+例如，旧预览还在渲染，新预览已经排队。用户说「停掉旧预览，保留新预览」，Agent 可以用 `list_tasks` 核对编号，再向 `cancel_task` 传入旧预览的 ID。
+
+```json
+{"job_id":"00000000-0000-4000-8000-000000000200"}
+```
+
+[RunJobs.cancel_task](../../../moegal_factory/chat/jobs.py) 和网页的「结束任务」共用 [JobQueue.cancel](../../../moegal_factory/jobs/queue.py)。只能取消当前账号、当前会话中等待提交确认、排队、启动或运行中的任务。其他任务和待发消息不受影响。重复调用返回最新状态，已写入的项目文件不会回滚。
+
+| 回执 | 怎么判断 |
+| --- | --- |
+| `cancel_requested: true` | 已登记请求，执行器尚未确认。Harness 会在原执行器可用时重试。可用 `get_task_result` 查看进度。 |
+| `state: "cancelled"` | 已确认取消。`ended_by` 为 `agent` 表示由 Agent 结束，`user` 表示用户手动结束。 |
+| `completed`、`failed`、`timed_out` 或 `interrupted` | 任务已经结束，保留实际状态和结果。 |
+
+取消请求和发起人一起存入 PostgreSQL。等待确认时，`moegal_jobs.snapshot` 中的 `cancel_requested_by` 在重启后仍有效。确认取消后，快照记录 `ended_by`。模型已从取消回执读到最终结果时，Harness 不再重复通知。可在[对话轨迹](trajectory.md)里从 `cancel_task` 打开对应任务，核对状态和原始输出。
+
+**后台命令有独立的运行时限。** [云端沙箱](../../../sandbox_service/README.md)的 `background_seconds` 默认 3600 秒，[本机 Windows](../../../native_worker/README.md) 的 `timeout_seconds` 默认 600 秒。排队时间不计入命令运行时限。超时会终止执行，状态为 `timed_out`。下文的[等待超时](#等待耗时任务)只影响本次查询。
 
 ## 执行器与历史记录
 
@@ -80,7 +101,7 @@ Agent 把耗时命令交给所选环境的执行器后，可以继续处理当�
 uv run --locked python -m unittest tests.test_job_executors tests.test_background_jobs tests.test_execution_environment tests.test_native_flow
 ```
 
-[执行环境测试](../../../tests/test_execution_environment.py) 在 Windows 上用真实 PowerShell 和模拟沙箱验证命令分发、前后台共享目录、任务卡片和排队后的环境选择。[执行器测试](../../../tests/test_job_executors.py) 使用内存执行器验证关闭 Sandbox 后的结构化任务、自动续答、跨账号拒绝、取消与重启恢复，并检查命令不会转交其他执行器。[沙箱路由测试](../../../tests/test_background_jobs.py) 把调度器接到沙箱接口和队列，模拟容器创建失败，检查旧任务保持失败、新任务可独立执行。
+[沙箱路由测试](../../../tests/test_background_jobs.py) 让模型切换环境后取消旧预览，核对新预览能拿到名额，旧预览的结果只送达一次。[执行器测试](../../../tests/test_job_executors.py) 覆盖跨账号或跨会话拒绝、取消时恰好完成、执行器离线和重启恢复。[本机任务测试](../../../tests/test_native_flow.py) 验证取消排队项和运行中的进程。[执行环境测试](../../../tests/test_execution_environment.py) 在 Windows 上用真实 PowerShell 和模拟沙箱验证命令分发、前后台共享目录、任务卡片和排队后的环境选择。
 
 要核对真实节点，在已配置 Sandbox 的 PowerShell 中单独执行以下用例。它用一次性会话提交 `pwd` 和固定文本，核对工作目录为 `/workspace`、输出和日志一致，最后清理任务。
 

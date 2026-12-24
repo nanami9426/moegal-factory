@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import DataCapabilityPart, OperatorSource
 
-from ..jobs.queue import ACTIVE
+from ..jobs.queue import ACTIVE, cancellation_actor
 from .schemas import StopReceipt
 
 
@@ -86,7 +86,9 @@ async def finish_stop(db, record, operation):
     if any(job["state"] in ACTIVE for job in jobs):
         return False
     # 取消时任务也可能已自然完成，以执行器最终回执决定是否写入用户中止提示。
-    stopped = operation["interrupted_reply"] or any(json.loads(job["snapshot"]).get("ended_by_user") for job in jobs)
+    stopped = operation["interrupted_reply"] or any(
+        cancellation_actor(json.loads(job["snapshot"])) == "user" for job in jobs
+    )
     if stopped:
         # 保留工具结果供下次提问使用，同时阻止这些旧任务再次主动唤醒 Agent。
         await db.execute("UPDATE moegal_jobs SET suppress_wake=true WHERE session_id=$1 AND delivered<2", key)
