@@ -1,6 +1,8 @@
-import { createContext, useEffect, useMemo, useState } from "react"
+import { createContext, useEffect, useMemo, useState, type ComponentProps } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ArrowUp, Download, FileText, Folder, FolderOpen, FolderPlus, Image, RefreshCw, X } from "lucide-react"
+import {
+  ArrowUp, BookMarked, ChevronRight, Download, FileText, Folder, FolderOpen, FolderPlus, FolderUp, Image, RefreshCw, X,
+} from "lucide-react"
 import { executionNames, useAccount, type ExecutionEnvironment } from "../auth/session"
 
 import { FileActionDialog, FileActions, type FileOperation } from "./file-actions"
@@ -12,6 +14,21 @@ import {
 } from "./workspace-files"
 
 type Contents = { entries: FileEntry[] } | { content: string } | { error: string }
+const uploadPath = "user_upload"
+
+function SpecialFolder({ kind, name, ...button }: {
+  kind: "upload" | "memory"
+  name: string
+} & Pick<ComponentProps<"button">, "disabled" | "onClick" | "onDrop" | "onDragOver">) {
+  const memory = kind === "memory"
+  const Icon = memory ? BookMarked : FolderUp
+  return <button type="button" className="special-folder"
+    aria-description={memory ? "只读，可预览和下载" : undefined} {...button}>
+    <Icon size={18} />
+    <span>{name} <small>{memory ? "项目记忆" : "上传原件"}</small></span>
+    <ChevronRight size={15} />
+  </button>
+}
 
 export type FileTarget = { path: string; version: string; environment: ExecutionEnvironment }
 interface PanelLocation {
@@ -68,14 +85,19 @@ function Browser({ base, project, environment, revision, target }: {
   const last = stack.at(-1)
   const current = typeof last === "string" ? undefined : last
   const path = typeof last === "string" ? last : last?.path ?? ""
+  const inUploads = path === uploadPath
   const [reload, setReload] = useState(0)
   const [data, setData] = useState<Contents | null>(null)
   const [operation, setOperation] = useState<FileOperation | null>(null)
   const [message, setMessage] = useState("")
   const refresh = () => setReload(value => value + 1)
   const transfers = useTransfers(base + "/files", { directory: path, environment, received: refresh })
+  // 上传请求由面板持有，返回上级或打开其他目录时仍继续传输。
+  const originals = useTransfers(base + "/uploads", { environment, received: refresh, showLabel: true })
   const writable = !path || (current?.role === "regular" && current.permissions.create)
   useEffect(() => {
+    // 原件只能按附件 ID 访问，进入该目录时由 UploadManager 读取独立的附件列表。
+    if (inUploads) return
     const controller = new AbortController()
     const signal = controller.signal
     async function load(): Promise<void> {
@@ -99,7 +121,7 @@ function Browser({ base, project, environment, revision, target }: {
     }
     void load()
     return () => controller.abort()
-  }, [request, url, project, path, last, revision, reload])
+  }, [request, url, project, path, last, revision, reload, inUploads])
 
   function navigate(next: (FileEntry | string)[]): void {
     setData(null)
@@ -108,6 +130,9 @@ function Browser({ base, project, environment, revision, target }: {
   }
   const locating = !!target && parentPath(target.path) === path && !!data && "entries" in data
   const match = locating ? data.entries.find(entry => entry.path === target.path) : undefined
+  const memory = !path && data && "entries" in data
+    ? data.entries.find(entry => entry.role === "memory" && entry.kind === "directory") : undefined
+  const enterUploads = () => navigate([uploadPath])
   return <>
     <div className="file-path">
       {path && <button className="rail-icon" aria-label="上一级目录"
@@ -116,6 +141,7 @@ function Browser({ base, project, environment, revision, target }: {
       {current?.permissions.download && <DownloadLink entry={current} url={url} />}
       <button className="rail-icon" aria-label="刷新文件" title="刷新文件" onClick={refresh}><RefreshCw size={16} /></button>
     </div>
+    {inUploads && <div className="file-toolbar">{originals.button}</div>}
     {writable && data && "entries" in data && <div className="file-toolbar">
       <button type="button" onClick={() => setOperation({ action: "mkdir", path })}>
         <FolderPlus size={16} />新建文件夹
@@ -123,21 +149,33 @@ function Browser({ base, project, environment, revision, target }: {
       {transfers.button}
     </div>}
     {transfers.status}
+    {originals.status}
     {locating && match?.version !== target.version && <p role="status" className="file-message">
       {match ? "同名文件已更改，目录中显示的是当前版本。" : "原路径不存在，文件可能已移动或删除。"}
     </p>}
     {message && <p role="status" className="file-message">{message}
       <button aria-label="关闭提示" onClick={() => setMessage("")}><X size={14} /></button></p>}
-    <UploadManager base={base + "/uploads"} visible={!path} defaultExpanded={!project}
+    {inUploads ? <UploadManager base={base + "/uploads"} onDragOver={originals.drag} onDrop={originals.drop}
       onCopy={file => setOperation({ action: "copy", uploadId: file.id, path: "user_upload/" + file.name })}
       environment={environment} revision={revision + "/" + reload} />
-    <div className="file-body">
+    : <div className="file-body">
+      {!path && <>
+        <SpecialFolder kind="upload" name={uploadPath} onClick={enterUploads} onDragOver={originals.drag}
+          onDrop={event => {
+            if (event.dataTransfer.types.includes("Files")) {
+              originals.drop(event)
+              enterUploads()
+            }
+          }} />
+        {memory && <SpecialFolder kind="memory" name={memory.name} disabled={!memory.permissions.read}
+          onClick={() => navigate([memory])} />}
+      </>}
       {!data ? <p role="status">正在读取…</p> : "error" in data ? <p role="alert">{data.error}</p>
         : "content" in data ? <pre aria-label="文件正文">{data.content}</pre>
-        : data.entries.length ? <ul>{data.entries.map(entry =>
+        : data.entries.length ? <ul>{data.entries.map(entry => entry === memory ? null :
           <FileRow key={entry.name} entry={entry} url={url} located={entry === match} open={() => navigate([...stack, entry])}
             choose={setOperation} />)}</ul> : <p>{path ? "目录为空" : "暂无其他文件"}</p>}
-    </div>
+    </div>}
     {operation && <FileActionDialog operation={operation} url={url} onClose={result => {
       setOperation(null)
       if (result) { setMessage(result); refresh() }

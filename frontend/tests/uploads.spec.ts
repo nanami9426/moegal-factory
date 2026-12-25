@@ -104,7 +104,9 @@ test("uploads a binary draft, restores it on reload and sends it without text", 
   await expect(page.getByRole("button", { name: "复制提问" })).toHaveCount(0)
   await page.route("**/sessions/*/uploads", route => route.fulfill({ json: [ref] }))
   await page.getByRole("button", { name: "查看本对话文件" }).click()
-  await expect(page.locator(".upload-manager").getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
+  const panel = page.getByRole("dialog", { name: "本对话文件" })
+  await panel.getByRole("button", { name: "user_upload 上传原件", exact: true }).click()
+  await expect(panel.getByRole("link", { name: "下载 设定.bin" })).toBeVisible()
 })
 
 test("numbers photos in selection order, previews them and blocks text-only models", async ({ page, history }) => {

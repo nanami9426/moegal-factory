@@ -71,7 +71,19 @@ button.project-choice { max-width: min(16rem, 40%); }
 .project-files > .upload-chips, .file-message { max-height: 14dvh; margin-inline: 1rem; overflow: auto; }
 .file-body { flex: 1; min-height: 0; overflow: auto; padding: 0 1rem 1rem; }
 .file-body > p { padding: .65rem; }
-.file-body > [role=alert], .upload-manager > [role=alert] { color: #9d433b; }
+.file-body > [role=alert] { color: #9d433b; }
+.special-folder {
+  display: flex; align-items: center; gap: .6rem; width: 100%; padding: .7rem .5rem; border-radius: .5rem;
+  font-size: .93rem; font-weight: 600; color: #59436e;
+}
+.special-folder svg { flex: none; color: var(--plum); }
+.special-folder > span { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .55rem; }
+.special-folder small {
+  padding: .1rem .45rem; border-radius: .4rem; white-space: nowrap;
+  font-size: .73rem; font-weight: 500; color: #684687; background: #ede5f5;
+}
+.special-folder:not(:disabled):hover { background: #f1ebf4; }
+.special-folder:disabled { opacity: .6; }
 .file-row { border-top: 1px solid #ebe6ea; }
 .file-row[data-located] { background: #f0e9f4; border-radius: .5rem; box-shadow: inset 3px 0 var(--plum); }
 .file-row .file-name, .project-files .file-preview-trigger {

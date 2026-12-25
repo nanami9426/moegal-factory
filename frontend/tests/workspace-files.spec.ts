@@ -209,8 +209,8 @@ test("protects memory and applies individual project file permissions", async ({
   await page.route(base + "/files?**", route => {
     const path = new URL(route.request().url()).searchParams.get("path")
     return route.fulfill({ json: path ? [entry("memory/MEMORY.md", 44, "memory")] : [
-      entry("memory", null, "memory"), entry("user_upload", null, "upload"),
       { ...entry("锁定.bin", 45), permissions: { ...readOnly, download: false, copy: true } },
+      entry("memory", null, "memory"), entry("user_upload", null, "upload"),
     ] })
   })
   await page.goto("/g/" + project.id)
@@ -220,15 +220,93 @@ test("protects memory and applies individual project file permissions", async ({
   await expect(uploads).toHaveCount(1)
   await expect(uploads).toHaveAccessibleName("user_upload 上传原件")
   await expect(uploads.getByText("上传原件", { exact: true })).toBeVisible()
-  await expect(uploads).toHaveAttribute("aria-expanded", "false")
+  await expect(uploads).not.toHaveAttribute("aria-expanded")
+  const memory = panel.getByRole("button", { name: "memory 项目记忆", exact: true })
+  await expect(memory.getByText("项目记忆", { exact: true })).toBeVisible()
+  const entries = panel.getByRole("button", { name: /^(user_upload 上传原件|memory 项目记忆|锁定\.bin)$/ })
+  await expect(entries).toHaveCount(3)
+  await expect(entries.nth(0)).toHaveAccessibleName("user_upload 上传原件")
+  await expect(entries.nth(1)).toHaveAccessibleName("memory 项目记忆")
   await expect(panel.getByRole("link")).toHaveCount(0)
   await panel.getByRole("button", { name: "更多操作" }).click()
   await expect(page.getByRole("menuitem")).toHaveText(["复制"])
   await page.keyboard.press("Escape")
-  await panel.getByRole("button", { name: "memory", exact: true }).click()
+  await memory.click()
+  await expect(panel.getByText("memory", { exact: true })).toBeVisible()
+  await expect(uploads).toHaveCount(0)
   await expect(panel.getByRole("button", { name: "MEMORY.md" })).toContainText("记忆 · 只读")
   await expect(panel.getByRole("link", { name: "下载 MEMORY.md" })).toHaveAttribute("href", base + "/download?path=memory%2FMEMORY.md")
-  await expect(panel.getByRole("button", { name: /更多操作|添加文件|新建文件夹/ })).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /更多操作|添加文件|新建文件夹|上传文件/ })).toHaveCount(0)
+  await panel.getByRole("button", { name: "上一级目录" }).click()
+  await expect(memory).toBeVisible()
+  await expect(panel.getByRole("button", { name: "锁定.bin" })).toBeVisible()
+})
+
+test("opens originals on drop and keeps the upload alive when navigating back", async ({ page }) => {
+  const project = { id: crypto.randomUUID(), name: "原件项目", execution_environment: "windows" }
+  const base = "/workspaces/" + project.id
+  const model = { id: crypto.randomUUID(), name: "高模.glb", size: 4 }
+  let finishUpload!: () => void
+  const pending = new Promise<void>(resolve => { finishUpload = resolve })
+  let uploaded = false
+  let deleted = false
+  await page.route("/workspaces", route => route.fulfill({ json: [project] }))
+  await page.route(base + "/files?**", route => {
+    expect(new URL(route.request().url()).searchParams.get("path")).toBe("")
+    return route.fulfill({ json: [entry("角色", null)] })
+  })
+  await page.route(base + "/uploads", route => route.fulfill({ json: uploaded && !deleted ? [model] : [] }))
+  await page.route(base + "/uploads?**", async route => {
+    expect(route.request().method()).toBe("POST")
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get("execution_environment")).toBe("windows")
+    expect(params.get("name")).toBe(model.name)
+    await pending
+    uploaded = true
+    return route.fulfill({ status: 201, json: model })
+  })
+  await page.route(base + "/uploads/" + model.id, route => {
+    expect(route.request().method()).toBe("DELETE")
+    deleted = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto("/g/" + project.id)
+  await page.getByRole("button", { name: "查看项目文件" }).click()
+  const panel = page.getByRole("dialog", { name: "项目文件" })
+  const originals = panel.getByRole("button", { name: "user_upload 上传原件", exact: true })
+  const regular = panel.getByRole("button", { name: "角色", exact: true })
+  await expect(regular).toBeVisible()
+  await expect(panel.getByRole("button", { name: "memory 项目记忆" })).toHaveCount(0)
+  const files = await page.evaluateHandle(name => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(["glTF"], name))
+    return transfer
+  }, model.name)
+  await originals.dispatchEvent("drop", { dataTransfer: files })
+  await expect(panel.getByText("user_upload", { exact: true })).toBeVisible()
+  await expect(regular).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /新建文件夹|添加文件/ })).toHaveCount(0)
+  const transfer = panel.getByRole("button", { name: "移除 高模.glb" })
+  try {
+    await expect(transfer).toBeVisible()
+    await panel.getByRole("button", { name: "上一级目录" }).click()
+    await expect(regular).toBeVisible()
+    await expect(transfer).toBeVisible()
+  } finally {
+    finishUpload()
+  }
+  await expect(transfer).toHaveCount(0)
+  await originals.click()
+  await expect(panel.getByRole("link", { name: "下载 高模.glb" })).toHaveAttribute("href", base + "/uploads/" + model.id)
+  await panel.getByRole("button", { name: "删除 高模.glb" }).click()
+  expect(deleted).toBe(false)
+  await panel.getByRole("button", { name: "确认删除" }).click()
+  await expect(panel.getByText("暂无上传文件")).toBeVisible()
+  expect(deleted).toBe(true)
+  await panel.getByRole("button", { name: "上一级目录" }).click()
+  await expect(panel.getByText("项目根目录")).toBeVisible()
+  await expect(originals).toBeVisible()
+  await expect(regular).toBeVisible()
 })
 
 test("submits the selected source version, rejects protected paths and surfaces a conflict", async ({
@@ -279,6 +357,7 @@ test("previews originals by ID and requests only the start of a large text file"
     contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZFcAAAAASUVORK5CYII=", "base64"),
   }))
   const panel = await openFiles(page, chat.session_id)
+  await panel.getByRole("button", { name: "user_upload 上传原件", exact: true }).click()
   await panel.getByRole("button", { name: "预览 日志.md" }).click()
   const preview = page.getByRole("dialog", { name: text.name })
   await expect(preview.getByText("仅显示前 1 MiB 内容")).toBeVisible()

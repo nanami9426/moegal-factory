@@ -426,7 +426,8 @@ test("persists an ordinary chat file written by the model and previews it after 
   await expect(panel.getByRole("button", { name: "主角.md" })).toBeVisible()
   await panel.getByRole("button", { name: "上一级目录" }).click()
   const uploads = panel.getByRole("button", { name: "user_upload 上传原件", exact: true })
-  await expect(uploads).toHaveAttribute("aria-expanded", "true")
+  await expect(uploads).toBeVisible()
+  await expect(panel.getByRole("button", { name: "上一级目录" })).toHaveCount(0)
 })
 
 test("manages ordinary workspace files and copies an upload without changing the original", async ({
@@ -454,10 +455,14 @@ test("manages ordinary workspace files and copies an upload without changing the
   await expect(row("输出")).toBeVisible()
   const name = "原始模型.glb"
   const bytes = Buffer.from([0, 1, 2, 255])
+  const originals = panel.getByRole("button", { name: "user_upload 上传原件", exact: true })
+  await originals.click()
   await panel.getByLabel("选择上传文件").setInputFiles({ name, mimeType: "model/gltf-binary", buffer: bytes })
   await panel.getByRole("button", { name: "复制 " + name }).click()
   await page.getByLabel("目标路径").fill("头模.glb")
   await page.getByRole("button", { name: "确认复制" }).click()
+  await expect(page.getByRole("dialog", { name: "复制" })).toHaveCount(0)
+  await panel.getByRole("button", { name: "上一级目录" }).click()
   await expect(row("头模.glb")).toContainText("4 B")
   await action("头模.glb", "重命名")
   await page.getByLabel("新名称").fill("角色.glb")
@@ -487,8 +492,9 @@ test("manages ordinary workspace files and copies an upload without changing the
   await action("输出", "删除")
   await page.getByRole("button", { name: "确认删除" }).click()
   await expect(row("输出")).toHaveCount(0)
-  await expect(panel.getByRole("link", { name: "下载 " + name })).toBeVisible()
   await expect(row("角色")).toBeVisible()
+  await originals.click()
+  await expect(panel.getByRole("link", { name: "下载 " + name })).toBeVisible()
 })
 
 test("creates a project, saves a file through the model, and reopens a project session", async ({ page, live: { ui, api }, request }) => {

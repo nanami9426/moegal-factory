@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import "./uploads.css"
-import { ChevronDown, ChevronRight, Copy, Download, FilePlus2, FolderUp, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
+import { Copy, Download, FilePlus2, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
 import { useAccount, type ExecutionEnvironment } from "@/auth/session"
 import type { UploadRef } from "@/chat/session"
 import { FilePreview } from "./file-preview"
@@ -20,7 +20,7 @@ interface Transfer {
 }
 
 type Destination = { workspaceId?: string | null; environment?: ExecutionEnvironment } & (
-  | { directory?: undefined; received: (ref: UploadRef, laterIds: string[]) => void }
+  | { directory?: undefined; showLabel?: boolean; received: (ref: UploadRef, laterIds: string[]) => void }
   | { directory: string; received: () => void }
 )
 
@@ -121,9 +121,10 @@ export function useTransfers(endpoint: string, destination: Destination) {
         }} />}
       {directory != null ? <button type="button" onClick={() => picker.current?.click()} title="上传到当前目录">
         <FilePlus2 size={16} />添加文件
-      </button> : <button className="rail-icon upload-trigger" type="button" disabled={!environment}
+      </button> : <button className={destination.showLabel ? undefined : "rail-icon upload-trigger"}
+        type="button" disabled={!environment}
         title={environment ? "上传文件" : "尚未确认上传位置"} aria-label="上传文件"
-        onClick={() => picker.current?.click()}><Paperclip size={17} /></button>}
+        onClick={() => picker.current?.click()}><Paperclip size={17} />{destination.showLabel && "上传文件"}</button>}
     </>,
     status: transfers.length > 0 && <div className="upload-chips" aria-live="polite">{transfers.map(t =>
       <span className="upload-chip" key={t.key}><span>{joinPath(t.directory ?? "", t.file.name)} · {fileSize(t.file.size)} · {t.error ?? t.progress + "%"}</span>
@@ -196,25 +197,22 @@ export function ImageThumbnail({ file, endpoint, fallback, caption }: {
   </>
 }
 
-export function UploadManager({ base, revision, environment, visible, defaultExpanded, onCopy }: {
+export function UploadManager({ base, revision, environment, onDragOver, onDrop, onCopy }: {
   base: string
   revision: string
   environment: ExecutionEnvironment
-  visible: boolean
-  defaultExpanded: boolean
+  onDragOver: (event: DragEvent) => void
+  onDrop: (event: DragEvent) => void
   onCopy: (file: UploadRef) => void
 }) {
   const { request } = useAccount()
-  const [expanded, setExpanded] = useState(defaultExpanded)
-  const [items, setItems] = useState<UploadRef[]>([])
+  const [items, setItems] = useState<UploadRef[] | null>(null)
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
   const [deleting, setDeleting] = useState<string | null>(null)
-  const transfers = useTransfers(base, { received: () => setReload(n => n + 1), environment })
   useEffect(() => {
-    if (!visible || !expanded) return
     const abort = new AbortController()
-    request(base, { signal: abort.signal }).then(async response => {
+    request(base, { signal: abort.signal, cache: "no-store" }).then(async response => {
       if (!response.ok) throw new Error()
       const list: UploadRef[] = await response.json()
       if (!abort.signal.aborted) {
@@ -223,7 +221,7 @@ export function UploadManager({ base, revision, environment, visible, defaultExp
       }
     }).catch(() => { if (!abort.signal.aborted) setError("暂时无法读取上传文件。") })
     return () => abort.abort()
-  }, [request, base, revision, reload, environment, visible, expanded])
+  }, [request, base, revision, reload, environment])
   async function remove(item: UploadRef) {
     try {
       const response = await request(base + "/" + item.id, { method: "DELETE" })
@@ -233,25 +231,11 @@ export function UploadManager({ base, revision, environment, visible, defaultExp
       window.dispatchEvent(new Event("moegal-upload-deleted"))
     } catch { setError("删除失败，请重试。") }
   }
-  // 浏览子目录时保留组件和上传请求，避免中断正在传输的原件。
-  if (!visible) return null
-  return <section className="upload-manager" onDragOver={transfers.drag}
-    onDrop={event => { setExpanded(true); transfers.drop(event) }}>
-    <div className="upload-heading">
-      <button className="upload-folder" type="button" aria-expanded={expanded}
-        onClick={() => { setDeleting(null); setExpanded(!expanded) }}>
-        <FolderUp size={18} />
-        <span className="upload-folder-label">user_upload <span>上传原件</span></span>
-        {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-      </button>
-      {expanded && transfers.button}
-      {expanded && <button className="rail-icon" type="button" aria-label="刷新上传文件"
-        onClick={() => setReload(n => n + 1)}><RotateCcw size={16} /></button>}
-    </div>
-    {transfers.status}
-    {expanded && error && <p role="alert">{error}</p>}
-    {expanded && items.length === 0 && !error && <p>暂无上传文件</p>}
-    {expanded && <ul>{items.map(item => <li key={item.id}>
+  return <section className="file-body upload-manager" onDragOver={onDragOver} onDrop={onDrop}>
+    {error && <p role="alert">{error}</p>}
+    {!error && !items && <p role="status">正在读取…</p>}
+    {!error && items?.length === 0 && <p>暂无上传文件</p>}
+    <ul>{items?.map(item => <li key={item.id}>
       <FilePreview file={item} endpoint={base + "/" + item.id}>
         <span>{item.name}<small>{fileSize(item.size)} · 原件</small></span>
       </FilePreview>
@@ -262,6 +246,6 @@ export function UploadManager({ base, revision, environment, visible, defaultExp
       {deleting === item.id ? <><button type="button" onClick={() => void remove(item)}>确认删除</button>
         <button type="button" onClick={() => setDeleting(null)}>取消</button></> :
         <button className="rail-icon" type="button" title="删除原件" aria-label={"删除 " + item.name}
-          onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>}
+          onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>
   </section>
 }
