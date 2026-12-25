@@ -9,8 +9,6 @@ import asyncpg
 import httpx
 from filesystem_service.contracts import WorkspaceError
 from fastapi import FastAPI
-from native_worker.powershell import get_shell_path
-from native_worker.runner import NativeWorker
 from openai import AsyncOpenAI
 from pydantic_ai.models import create_async_httpx2_client
 from pydantic_ai.providers import Provider
@@ -28,10 +26,12 @@ from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
 from .harness.web import open_web
 from .http import install_http_handlers
+from .jobs.mcp import MCPExecutor
 from .jobs.native import NativeExecutor
 from .jobs.windows import WindowsCommands
 from .models.catalog import ModelCatalog
 from .models.routes import router as model_router
+from .runtime.powershell import get_shell_path
 from .workspaces.upload_routes import router as upload_router
 from .workspaces.file_routes import router as file_router
 from .workspaces.local import local_client
@@ -149,27 +149,34 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox)) if settings.sandbox.enabled else None
         web_client = await stack.enter_async_context(open_web(settings.model))
         secrets = (*(item.api_key for item in settings.model.providers.values()),
-                   settings.filesystem.token, settings.sandbox.token, settings.database.dsn)
+                   settings.filesystem.token, settings.sandbox.token, settings.database.dsn,
+                   *(server.token for server in settings.mcp.servers.values()))
         windows = WindowsCommands(settings.native.workspace_root, app.state.workspaces) if shell_path else None
         sessions = Sessions(
             store, title_agent, app.state.workspaces, sandbox,
-            windows=windows, default_model_id=settings.model.default_model,
+            windows=windows, mcp=settings.mcp, default_model_id=settings.model.default_model,
             trace_secrets=[value.get_secret_value() for value in secrets], web=web_client,
         )
         # 已下线的类型只能清理旧任务和读取阶段日志，不能重新派发。
         history = await pool.fetch(
             "SELECT DISTINCT kind FROM moegal_jobs WHERE backend='native' AND kind <> 'shell'"
         )
-        if windows or settings.native.tasks or history:
-            worker = NativeWorker(settings.native.tasks)
-            native = NativeExecutor(
-                settings.native, worker, windows=windows, uploads=sessions.uploads if local else None,
-            )
+        if windows or history:
+            native = NativeExecutor(settings.native, windows=windows)
             sessions.jobs.executors.register(
                 "native", native, kinds=native.kinds, allows=native.allows, committed=native.committed,
                 historical=frozenset(row["kind"] for row in history),
             )
             stack.push_async_callback(native.close)
+        for name, server in settings.mcp.servers.items():
+            if not server.enabled or not server.background_tools:
+                continue
+            executor = MCPExecutor(name, server, sessions.uploads)
+            sessions.jobs.executors.register(
+                f"mcp.{name}", executor, kinds=executor.kinds, environment=server.environment,
+                allows=executor.allows, committed=executor.committed,
+            )
+            stack.push_async_callback(executor.close)
         await sessions.traces.install()
         app.state.sessions = sessions
         recovery = asyncio.create_task(reconcile(sessions))

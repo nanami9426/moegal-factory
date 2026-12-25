@@ -1,4 +1,4 @@
-"""PowerShell 与本机专用程序共用的进程回收逻辑，不提供沙箱隔离。"""
+"""PowerShell 的进程树回收逻辑，不提供沙箱隔离。"""
 
 import os
 import signal

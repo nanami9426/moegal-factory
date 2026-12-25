@@ -29,7 +29,7 @@ python deploy.py harness init
 
 **本机 Windows 指运行 Harness 的电脑。** 使用浏览器访问 Linux 上的 Harness 时，无法由此调用浏览器所在电脑的 PowerShell。本机命令没有沙箱隔离，所有登录用户都能以 Harness 的 Windows 系统账号权限访问和修改本机文件、调用已安装的软件和硬件。请只向可信用户提供这台 Windows 上的服务。将云端沙箱设为默认值不会阻止用户选择本机。
 
-Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目编号共享目录，普通聊天按会话分目录。工作目录只决定命令的起始位置。本机普通聊天和项目的文件工具、上传和命令都共用各自的工作目录，上传原件位于 `user_upload/`。本机与云端需要分别备份，不自动同步。[本机与云端工作区](../backend/filesystem/README.md#本机与云端工作区) · [本机目录和进程管理](../../native_worker/README.md) · [偏好接口和可用性](../backend/sessions.md#执行环境偏好)
+Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目编号共享目录，普通聊天按会话分目录。工作目录只决定命令的起始位置。本机普通聊天和项目的文件工具、上传和命令都共用各自的工作目录，上传原件位于 `user_upload/`。本机与云端需要分别备份，不自动同步。[本机与云端工作区](../backend/filesystem/README.md#本机与云端工作区) · [本机命令运行时](../../moegal_factory/runtime/powershell.py) · [偏好接口和可用性](../backend/sessions.md#执行环境偏好)
 
 ## 配置位置
 
@@ -42,12 +42,13 @@ Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目�
 | `[filesystem]` | 云端工作区和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
 | `[sandbox]` | `enabled` 控制云端沙箱连接，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
-| `[native]`、`[native.tasks]`、`[native.task_timeouts]` | `workspace_root` 指定 Windows 工作区根目录，`timeout_seconds` 和 `max_concurrency` 设置默认运行时限和并发数。专用程序默认未登记，可按已登记的任务类型单独设置运行秒数。[配置与进程验证](../../native_worker/README.md#登记本机程序) |
+| `[native]` | `workspace_root` 指定 Windows 工作区根目录，`timeout_seconds` 和 `max_concurrency` 控制后台 PowerShell 命令的时限和并发数。 |
+| `[mcp.servers.服务名]` | 可选。按执行环境接入本机 stdio 或 Streamable HTTP 服务。工具发现、后台任务、文件参数与升级步骤见 [MCP 配置与验证](../backend/agent/mcp.md)。 |
 | `[ssh]`、`.local/ssh/` | SSH 主机、账号、各服务的远端端口、转发私钥和可信主机公钥。 |
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
 
-升级 Harness 时，[启动初始化](../../moegal_factory/database.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识和参数列。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
+升级 Harness 时，[启动初始化](../../moegal_factory/database.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识、参数和执行环境列。历史本机任务回填为 Windows，其余旧任务回填为云端。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
 
 ## 上游模型配置
 

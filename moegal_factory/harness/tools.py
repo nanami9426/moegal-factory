@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import date
 from typing import Annotated, Literal, TYPE_CHECKING
@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx
 from pydantic import AwareDatetime, Field, ValidationError
 from pydantic_ai import ModelRetry
-from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from filesystem_service.contracts import (
     DirectoryEntry, FileInfo, FileOperation, FileVersion, TextFile, WorkspaceError,
@@ -19,6 +19,8 @@ from filesystem_service.contracts import (
 from ..chat.task_search import JobState
 from ..environment import ExecutionEnvironment, command_kind
 from ..jobs.windows import WindowsCommands
+from ..mcp.config import MCPConfig
+from ..mcp.toolsets import discover
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import UploadScope, Uploads
 from .shell import Execution, ShellTurn, WindowsTurn
@@ -76,9 +78,11 @@ async def prepare_tools(
     images: ImageContext | None = None,
     web: DeepSeekWeb | None = None,
     on_web_change: WebChanged | None = None,
-) -> AsyncGenerator[list[FunctionToolset], None]:
+    mcp: MCPConfig | None = None,
+    before_mcp_call: Callable[[], Awaitable[None]] = _ignore_changes,
+) -> AsyncGenerator[list[AbstractToolset], None]:
     """按本轮已绑定的工作区、执行环境和前台沙箱状态装配工具。"""
-    toolsets: list[FunctionToolset] = []
+    toolsets: list[AbstractToolset] = []
     project = str(files.project_id) if files and files.project_id else None
     if files is not None:
         if files.owner != owner or files.execution_environment != environment:
@@ -396,7 +400,10 @@ async def prepare_tools(
         toolsets.append(web_tools(web, on_web_change))
 
     try:
-        yield toolsets
+        async with AsyncExitStack() as stack:
+            if mcp and mcp.servers and uploads and files:
+                toolsets.extend(await discover(stack, mcp, files, session_id, uploads, jobs, before_mcp_call))
+            yield toolsets
     finally:
         if isinstance(shell, ShellTurn):
             try:

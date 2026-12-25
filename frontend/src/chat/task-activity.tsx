@@ -87,6 +87,7 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
   }, [path, active, rejected, request])
 
   const shell = isShellTask(task)
+  const mcp = task.kind?.match(/^mcp\.([\w-]+)\.([\w-]+)$/)
   const result = shell ? task.result : null
   // Log entries are ordered pipe reads; a newline can arrive in the next read.
   const output = entries.map(entry => entry.content).join("")
@@ -103,8 +104,8 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
       {task.progress != null && <progress aria-label="任务进度" value={task.progress} max={100} />}
     </div>}
     <section>
-      <h4>{shell ? "命令" : "任务类型"}</h4>
-      <pre className="task-command">{shell ? task.command : task.kind}</pre>
+      <h4>{shell ? "命令" : mcp ? "MCP 工具" : "任务类型"}</h4>
+      <pre className="task-command">{shell ? task.command : mcp ? mcp[1] + " / " + mcp[2] : task.kind}</pre>
     </section>
     <section className="task-history">
       <h4>执行记录</h4>

@@ -10,7 +10,8 @@ dependencies = [
     "fastapi>=0.165,<1",
     "pydantic>=2.12,<3",
     "pydantic-ai-harness==0.77.0",
-    "pydantic-ai-slim[openai]>=2.77,<3",
+    "pydantic-ai-slim[openai,mcp]>=2.77,<3",
+    "fastmcp-slim[client]>=4.2,<5",
     "uvicorn>=0.55,<1",
     "tzdata>=2026.6",
     "pillow>=11,<13",
@@ -19,4 +20,4 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx>=0.28,<1"]
+dev = ["httpx>=0.28,<1", "fastmcp-slim[server]>=4.2,<5"]

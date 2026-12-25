@@ -62,7 +62,7 @@ class JobRequest:
 
     @property
     def workspace_task(self) -> WorkspaceTask | None:
-        """仅新接口添加这层标记，旧程序的同名输入或目录参数原样传递。"""
+        """还原队列内部的文件引用，保留其他执行器原本的业务参数。"""
         if self.payload.keys() == {"workspace_task"}:
             return WorkspaceTask.model_validate(self.payload["workspace_task"])
         return None

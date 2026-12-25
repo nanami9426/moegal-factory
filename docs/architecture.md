@@ -29,10 +29,17 @@ flowchart LR
     Agent -->|"云端前台 Bash"| SB["Sandbox 节点"]
     Agent -->|"本机前台 PowerShell"| Worker["Windows 本机进程"]
     Executors -->|"shell · 沙箱执行器"| SB
-    Executors -->|"windows.shell 或本机任务类型"| Native["Native Executor"]
-    Native -->|"绑定工作区、解析输入"| Files
+    Executors -->|"windows.shell"| Native["Native Executor"]
+    Agent -->|"直接调用"| MCP["MCPToolset"]
+    Executors -->|"mcp.服务.工具"| MCPJobs["MCP Executor"]
+    MCPJobs -->|"校验工作区引用"| Files
+    MCPJobs -->|"独立连接"| MCP
+    MCP -->|"stdio"| LocalServer["Windows MCP 服务"]
+    LocalServer --> Disk
+    MCP -->|"Streamable HTTP"| NetworkServer["已部署的 MCP 服务"]
+    Native -->|"绑定工作区"| Files
     Native --> Worker
-    Worker -->|"命令结果或程序回执"| Native
+    Worker -->|"命令结果"| Native
     FS -.->|"启用共享卷配额时"| SB
     FS --> Volume[("会话目录、项目目录与上传原件")]
     SB -->|"挂载"| Volume
@@ -77,10 +84,12 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 flowchart LR
     M["Job Manager"] --> S["Sandbox Executor"]
     M --> N["Native Executor"]
+    M --> C["MCP Executor"]
     M -.-> R["Remote Worker 接口"]
     M -.-> T["第三方 API Executor 接口"]
     S --> O["统一任务结果"]
     N --> O
+    C --> O
     R -.-> O
     T -.-> O
     O -->|"核验输出引用"| P["普通聊天或项目文件"]
@@ -89,7 +98,9 @@ flowchart LR
     A -->|"提交与查询"| M
 ```
 
-Windows 上的 [Native Worker](../native_worker/README.md) 按需启动进程。[本机命令](../moegal_factory/jobs/windows.py)和登记的程序通过 [Workspaces.local_task](../moegal_factory/workspaces/store.py) 进入原会话或项目目录，以 Harness 系统账号权限运行，当前没有沙箱隔离。程序直接在磁盘上处理大文件，标准输入输出只交换 JSON，标准错误流传递进度和日志。[统一结果处理](backend/agent/tasks.md#统一任务结果与项目产物)核对输出路径、大小和版本，把同一份文件引用送回面板和 Agent。
+[本机 PowerShell](../moegal_factory/jobs/windows.py) 和 [MCP 标准输入输出服务](backend/agent/mcp.md) 通过 [Workspaces.local_task](../moegal_factory/workspaces/store.py) 进入本轮普通聊天或项目的工作目录，以 Harness 系统账号权限运行，当前没有沙箱隔离。大型文件直接在磁盘上处理。[统一结果处理](backend/agent/tasks.md#统一任务结果与项目产物)核对输出路径、大小和版本，把同一份文件引用送回面板和 Agent。
+
+[MCP 工具装配](../moegal_factory/mcp/toolsets.py)只连接当前执行环境的服务。短工具直接调用，后台工具经 [MCP 执行器](../moegal_factory/jobs/mcp.py) 独立连接。任务记录分别保存执行环境、服务标识和工具类型。切换环境不改派已有任务。Streamable HTTP 不会挂载工作区，云端服务的沙箱隔离由部署端提供。验证见 [MCP 测试](backend/agent/mcp.md#怎么验证)。
 
 ## 从后台命令到原会话续答
 

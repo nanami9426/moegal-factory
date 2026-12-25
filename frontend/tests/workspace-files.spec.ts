@@ -29,7 +29,7 @@ test("resolves task outputs by environment and version from chat and task detail
   const report = entry("角色/成品/报告.txt", 14)
   const files = [model, image, report]
   chat.turns[0].tasks = [{
-    id: crypto.randomUUID(), execution_environment: "windows", kind: "test.process", description: "生成模型",
+    id: crypto.randomUUID(), execution_environment: "windows", kind: "mcp.demo.copy", description: "生成模型",
     command: "", state: "completed", created: 1, queued: false, admitted: 2, started: 3, cancel_requested: false,
     result: {
       outputs: files.map(({ path, size, version }) => ({ path, size, version })),

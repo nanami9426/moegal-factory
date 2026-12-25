@@ -30,14 +30,17 @@
 | 所有聊天模型 | `list_images` | 按页列出本会话的图号、轮次、附件 ID、快照及删除标记。 |
 | 已配置 DeepSeek 官方地址和密钥 | `web_search`、`web_fetch` | 各聊天模型都可[搜索公开资料、阅读原文并引用来源](web.md)，无需绑定项目或启用沙箱。 |
 | 支持视觉输入的模型 | `read_image` | 按 ID 观察原件或图片快照；按工作区路径观察渲染结果。云端启动前台沙箱后走同一容器的只读接口。Windows 从项目或普通聊天的本机工作目录读取。 |
-| 所选环境支持命令 | `run_command` | 在[云端沙箱](../sandbox/README.md#工作目录与租约)使用 Bash，或在[本机 Windows](../../../native_worker/README.md) 使用 PowerShell，直接返回命令输出。 |
+| 所选环境支持命令 | `run_command` | 在[云端沙箱](../sandbox/README.md#工作目录与租约)使用 Bash，或在[本机 Windows](../../../moegal_factory/jobs/windows.py) 使用 PowerShell，直接返回命令输出。 |
 | 所选环境支持后台命令 | `submit_command` | 提交到本轮对应的后台执行器，返回任务编号和状态。 |
+| 本轮环境已发现可用的 MCP 服务 | `mcp_<服务名>__<工具名>` | 默认直接返回工具结果。列入 `background_tools` 的工具提交到[后台任务队列](tasks.md#执行器与历史记录)，返回任务编号。[接入 MCP 服务](mcp.md) |
 | 有可用执行器，或当前会话已有任务记录 | `cancel_task` | 按编号[取消本会话的单个后台任务](tasks.md#取消单个后台任务)，由原执行器确认最终状态。 |
 | 有可用执行器，或当前会话已有任务记录 | `list_tasks`、`search_tasks`、`get_task_result` | 跟踪和回查本会话任务。未连接执行器时仍能读取已保存的结果。[历史回查示例](tasks.md#找回上周导出的警告) |
 
 [工具装配](../../../moegal_factory/harness/tools.py)按可用能力加入各组工具。[工作区测试](../../../tests/test_workspaces.py)和[联网测试](../../../tests/test_web_tools.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。
 
-[ChatRun](../../../moegal_factory/harness/run.py) 在每轮指令中写明用户选定的执行环境、可用性和目录规则。[工具装配](../../../moegal_factory/harness/tools.py) 只提供对应的命令工具。环境不可用时仍会告知模型用户选择了哪里。切换环境后可检查两轮指令和工具描述，或运行[执行环境测试](../../../tests/test_execution_environment.py)。
+[ChatRun](../../../moegal_factory/harness/run.py) 在每轮指令中写明用户选定的执行环境、可用性和目录规则。[工具装配](../../../moegal_factory/harness/tools.py) 按该位置选择命令工具和 MCP 服务。环境不可用时仍会告知模型用户选择了哪里。切换环境后可检查两轮指令和工具描述，或运行[执行环境测试](../../../tests/test_execution_environment.py)。
+
+例如，把[测试服务](../../../tests/fixtures/mcp_server.py)登记为本机的 `demo`，将 `work` 配置为后台工具。选择本机后，模型可直接调用 `mcp_demo__peek` 获取工作目录名，也可调用 `mcp_demo__work` 提交任务。切换普通聊天到云端后，新一轮的工具列表中看不到这两个本机工具。发现服务失败时，其余工具仍可用。[工具发现与分发](../../../moegal_factory/mcp/toolsets.py)
 
 在[对话轨迹](../../frontend/trajectory.md)里展开一次上游请求，可以对照 `tools` 和模型输入。Responses 的指令可见于 `instructions` 或 `input`，Chat Completions 的指令位于 `messages`。例如启用沙箱后台命令时，指令告诉模型把预计超过 60 秒的命令交给后台，`get_task_result` 的工具描述说明怎样传 `wait=true`。图片指令约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。
 
@@ -50,5 +53,6 @@
 - 上游临时连接错误、超时、限流（429）和 5xx 最多重试两次；重试失败的模型步骤，不重放已执行的工具。上游明确报告欠费或额度耗尽（例如 HTTP 402 或 `insufficient_quota`）时不自动重试，保存执行进度并由用户处理后继续。其他异常也需要用户主动继续。[失败原因与上游返回](trajectory.md#模型请求失败时记录什么)
 - 相同工具和参数三次返回相同结果时，向模型追加调整方法的提醒；同一循环再次出现时停止本轮。不同文件、不同参数或实际变化的结果不以次数判定为循环。
 - 网页轮次通过 SDK 的 `StepPersistence` 保存最新完整边界、未完成前沿及工具回执。点「继续回答」从已保存的消息恢复，原命令卡片不重新执行。未确认的操作会得到不确定的回执，需要先核查实际状态。前台容器回收后，`/workspace` 的文件仍可读取，临时安装到容器系统中的依赖需要重新检查。
+- 所有 MCP 工具都可能改变外部状态。恢复时，若上次调用没有可靠回执，Harness 会拦住同名同参数的重复调用。后台工具可先用 `list_tasks` 或 `search_tasks` 核实是否已提交，再按编号查询结果。
 
 [执行策略](../../../moegal_factory/harness/policy.py) · [执行检查点](../../../moegal_factory/chat/recovery.py) · [长任务测试](../../../tests/test_execution_policy.py) · [命令恢复测试](../../../tests/test_sandbox.py)

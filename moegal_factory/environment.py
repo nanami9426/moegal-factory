@@ -9,9 +9,9 @@ WINDOWS_COMMAND = "windows.shell"
 COMMAND_KINDS = frozenset({"shell", WINDOWS_COMMAND})
 
 
-def backend_environment(backend: str) -> ExecutionEnvironment:
-    """按持久化路由标记任务的实际执行环境，不受账号偏好变化影响。"""
-    return "windows" if backend == "native" else "sandbox"
+def job_environment(row: asyncpg.Record) -> ExecutionEnvironment:
+    """使用提交时固定的执行位置，避免账号偏好或 MCP 服务配置变更导致任务改派。"""
+    return row["execution_environment"]
 
 
 def command_kind(environment: ExecutionEnvironment) -> str:

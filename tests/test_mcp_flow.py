@@ -1,4 +1,4 @@
-"""在隔离数据库和临时项目里验证本机执行、统一结果和命令路由。"""
+"""在隔离数据库和临时项目里验证 MCP 执行、统一结果和命令路由。"""
 
 import asyncio
 import json
@@ -6,7 +6,7 @@ import os
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -16,25 +16,35 @@ from fastapi import HTTPException
 
 from moegal_factory.app import app
 from moegal_factory.chat.jobs import RunJobs
-from moegal_factory.config import Model, Native
+from moegal_factory.config import Model
 from moegal_factory.environment import ExecutionEnvironment, set_environment
 from moegal_factory.harness.tools import prepare_tools
 from moegal_factory.jobs.executors import JobExecutor
 from moegal_factory.jobs.queue import TERMINAL, task_view
-from native_worker.runner import NativeWorker
+from moegal_factory.jobs.results import TaskResult
+from moegal_factory.mcp.config import MCPConfig, MCPServerConfig
 from tests.services import TEST_MODEL_ID, test_services
 
-KIND = "test.native"
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "native_task.py"
+KIND = "mcp.demo.echo"
+WORK = "mcp.demo.work"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mcp_server.py"
 
 
-class NativeFlowTests(IsolatedAsyncioTestCase):
+class MCPFlowTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.settings = await self.enterAsyncContext(test_services(model=Model()))
-        self.settings.native = Native(
-            workspace_root=self.settings.native.workspace_root,
-            tasks={KIND: (sys.executable, "-I", "-B", str(FIXTURE))},
-        )
+        self.settings.mcp = MCPConfig(servers={
+            "demo": MCPServerConfig(
+                transport="stdio",
+                environment="windows",
+                command=sys.executable,
+                args=("-I", "-B", str(FIXTURE)),
+                background_tools=("echo", "work"),
+                workspace_tools={"work": {"inputs": "inputs", "output_directory": "output_directory"}},
+                max_concurrency=1,
+                timeout_seconds=30,
+            ),
+        })
         self.enterContext(patch("moegal_factory.app.get_shell_path", return_value="powershell.exe"))
         # 控制状态轮询，避免监视器在重启或取消前抢先处理测试任务。
         self.enterContext(patch("moegal_factory.app.monitor_jobs", return_value=None))
@@ -57,7 +67,7 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
         )
 
     async def terminal(self, job_id: str) -> asyncpg.Record:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(35):
             while True:
                 row = await app.state.sessions.jobs.sync(job_id)
                 self.assertIsNotNone(row)
@@ -65,20 +75,22 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
                     return row
                 await asyncio.sleep(0.05)
 
-    async def test_real_worker_delivers_one_result_to_project_panel_and_agent(self) -> None:
+    async def test_plain_mcp_tool_delivers_one_result_to_project_panel_and_agent(self) -> None:
         jobs = await self.jobs("windows")
-        payload = {"artifact": True, "text": "中文参数", "numbers": [1, 2]}
+        payload = {"text": "中文参数", "numbers": [1, 2]}
         with patch.dict(os.environ, MOEGAL_TEST_SECRET="仅限父进程"):
             job = (await jobs.submit_task(KIND, payload, "测试"))["id"]
             row = await self.terminal(job)
-        self.assertEqual((row["backend"], row["kind"], row["command"]), ("native", KIND, ""))
-        self.assertEqual(json.loads(row["payload"]), payload)
+        self.assertEqual((row["backend"], row["kind"], row["command"]), ("mcp.demo", KIND, ""))
+        self.assertEqual(row["execution_environment"], "windows")
+        self.assertEqual(json.loads(row["payload"])["workspace_task"]["parameters"], payload)
         self.assertEqual(row["state"], "completed", row["snapshot"])
         receipt = await jobs.get_task_result(job)
         self.assertEqual(receipt["execution_environment"], "windows")
         result = receipt["result"]
         self.assertNotEqual(result["pid"], os.getpid())
-        self.assertEqual(result["input"], payload)
+        self.assertEqual(result["workspace"], jobs.project)
+        self.assertEqual({key: result[key] for key in payload}, payload)
         self.assertEqual(result["args"], [])
         self.assertFalse(result["inherited_secret"])
         self.assertEqual(task_view(row)["result"], result)
@@ -86,38 +98,43 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
         self.assertNotIn("payload", task_view(row))
         self.assertEqual((await jobs.search_tasks(state="completed"))["items"][0]["id"], job)
 
-        artifact, = result["artifacts"]
-        self.assertEqual(artifact["path"], f"artifacts/{job}/answer.txt")
-        saved = await self.files.read_file(artifact["path"])
-        self.assertEqual((saved.content, saved.version), ("测试产物", artifact["version"]))
-        self.assertNotIn("content", artifact)
-        self.assertNotIn("artifacts", json.loads(row["snapshot"]))
+        self.assertNotIn("outputs", result)
         entries = (await jobs.get_task_result(job, log_after=0))["entries"]
-        self.assertTrue(entries)
+        self.assertTrue(any("收到测试参数" in item["content"] for item in entries))
         tail = await jobs.get_task_result(job, log_after=entries[-1]["seq"])
         self.assertEqual(tail["entries"], [])
 
-    async def test_cancel_releases_slot_and_only_declared_successes_create_artifacts(self) -> None:
+    async def test_cancel_releases_server_slot_for_a_different_tool(self) -> None:
         jobs = await self.jobs("windows")
-        slow = (await jobs.submit_task(KIND, {"wait": True, "artifact": True}, "等待"))["id"]
-        next_job = (await jobs.submit_task(KIND, {}, "下一项"))["id"]
+        slow = (await jobs.submit_task(KIND, {"wait": True}, "等待"))["id"]
+        next_job = (await jobs.submit_task(WORK, {"report": True}, "下一项", output_directory="文档"))["id"]
         self.assertEqual((await jobs.queue.sync(next_job))["state"], "queued")
         cancelled = await jobs.queue.cancel(self.owner, self.key, slow)
         self.assertEqual(cancelled["state"], "cancelled")
         self.assertTrue(cancelled["ended_by_user"])
-        self.assertEqual((await self.terminal(next_job))["state"], "completed")
+        row = await self.terminal(next_job)
+        self.assertEqual(row["state"], "completed", row["snapshot"])
+        output, = task_view(row)["result"]["outputs"]
+        self.assertEqual(output["path"], "文档/answer.txt")
+        self.assertEqual((await self.files.read_file(output["path"])).content, "测试产物")
+        self.assertEqual((await self.files.file_info(output["path"])).version, output["version"])
+        self.assertNotIn("content", output)
         self.assertNotIn("artifacts", [entry.name for entry in await self.files.list_directory()])
 
     async def test_live_progress_cancel_and_queued_session_restore(self) -> None:
         jobs = RunJobs(
-            app.state.sessions.jobs, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "测试", environment="windows",
+            app.state.sessions.jobs, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "测试",
+            environment="windows",
         )
         slow = (await jobs.submit_task(KIND, {"wait": True, "progress": True}, "进度"))["id"]
-        async with asyncio.timeout(8):
+        async with asyncio.timeout(20):
             while True:
                 row = await jobs.queue.sync(slow)
-                self.assertEqual(row["state"], "running")
-                if task_view(row).get("progress") == 25:
+                self.assertEqual(row["state"], "running", row["snapshot"])
+                logs = await jobs.queue.logs(self.owner, self.key, slow)
+                if task_view(row).get("progress") == 25 and any(
+                    "第 19 条日志" in entry["content"] for entry in logs["entries"]
+                ):
                     break
                 await asyncio.sleep(0.03)
         self.assertEqual((await jobs.list_tasks())["执行中"][0]["progress"], 25)
@@ -126,13 +143,13 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
         logs = await jobs.queue.logs(self.owner, self.key, slow)
         self.assertTrue(logs["truncated"])
         self.assertEqual(len(logs["entries"]), 16)
-        self.assertIn("第 19 条日志", logs["entries"][-1]["content"])
 
         local = app.state.workspaces.session_files(self.owner, self.key, "windows")
         await local.write_file("mesh.txt", "已提交", None)
         version = (await local.file_info("mesh.txt")).version
-        queued = (await jobs.submit_task(KIND, {}, "检查版本", inputs=[{"path": "mesh.txt", "version": version}]))["id"]
-        good = (await jobs.submit_task(KIND, {}, "保留工作区", inputs=[{"path": "mesh.txt"}]))["id"]
+        original = {"path": "mesh.txt", "version": version}
+        queued = (await jobs.submit_task(WORK, {}, "检查版本", inputs=[original]))["id"]
+        good = (await jobs.submit_task(WORK, {}, "保留工作区", inputs=[{"path": "mesh.txt"}]))["id"]
         self.assertEqual((await jobs.queue.sync(queued))["state"], "queued")
         await local.write_file("mesh.txt", "排队期间更新", (await local.read_file("mesh.txt")).version)
         await set_environment(app.state.workspaces.pool, self.owner, "sandbox")
@@ -148,9 +165,9 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             self.assertEqual((await self.terminal(queued))["state"], "failed")
             self.assertEqual((await jobs.get_task_result(queued))["result"]["error_type"], "input")
             self.assertEqual((await self.terminal(good))["state"], "completed")
-            request = (await jobs.get_task_result(good))["result"]["input"]
-            self.assertEqual(request["workspace"], {"kind": "session", "environment": "windows"})
-            self.assertEqual(request["inputs"][0]["version"], (await app.state.workspaces.session_files(
+            result = (await jobs.get_task_result(good))["result"]
+            self.assertEqual(result["workspace"], self.key)
+            self.assertEqual(result["inputs"][0]["version"], (await app.state.workspaces.session_files(
                 self.owner, self.key, "windows",
             ).file_info("mesh.txt")).version)
 
@@ -164,12 +181,12 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             "user_upload/原件.glb", "out", "C:/model.glb", "out/" + "x" * 70000,
         ):
             with self.subTest(path=path):
-                reply = {
+                reply = TaskResult.model_validate({
                     "result": {"score": 5},
                     "outputs": [{"path": "out/ok.txt"}, {"path": path}],
-                }
-                with patch.object(NativeWorker, "run", return_value=json.dumps(reply).encode()):
-                    job = (await jobs.submit_task(KIND, {}, "交付", output_directory="out"))["id"]
+                })
+                with patch("moegal_factory.mcp.client.call_background", return_value=reply):
+                    job = (await jobs.submit_task(WORK, {}, "交付", output_directory="out"))["id"]
                     row = await self.terminal(job)
                     self.assertEqual(row["state"], "failed")
                     result = task_view(row)["result"]
@@ -178,22 +195,61 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
                     self.assertNotIn("outputs", result)
         self.assertEqual((await self.files.read_file("out/ok.txt")).content, "结果")
 
-    async def test_protected_paths_do_not_start_the_program(self) -> None:
+    async def test_mcp_server_cannot_assign_output_versions(self) -> None:
         jobs = await self.jobs("windows")
-        self.assertIn("error", await jobs.submit_task(KIND, {}, "无效路径", inputs=[{"path": "a\x00b"}]))
+        await self.files.write_file("answer.txt", "原文件", None)
+        job = (await jobs.submit_task(WORK, {"forged": True}, "检查回执"))["id"]
+        row = await self.terminal(job)
+        result = task_view(row)["result"]
+        self.assertEqual((row["state"], result["error_type"]), ("failed", "execution"))
+        self.assertNotIn("outputs", result)
+
+    async def test_protected_paths_never_reach_mcp(self) -> None:
+        jobs = await self.jobs("windows")
+        self.assertIn("error", await jobs.submit_task(WORK, {}, "无效路径", inputs=[{"path": "a\x00b"}]))
         self.assertIn("error", await jobs.submit_task(KIND, {"weight": float("nan")}, "无效参数"))
         self.assertFalse(await jobs.queue.rows(self.owner, self.key))
         await self.files.write_file("memory/test.md", "保留", None)
-        with patch.object(NativeWorker, "run") as run:
+        with patch("moegal_factory.mcp.client.call_background") as call:
             for path in ("memory/test.md", "USER_UPLOAD/test.png", "../other", "C:/model.glb", "x/../y"):
                 for options in ({"inputs": [{"path": path}]}, {"output_directory": path}):
                     with self.subTest(options=options):
-                        job = (await jobs.submit_task(KIND, {}, "校验输入", **options))["id"]
+                        job = (await jobs.submit_task(WORK, {}, "校验输入", **options))["id"]
                         row = await self.terminal(job)
                         self.assertEqual(task_view(row)["result"]["error_type"], "input")
-            run.assert_not_called()
+            call.assert_not_called()
 
-    async def test_agent_can_cancel_queued_and_running_native_tasks(self) -> None:
+    @skipUnless(sys.platform == "win32", "仅 Windows 验证 MCP stdio 服务的子进程回收")
+    async def test_cancel_stops_stdio_descendants_and_deletes_private_scratch(self) -> None:
+        """用已启动的子进程句柄确认取消真正结束了进程，临时目录已清理。"""
+        import win32api
+        import win32con
+        import win32event
+
+        jobs = await self.jobs("windows")
+        job = (await jobs.submit_task(KIND, {"wait": True, "probe_child": True}, "进程清理"))["id"]
+        async with asyncio.timeout(20):
+            while True:
+                row = await jobs.queue.sync(job)
+                self.assertEqual(row["state"], "running", row["snapshot"])
+                logs = await jobs.queue.logs(self.owner, self.key, job)
+                fields = dict(
+                    entry["content"].strip().split("=", 1) for entry in logs["entries"] if "=" in entry["content"]
+                )
+                if "pid" in fields and "scratch" in fields:
+                    break
+                await asyncio.sleep(0.05)
+        scratch = Path(fields["scratch"])
+        self.assertTrue((scratch / "intermediate.bin").is_file())
+        handle = win32api.OpenProcess(win32con.SYNCHRONIZE, False, int(fields["pid"]))
+        self.addCleanup(handle.Close)
+        self.assertEqual(win32event.WaitForSingleObject(handle, 0), win32event.WAIT_TIMEOUT)
+        self.assertEqual((await jobs.cancel_task(job))["state"], "cancelled")
+        code = await asyncio.to_thread(win32event.WaitForSingleObject, handle, 3000)
+        self.assertEqual(code, win32event.WAIT_OBJECT_0)
+        self.assertFalse(scratch.exists())
+
+    async def test_agent_can_cancel_queued_and_running_mcp_tasks(self) -> None:
         jobs = await self.jobs("windows")
         running = (await jobs.submit_task(KIND, {"wait": True}, "正在运行"))["id"]
         queued = (await jobs.submit_task(KIND, {}, "等待执行"))["id"]
@@ -269,7 +325,7 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             unfinished = (await next_turn.submit_task(KIND, {"wait": True}, "运行"))["id"]
             self.assertNotEqual(unfinished, running)
 
-        self.settings.native = Native(workspace_root=self.settings.native.workspace_root)
+        self.settings.mcp = MCPConfig()
         async with app.router.lifespan_context(app):
             jobs = await self.jobs("sandbox")
             self.assertEqual((await jobs.queue.sync(unfinished))["state"], "interrupted")
@@ -279,7 +335,39 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             local = await self.jobs("windows")
             self.assertIn("error", await local.submit_task(KIND, {}, "取消登记后禁止提交"))
 
-    async def test_worker_registration_does_not_add_model_tools(self) -> None:
+    async def test_legacy_native_records_never_restart_as_a_matching_mcp_tool(self) -> None:
+        """即使旧任务类型与新 MCP 工具同名，排队项也只能中断，历史结果仍可查。"""
+        jobs = await self.jobs("windows")
+        identifiers = {state: str(uuid4()) for state in ("submitting", "queued", "running", "completed")}
+        completed = {"message": "旧任务已结束"}
+        for state, job_id in identifiers.items():
+            snapshot = {"state": state, "created": 1}
+            if state == "completed":
+                snapshot.update(finished=2, result=completed)
+            await jobs.queue.pool.execute(
+                """INSERT INTO moegal_jobs
+                   (id,owner,session_id,turn_id,project,model,prompt,command,description,
+                    backend,kind,execution_environment,state,snapshot)
+                   VALUES($1,$2,$3,$4,$5,$6,'测试','','升级前任务','native',$7,'windows',$8,$9)""",
+                job_id, self.owner, self.key, self.tid, jobs.project, TEST_MODEL_ID, KIND,
+                state, json.dumps(snapshot),
+            )
+        await self.harness.aclose()
+        async with app.router.lifespan_context(app):
+            jobs = await self.jobs("windows")
+            self.assertTrue(jobs.can_submit(KIND))
+            with patch("moegal_factory.mcp.client.call_background") as call:
+                await jobs.queue.poll()
+                for state in ("submitting", "queued", "running"):
+                    task = await jobs.get_task_result(identifiers[state])
+                    self.assertEqual(task["state"], "interrupted")
+                call.assert_not_called()
+            history = identifiers["completed"]
+            self.assertEqual((await jobs.get_task_result(history))["result"], completed)
+            entries = (await jobs.get_task_result(history, log_after=0))["entries"]
+            self.assertIn(completed["message"], entries[-1]["content"])
+
+    async def test_job_management_does_not_expose_generic_dispatch(self) -> None:
         async def names(jobs: RunJobs | None) -> set[str]:
             async with prepare_tools(
                 files=self.files, sandbox=None, owner=self.owner, executions=[], jobs=jobs,
@@ -292,13 +380,14 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             {"list_tasks", "search_tasks", "get_task_result", "cancel_task"},
         )
 
-    async def test_native_program_requires_windows_environment_and_registered_kind(self) -> None:
+    async def test_stdio_requires_windows_environment_and_registered_background_tool(self) -> None:
         jobs = await self.jobs("windows")
         ordinary = RunJobs(
             jobs.queue, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "测试", environment="windows",
         )
         self.assertTrue(ordinary.can_submit(KIND))
         self.assertIn("error", await jobs.submit_task("unknown", {}, "未登记"))
+        self.assertIn("error", await jobs.submit_task("mcp.demo.peek", {}, "前台工具不能作为后台任务提交"))
         cloud = await self.jobs("sandbox")
         self.assertIn("error", await cloud.submit_task(KIND, {}, "云端不能使用本机程序"))
         self.assertIn("error", await cloud.submit("pwd", "无沙箱"))

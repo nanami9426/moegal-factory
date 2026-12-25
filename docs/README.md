@@ -12,7 +12,7 @@
 | 上传素材 | [发送附件](frontend/uploads.md) · [预览与下载](frontend/uploads.md#在聊天里预览文件) · [多图参考](frontend/uploads.md#多图参考) | [上传接口、归属与恢复](backend/filesystem/uploads.md) · [图片输入与历史管理](backend/agent/context.md#图片输入与历史图片) |
 | 执行环境 | [选择本机 Windows 或云端沙箱](frontend/chat.md#选择执行环境) | [账号偏好与接口](backend/sessions.md#执行环境偏好) · [命令路由](architecture.md#命令在哪里执行) |
 | 命令与后台任务 | [查看日志与结束任务](frontend/tasks.md) | [沙箱执行与项目卷](backend/sandbox/README.md) · [Agent 取消任务与运行时限](backend/agent/tasks.md#取消单个后台任务) · [任务通知与历史回查](backend/agent/tasks.md) |
-| 本机任务 | [查看进度、预览和下载结果](frontend/tasks.md#查看进度和输出文件) | [Native Worker 配置与验证](../native_worker/README.md) · [任务间复用工作区文件](backend/agent/tasks.md#统一任务结果与项目产物) |
+| MCP 工具与文件任务 | [查看进度、预览和下载结果](frontend/tasks.md#查看进度和输出文件) | [MCP 服务配置与验证](backend/agent/mcp.md) · [任务间复用工作区文件](backend/agent/tasks.md#统一任务结果与项目产物) |
 | 排查一次回复 | [阅读对话轨迹](frontend/trajectory.md) | [轨迹采集与订阅接口](backend/agent/trajectory.md) |
 
 本地启动、SSH 转发、常驻部署和测试命令见[部署与开发验证](operations/deployment.md)。子服务的安装和运维分别见 [Filesystem README](../filesystem_service/README.md) 和 [Sandbox README](../sandbox_service/README.md)。

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Literal
@@ -12,9 +13,10 @@ import asyncpg
 from fastapi import HTTPException
 
 from filesystem_service.contracts import WorkspaceError
-from ..environment import COMMAND_KINDS, ExecutionEnvironment, backend_environment
+from ..environment import COMMAND_KINDS, ExecutionEnvironment, job_environment
 from ..workspaces.store import Workspaces, register_session_directory
-from .executors import ExecutorSnapshot, ExecutorUnavailable, JobRejected, JobRequest
+from .executors import ExecutorSnapshot, ExecutorUnavailable, JobExecutor, JobRejected, JobRequest
+from .managed import log_page
 from .registry import ExecutorRegistry
 from .results import publish, verify_outputs
 
@@ -52,7 +54,7 @@ def task_view(row: asyncpg.Record) -> dict:
     return {
         "id": row["id"],
         "kind": row.get("kind", "shell"),
-        "execution_environment": backend_environment(row.get("backend", "sandbox")),
+        "execution_environment": job_environment(row),
         "command": row["command"],
         "description": row["description"],
         "state": row["state"],
@@ -166,21 +168,33 @@ class JobQueue:
                     raise HTTPException(410, "项目已删除。")
                 if location != environment:
                     raise HTTPException(409, "任务执行环境与项目位置不一致。")
-            elif shell or backend == "native":
+            elif shell or backend.startswith("mcp."):
                 # 后台任务即使从未上传过附件，也会单独创建持久化工作区。
                 await register_session_directory(db, owner, key, environment)
             await db.execute(
                 """INSERT INTO moegal_jobs(
-                       id,owner,session_id,turn_id,project,model,prompt,command,description,backend,kind,payload)
-                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING""",
+                       id,owner,session_id,turn_id,project,model,prompt,command,description,
+                       backend,kind,payload,execution_environment)
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING""",
                 request.id, owner, key, tid, project, model, prompt, command, request.description,
-                backend, request.kind, payload,
+                backend, request.kind, payload, environment,
             )
 
-    async def _snapshot(self, row: asyncpg.Record) -> dict | None:
-        """按持久化路由同步一次。没有可靠回执时保持原状态，等待同编号重试。"""
-        executor = self.executors.resolve(row["backend"], row["kind"])
+    async def _snapshot(self, row: asyncpg.Record, executor: JobExecutor | None) -> dict | None:
+        """按持久化路由同步一次，暂时失联时等待同编号重试。
+
+        Args:
+            row: 当前任务的持久化记录。
+            executor: 与原始执行器、工具类型及位置均匹配的执行器，未登记时为空。
+        """
+        environment = job_environment(row)
         if executor is None:
+            # MCP 调用归原 Harness 所有。服务已撤下或改换位置，不能冒险重放可能有副作用的工具。
+            if row["backend"].startswith("mcp.") and (row["state"] in ACTIVE or row["discarded"]):
+                return {
+                    **json.loads(row["snapshot"]), "state": "interrupted", "finished": time.time(),
+                    "result": {"message": "原 MCP 服务或工具已停用，或执行环境已变更。请核对后重新提交。"},
+                }
             return None
         request = request_from_row(row)
         submitting = row["state"] == "submitting"
@@ -218,7 +232,7 @@ class JobQueue:
                 if not self.workspaces:
                     raise WorkspaceError(503, "任务工作区不可用。")
                 files = await self.workspaces.for_task(
-                    request.owner, request.session_id, request.project, backend_environment(row["backend"]),
+                    request.owner, request.session_id, request.project, environment,
                 )
                 task = request.workspace_task
                 outputs = await verify_outputs(files, response.outputs, task.output_directory if task else "")
@@ -233,7 +247,7 @@ class JobQueue:
         if response.artifacts and response.state == "completed" and not row["discarded"]:
             snapshot["result"] = await publish(
                 self.workspaces, request.owner, request.project, request.id, response,
-                environment=backend_environment(row["backend"]),
+                environment=environment,
             )
         if row["cancel_requested"] and not row["discarded"]:
             # 整段聊天中止及旧版请求均由用户发起。取消期间自然完成时不标记结束人。
@@ -251,7 +265,8 @@ class JobQueue:
             if not row:
                 return None
             try:
-                snapshot = await self._snapshot(row)
+                executor = self.executors.resolve(row["backend"], row["kind"], job_environment(row))
+                snapshot = await self._snapshot(row, executor)
                 if snapshot is None:
                     return row
                 serialized = json.dumps(snapshot, allow_nan=False)
@@ -264,7 +279,8 @@ class JobQueue:
             state = snapshot["state"]
             if row["discarded"] and state in TERMINAL:
                 await self.pool.execute("DELETE FROM moegal_jobs WHERE id=$1 AND discarded", job)
-                self.executors.committed(row["backend"], job, state)
+                if executor is not None:
+                    self.executors.committed(row["backend"], job, state)
                 return None
             if snapshot != json.loads(row["snapshot"]) or row["cancel_requested"]:
                 notice = None
@@ -281,7 +297,8 @@ class JobQueue:
                 if updated is None:
                     # 保留并发中止、完成或删除操作已经写入的状态。
                     return await self.pool.fetchrow("SELECT * FROM moegal_jobs WHERE id=$1", job)
-                self.executors.committed(row["backend"], job, state)
+                if executor is not None:
+                    self.executors.committed(row["backend"], job, state)
                 if self.on_terminal and row["state"] not in TERMINAL and state in TERMINAL and not updated["discarded"]:
                     self.on_terminal(updated)
                 row = updated
@@ -375,13 +392,16 @@ class JobQueue:
         row = await self.scoped(owner, key, job)
         if row["state"] == "submitting":
             return {"entries": [], "truncated": False}
-        executor = self.executors.resolve(row["backend"], row["kind"])
-        if executor is None:
+        executor = self.executors.resolve(row["backend"], row["kind"], job_environment(row))
+        if executor is None and not row["backend"].startswith("mcp."):
             raise HTTPException(503, "任务执行器不可用。")
         try:
-            page = await executor.logs(
-                request_from_row(row), after=after, recent=recent, terminal=row["state"] in TERMINAL,
-            )
+            if executor is None:
+                page = log_page(json.loads(row["snapshot"]).get("log_tail") or [], after)
+            else:
+                page = await executor.logs(
+                    request_from_row(row), after=after, recent=recent, terminal=row["state"] in TERMINAL,
+                )
             if not isinstance(page["entries"], list) or not isinstance(page["truncated"], bool):
                 raise ValueError("无效的日志页。")
             for entry in page["entries"]:
@@ -393,10 +413,10 @@ class JobQueue:
             raise HTTPException(503, "暂时无法读取任务日志。") from None
 
     async def poll(self) -> None:
-        if not self.executors.enabled:
-            return
+        # 即使配置中最后一个 MCP 服务也被移除，仍需结束其尚未完成的任务。
         rows = await self.pool.fetch(
-            """SELECT id FROM moegal_jobs WHERE state IN ('submitting','queued','starting','running')
-               OR cancel_requested ORDER BY created"""
+            """SELECT id FROM moegal_jobs WHERE (state IN ('submitting','queued','starting','running')
+               OR cancel_requested) AND ($1 OR backend LIKE 'mcp.%') ORDER BY created""",
+            self.executors.enabled,
         )
         await asyncio.gather(*(self.sync(row["id"]) for row in rows))

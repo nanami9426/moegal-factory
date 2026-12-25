@@ -107,6 +107,16 @@ async def initialize(pool: asyncpg.Pool):
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'sandbox';
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'shell';
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS payload jsonb NOT NULL DEFAULT '{}';
+            -- 旧版只有 native 在本机执行。只回填一次，MCP 后续换位置不改变历史任务的归属。
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='moegal_jobs'::regclass
+                               AND attname='execution_environment' AND NOT attisdropped) THEN
+                    ALTER TABLE moegal_jobs ADD COLUMN execution_environment text NOT NULL
+                        DEFAULT 'sandbox' CHECK (execution_environment IN ('sandbox','windows'));
+                    UPDATE moegal_jobs SET execution_environment='windows' WHERE backend='native';
+                END IF;
+            END $$;
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS notice jsonb;
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS list_hidden boolean NOT NULL DEFAULT false;
             ALTER TABLE moegal_jobs ADD COLUMN IF NOT EXISTS suppress_wake boolean NOT NULL DEFAULT false;

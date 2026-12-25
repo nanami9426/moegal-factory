@@ -38,7 +38,7 @@ Filesystem 用 FastAPI 提供工作区接口，使用服务器磁盘存储文件
 
 选择本机时，Harness 通过[进程内客户端](../moegal_factory/workspaces/local.py)调用[文件接口](app.py)，无需为本机项目启动额外的文件服务。云端项目继续使用下文的独立网关。两处存储互不迁移。
 
-[本机存储](local.py)使用 Harness 的 `native.workspace_root`，默认是仓库内的 `.local/windows/`。原件先暂存在 `.uploads/draft/<账号>/`，消息接纳后移动到项目或普通聊天的 `user_upload/`。同一目录也供[本机 PowerShell](../native_worker/README.md)使用。文件工具禁止覆盖原件，本机命令没有沙箱隔离。处理模型时请把结果写到工作目录中的其他位置。
+[本机存储](local.py)使用 Harness 的 `native.workspace_root`，默认是仓库内的 `.local/windows/`。原件先暂存在 `.uploads/draft/<账号>/`，消息接纳后移动到项目或普通聊天的 `user_upload/`。同一目录也供[本机 PowerShell](../moegal_factory/jobs/windows.py)和[本机 MCP 服务](../docs/backend/agent/mcp.md)使用。文件工具禁止覆盖原件，本机命令没有沙箱隔离。处理模型时请把结果写到工作目录中的其他位置。
 
 本机原件按流写入磁盘，不设单文件和上传区容量上限，需有足够磁盘空间。超过 32 MiB 或像素超出视觉处理上限的本机图片保留为普通附件，不能直接用于视觉输入。云端网关保留 32 MiB 单文件限制。
 

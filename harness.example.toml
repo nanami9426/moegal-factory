@@ -45,8 +45,26 @@ workspace_root = ".local/windows"
 timeout_seconds = 600
 max_concurrency = 1
 
-# 按任务类型登记固定程序，默认没有本机业务任务。配置示例见 native_worker/README.md。
-[native.tasks]
+# 可选 MCP 服务。按执行环境发现工具，默认不连接。示例见 docs/backend/agent/mcp.md。
+[mcp.servers]
 
-# 已登记的任务可以按类型覆盖默认秒数。键名与 native.tasks 一致。
-[native.task_timeouts]
+# [mcp.servers.demo]
+# enabled = true
+# transport = "stdio"
+# environment = "windows"
+# command = 'D:\vv\moegal_factory\.venv\Scripts\python.exe'
+# args = ['-I', '-B', 'D:\vv\moegal_factory\tests\fixtures\mcp_server.py']
+# background_tools = ["echo", "work", "copy"]
+# timeout_seconds = 600
+# max_concurrency = 1
+# [mcp.servers.demo.workspace_tools]
+# work = { inputs = "inputs", output_directory = "output_directory" }
+# copy = { inputs = "inputs", output_directory = "output_directory" }
+
+# 仅填写已在沙箱内运行的可信服务地址。HTTP 连接本身不提供隔离或目录挂载。
+# [mcp.servers.cloud]
+# enabled = false
+# transport = "streamable_http"
+# environment = "sandbox"
+# url = "https://example.com/mcp"
+# token = ""

@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 from pydantic_ai.tools import RunContext, ToolDefinition
-from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.toolsets import AbstractToolset
 
 from ..environment import ExecutionEnvironment
 from ..models.catalog import ModelOption, UpstreamModel
@@ -88,7 +88,7 @@ class ChatRun:
     model: UpstreamModel | None
     choice: ModelOption
     files: WorkspaceFiles | None
-    tools: AbstractAsyncContextManager[list[FunctionToolset]]
+    tools: AbstractAsyncContextManager[list[AbstractToolset]]
     jobs: "RunJobs | None" = None
     stop_context: AbstractCapability | None = None
     switched_from: ModelOption | None = None
@@ -208,7 +208,7 @@ class ChatRun:
         conversation: Conversation,
         turn_id: str,
         *,
-        toolsets: list[FunctionToolset] | None = None,
+        toolsets: list[AbstractToolset] | None = None,
     ) -> AsyncGenerator[Any, None]:
         user_prompt, conversation = self._prepare_prompt(prompt, conversation, turn_id)
         physical_id = turn_id if not any(m.run_id == turn_id for m in conversation.messages) else str(uuid4())
@@ -217,7 +217,7 @@ class ChatRun:
         # The SDK opens a streaming HTTP request in the consumer task and runs
         # model hooks in a sibling task. Both inherit the same request-local trace.
         @asynccontextmanager
-        async def selected_tools() -> AsyncGenerator[list[FunctionToolset], None]:
+        async def selected_tools() -> AsyncGenerator[list[AbstractToolset], None]:
             if toolsets is not None:
                 yield toolsets
             else:

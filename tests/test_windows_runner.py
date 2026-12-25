@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from native_worker.powershell import get_shell_path, run_powershell
+from moegal_factory.runtime.powershell import get_shell_path, run_powershell
 
 
 @unittest.skipUnless(get_shell_path(), "只在安装 PowerShell 的 Windows 上验证本机命令")
@@ -36,7 +36,7 @@ python.exe -c "import os,sys; print(os.getcwd()); print('子进程错误',file=s
             if not path:
                 continue
             with self.subTest(shell=shell), patch.dict(os.environ, environment), patch(
-                "native_worker.powershell.get_shell_path", return_value=path,
+                "moegal_factory.runtime.powershell.get_shell_path", return_value=path,
             ):
                 result = await run_powershell(script, self.cwd, timeout=15)
                 self.assertEqual(result["status"], "completed", result)

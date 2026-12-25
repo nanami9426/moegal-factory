@@ -137,6 +137,7 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         job = str(uuid4())
         now = datetime.now(timezone.utc)
         row = {"id": job, "command": "sleep 1", "description": "等待", "created": now,
+               "execution_environment": "sandbox",
                "state": "running", "snapshot": "{}", "list_hidden": False, "cancel_requested": False}
         finished = {**row, "state": "completed", "snapshot": json.dumps({"result": {"exit_code": 0}})}
         queue.scoped.return_value = row
@@ -154,6 +155,7 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         job = str(uuid4())
         row = {
             "id": job, "command": "sleep 60", "description": "等待",
+            "execution_environment": "sandbox",
             "created": datetime.now(timezone.utc), "state": "running", "snapshot": "{}",
             "list_hidden": False, "cancel_requested": False, "delivered": 0,
             "confirm_later": False, "prompt": "等待",
@@ -188,6 +190,7 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         job = str(uuid4())
         row = {
             "id": job, "command": "render", "description": "渲染",
+            "execution_environment": "sandbox",
             "created": datetime.now(timezone.utc), "state": "running", "snapshot": "{}",
             "list_hidden": False, "cancel_requested": False, "delivered": 0,
             "confirm_later": False, "prompt": "渲染",
@@ -257,9 +260,10 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
         delete = ToolCallPart("delete_memory_file", {"path": "memory/a.md", "expected_version": "old"},
                               tool_call_id="delete")
         cancel = ToolCallPart("cancel_task", {"job_id": str(uuid4())}, tool_call_id="cancel")
+        dynamic = ToolCallPart("mcp_demo__work", {"report": True}, tool_call_id="mcp")
         frontier = [
             ModelRequest(parts=[UserPromptPart("修改")], run_id="turn"),
-            ModelResponse(parts=[read, write, delete, cancel], run_id="turn"),
+            ModelResponse(parts=[read, write, delete, cancel, dynamic], run_id="turn"),
         ]
         read_return = ModelMessagesTypeAdapter.dump_json([
             ModelRequest(parts=[ToolReturnPart("read_file", {"content": "old"}, tool_call_id="read")]),
@@ -271,15 +275,16 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
             "effects": json.dumps({
                 "read": {"status": "completed", "return": read_return},
                 "write": {"status": "started"}, "delete": {"status": "started"}, "cancel": {"status": "started"},
+                "mcp": {"status": "started"},
             }),
         }
         store = RecoveryStore(pool, "session", "turn", 2)
         restored = await store.restore()
         self.assertEqual(restored[-1].parts[0].content, {"content": "old"})
-        self.assertEqual([p.content["error"] for p in restored[-1].parts[1:]], [UNKNOWN_RESULT] * 3)
+        self.assertEqual([p.content["error"] for p in restored[-1].parts[1:]], [UNKNOWN_RESULT] * 4)
         store.tool_return = AsyncMock()
         handler = AsyncMock()
-        for call in (write, delete, cancel):
+        for call in (write, delete, cancel, dynamic):
             denied = await RecoveryEffects(store).wrap_tool_execute(
                 None, call=call, tool_def=None, args=call.args_as_dict(), handler=handler)
             self.assertEqual(denied["error"], UNKNOWN_RESULT)

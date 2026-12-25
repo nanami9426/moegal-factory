@@ -177,7 +177,7 @@ class Workspaces:
         session: str,
         project: str | None,
     ) -> tuple[WorkspaceFiles, Path]:
-        """为 PowerShell 或登记程序准备同一个已鉴权的 Windows 工作目录。
+        """为 PowerShell 或 MCP 服务准备同一个已鉴权的 Windows 工作目录。
 
         Args:
             owner: 提交任务的账号。

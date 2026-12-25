@@ -1,4 +1,4 @@
-"""从文件面板上传到本机处理器，再经会话快照和文件接口复用结果。"""
+"""从文件面板上传到真实 MCP 工具，再经会话快照和文件接口复用结果。"""
 
 import asyncio
 import os
@@ -19,19 +19,31 @@ from pydantic_ai.models.function import FunctionModel
 from moegal_factory.app import app
 from moegal_factory.chat.jobs import RunJobs
 from moegal_factory.jobs.queue import TERMINAL
+from moegal_factory.mcp.config import MCPConfig, MCPServerConfig
 from tests.services import TEST_MODEL_ID, test_services
 
-KIND = "test.assets"
-PROGRAM = Path(__file__).resolve().parent / "fixtures" / "native_assets.py"
+KIND = "mcp.demo.copy"
+PROGRAM = Path(__file__).resolve().parent / "fixtures" / "mcp_server.py"
 DIRECTORY = "女主角/模型"
 MODEL = b"glTF" + bytes(range(256))
 
 
-class NativeAssetTests(IsolatedAsyncioTestCase):
+class MCPAssetTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         settings = await self.enterAsyncContext(test_services())
         self.root = settings.native.workspace_root
-        settings.native.tasks = {KIND: (sys.executable, "-I", "-B", str(PROGRAM))}
+        settings.mcp = MCPConfig(servers={
+            "demo": MCPServerConfig(
+                transport="stdio",
+                environment="windows",
+                command=sys.executable,
+                args=("-I", "-B", str(PROGRAM)),
+                background_tools=("copy",),
+                workspace_tools={"copy": {"inputs": "inputs", "output_directory": "output_directory"}},
+                max_concurrency=1,
+                timeout_seconds=60,
+            ),
+        })
         self.enterContext(patch("moegal_factory.app.get_shell_path", return_value="pwsh.exe"))
         self.enterContext(patch("moegal_factory.app.monitor_jobs", return_value=None))
         self.enterContext(patch("moegal_factory.app.create_provider"))
@@ -117,7 +129,9 @@ class NativeAssetTests(IsolatedAsyncioTestCase):
         panel = next(item for item in detail["turns"][0]["tasks"] if item["id"] == job)
         self.assertEqual(panel["result"], result)
         self.assertEqual(panel["progress"], 100)
-        self.assertEqual(result["task"], job)
+        self.assertEqual(result["workspace"], jobs.project or jobs.key)
+        self.assertEqual(result["warnings"], ["请检查预览"])
+        self.assertTrue(result["needs_review"])
         logs = await jobs.queue.logs(jobs.owner, jobs.key, job)
         self.assertIn("复制模型", "".join(line["content"] for line in logs["entries"]))
         return result
@@ -128,7 +142,6 @@ class NativeAssetTests(IsolatedAsyncioTestCase):
                 jobs, base = await self.chat(project=project)
                 source = await self.upload(base)
                 result = await self.process(jobs, source)
-                self.assertEqual(result["kind"], "project" if project else "session")
                 self.assertEqual(result["source"], "user_upload/原件.glb")
                 model, image, report = result["outputs"]
                 self.assertEqual(model["path"], DIRECTORY + "/out.glb")
@@ -204,7 +217,7 @@ class NativeAssetTests(IsolatedAsyncioTestCase):
         self.assertNotEqual(source, await self.upload(base))
         await self.process(jobs, source, invalid=True)
 
-    @skipUnless(os.getenv("MOEGAL_TEST_LARGE_NATIVE") == "1", "需约 1 GiB 临时空间")
+    @skipUnless(os.getenv("MOEGAL_TEST_LARGE_MCP") == "1", "需约 1 GiB 临时空间")
     async def test_large_model_stream(self) -> None:
         """分块上传 501 MiB 模拟模型，真实复制到指定目录，只下载开头和结尾。"""
         jobs, base = await self.chat(project=True)

@@ -162,14 +162,15 @@ class RunJobs(AbstractCapability):
             kind: 工具指定的非命令任务类型。
             payload: 专用工具校验过的 JSON 参数。
             description: 给用户看的任务名称。
-            inputs: 输入文件引用，指定后启用工作区文件协议。上传原件使用 upload_id。
+            inputs: 待工作区核验的输入文件引用。上传原件使用 upload_id。
             output_directory: 结果文件相对目录，空字符串为工作区根。
         """
         if kind in COMMAND_KINDS:
             return {"error": "命令只能通过当前环境的命令工具提交。"}
         if not description.strip() or "\x00" in description or not isinstance(payload, dict):
             return {"error": "请提供有效的任务参数和名称。"}
-        if inputs is not None or output_directory is not None:
+        # MCP 的原始参数名由服务定义。即使没有文件也单独保存，避免与队列内部字段撞名。
+        if kind.startswith("mcp.") or inputs is not None or output_directory is not None:
             payload = {
                 "workspace_task": {
                     "parameters": payload, "inputs": inputs if inputs is not None else [],

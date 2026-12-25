@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
@@ -22,7 +23,7 @@ from pydantic_ai.messages import (
 from pydantic_ai_harness.detect_loops import LoopDetectedError
 
 from filesystem_service.contracts import WorkspaceError
-from ..environment import ExecutionEnvironment, backend_environment, selected_environment
+from ..environment import ExecutionEnvironment, job_environment, selected_environment
 from ..harness.compaction import ContextWindowFull
 from ..harness.images import ImageContext
 from ..harness.run import ChatRun
@@ -35,6 +36,7 @@ from ..harness.web import DeepSeekWeb, WebCard
 from ..jobs.queue import ACTIVE, TERMINAL, JobQueue, task_view
 from ..jobs.registry import ExecutorRegistry
 from ..jobs.windows import WindowsCommands
+from ..mcp.config import MCPConfig
 from ..models.catalog import ModelOption, UpstreamModel
 from ..models.context import last_user_model, switched_from
 from ..workspaces.store import Workspaces
@@ -70,6 +72,7 @@ class Sessions:
         default_model_id: 未显式选模型时使用的 ID，用于重复提交校验。
         trace_secrets: 轨迹采集时需要隐藏的密钥等敏感值。
         web: 可选的官方网页搜索和抓取客户端。
+        mcp: 按所选环境启用的 MCP 服务。
     """
 
     def __init__(
@@ -83,10 +86,12 @@ class Sessions:
         default_model_id: str,
         trace_secrets: Iterable[str] = (),
         web: DeepSeekWeb | None = None,
+        mcp: MCPConfig | None = None,
     ) -> None:
         self.sandbox = sandbox
         self.windows = windows
         self.web = web
+        self.mcp = mcp
         self.workspaces = workspaces
         self.uploads = Uploads(workspaces)
         self.store = store
@@ -115,6 +120,11 @@ class Sessions:
 
     def windows_available(self) -> bool:
         return self.windows is not None
+
+    async def _before_external_call(self, key: str) -> None:
+        """先等待进行中的聊天中止操作完成，避免确认中止后才启动外部调用。"""
+        async with self._edits.setdefault(key, asyncio.Lock()):
+            pass
 
     async def workspace_for_session(
         self,
@@ -406,10 +416,7 @@ class Sessions:
                     self.jobs, owner, key, str(uuid4()), files, choice.id, body.message,
                     timezone=body.timezone.key, environment=environment,
                 )
-            async def before_external_call() -> None:
-                # 同步 /chat 也要经过会话锁，避免确认中止后才发出新命令或联网请求。
-                async with self._edits.setdefault(key, asyncio.Lock()):
-                    pass
+            before_external_call = partial(self._before_external_call, key)
 
             async def web_changed(card: WebCard) -> None:
                 if card.status == "running":
@@ -420,7 +427,8 @@ class Sessions:
             images = ImageContext(self.uploads, scope, key, choice.supports_images)
             tools = prepare_tools(
                 files=files, sandbox=self.sandbox, owner=owner, executions=executions, jobs=jobs,
-                windows=self.windows, environment=environment,
+                windows=self.windows, environment=environment, mcp=self.mcp,
+                before_mcp_call=before_external_call,
                 on_change=before_external_call, active_shells=self._active_shells, session_id=key,
                 uploads=self.uploads, images=images, web=self.web, on_web_change=web_changed,
             )
@@ -687,7 +695,7 @@ class Sessions:
                     return await self._detail(record)
                 if wake_job:
                     job = await self.jobs.scoped(owner, key, wake_job)
-                    environment = backend_environment(job["backend"])
+                    environment = job_environment(job)
                     if (job["suppress_wake"] or job["delivered"] >= stage or job["wake_failed"] >= stage or queue
                             or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         return None
@@ -832,7 +840,8 @@ class Sessions:
         images = ImageContext(self.uploads, scope, key, turn.model.supports_images, tid)
         tools = prepare_tools(
             files=files, sandbox=self.sandbox, owner=owner, executions=turn.executions, on_change=changed,
-            windows=self.windows, environment=environment,
+            windows=self.windows, environment=environment, mcp=self.mcp,
+            before_mcp_call=partial(self._before_external_call, key),
             jobs=jobs, active_shells=self._active_shells, session_id=key, uploads=self.uploads,
             resuming=turn.attempt > 1, images=images, web=self.web, on_web_change=web_changed,
         )
@@ -1187,7 +1196,7 @@ class Sessions:
                 if detail is None:
                     # A synchronous first turn may have submitted a job before its reply was committed.
                     origin = Turn(id=row["turn_id"], user=row["prompt"], assistant="", status="failed", error="interrupted",
-                                  execution_environment=backend_environment(row["backend"]),
+                                  execution_environment=job_environment(row),
                                   model=ModelOption(id=model_id, name=model_id), created_at=row["created"])
                     metadata = {"moegal_turns": {origin.id: origin.model_dump(mode="json")}}
                     if row["project"]:

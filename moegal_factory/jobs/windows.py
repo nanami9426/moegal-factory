@@ -7,7 +7,7 @@ from uuid import UUID
 
 from filesystem_service.files import WorkspaceFiles
 from filesystem_service.local import LocalStorage
-from native_worker.powershell import run_powershell
+from ..runtime.powershell import run_powershell
 from ..workspaces.store import Workspaces
 
 

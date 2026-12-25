@@ -15,9 +15,9 @@
 
 普通聊天和项目都有[文件面板](docs/frontend/projects.md#在文件面板整理素材)。Agent 文件工具、前台命令和后台命令共用工作目录，在上传区保留的原件可从 `user_upload/模型.glb` 读取，也可直接向普通目录添加文件。面板支持[预览图片和文档、分段下载高模](docs/backend/filesystem/README.md#文件信息与大文件下载)，以及[新建目录、改名、移动、复制和删除](docs/backend/filesystem/README.md#文件和目录操作)。普通聊天在本机和云端各自保存文件，切换环境不会复制文件。云端沙箱回收后，`/workspace` 中的文件仍然保留。同一项目的聊天共享文件。[工作区位置与验证](docs/backend/filesystem/README.md#本机与云端工作区)
 
-**所有登录用户都能选择本机 Windows。** 在装有 PowerShell 的 Windows 上运行 Harness 时，[Native Worker](native_worker/README.md) 直接以 Harness 的系统账号运行命令，没有沙箱隔离。这里的本机指运行 Harness 的电脑。
+**所有登录用户都能选择本机 Windows。** 在装有 PowerShell 的 Windows 上运行 Harness 时，[PowerShell](moegal_factory/runtime/powershell.py) 直接以 Harness 的系统账号运行命令，没有沙箱隔离。这里的本机指运行 Harness 的电脑。
 
-本机普通聊天和项目都支持[登记专用处理程序](native_worker/README.md#登记本机程序)。程序可直接读取大文件，并把结果保存在指定的工作目录。通过聊天中的任务行或[任务详情](docs/frontend/tasks.md#查看进度和输出文件)查看进度、预览图片和文档、下载模型或定位文件。
+可在 `harness.toml` 中按执行环境[接入 MCP 工具](docs/backend/agent/mcp.md)，默认不连接任何服务。普通工具直接返回结果，耗时工具可交给后台队列。本机文件任务在普通聊天或项目目录中直接处理大文件。通过聊天中的任务行或[任务详情](docs/frontend/tasks.md#查看进度和输出文件)查看进度、预览图片和文档、下载模型或定位文件。
 
 ## 项目文档
 

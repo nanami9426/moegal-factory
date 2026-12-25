@@ -5,7 +5,7 @@ import json
 import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -17,7 +17,10 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from moegal_factory.app import app
 from moegal_factory.chat.jobs import RunJobs
 from moegal_factory.chat.service import Sessions
+from moegal_factory.database import initialize
 from moegal_factory.jobs.executors import ExecutorUnavailable, JobRejected, JobRequest
+from moegal_factory.jobs.queue import task_view
+from moegal_factory.jobs.registry import ExecutorRegistry
 from tests.services import TEST_MODEL_ID, test_services
 
 
@@ -180,6 +183,105 @@ class JobExecutors(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.executor.checks[-1].payload, payload)
             changed = await jobs.submit_task("test.inspect", {"source": "b.glb"}, "检查模型")
             self.assertNotEqual(changed["id"], receipt["id"])
+
+    async def test_upgrade_backfills_legacy_location_once(self) -> None:
+        async with self.server(None) as sessions:
+            pool = sessions.jobs.pool
+            # 只在本用例的隔离 schema 内模拟上一版任务表。
+            await pool.execute("""
+                ALTER TABLE moegal_jobs DROP COLUMN execution_environment;
+                INSERT INTO moegal_jobs(id,owner,session_id,turn_id,model,prompt,command,description,backend,kind)
+                VALUES ('1','u','s','t','m','','','','native','old.worker'),
+                       ('2','u','s','t','m','','','','native','windows.shell'),
+                       ('3','u','s','t','m','','','','sandbox','shell'),
+                       ('4','u','s','t','m','','','','other','other.task')
+            """)
+            await initialize(pool)
+            await pool.execute("""
+                INSERT INTO moegal_jobs(id,owner,session_id,turn_id,model,prompt,command,description,
+                                        backend,kind,execution_environment)
+                VALUES ('5','u','s','t','m','','','','mcp.sample','mcp.sample.inspect','windows')
+            """)
+            await initialize(pool)
+            rows = await pool.fetch("SELECT * FROM moegal_jobs ORDER BY id")
+            self.assertEqual(
+                [task_view(row)["execution_environment"] for row in rows],
+                ["windows", "windows", "sandbox", "sandbox", "windows"],
+            )
+
+    async def test_mcp_environment_is_fixed_at_submission_and_bound_to_workspace(self) -> None:
+        async with self.server(None) as sessions:
+            queue = sessions.jobs
+            with self.assertRaises(ValueError):
+                queue.executors.register("mcp.ambiguous", self.executor, kinds=("mcp.ambiguous.inspect",))
+            queue.executors.register(
+                "mcp.desktop", self.executor, kinds=("mcp.desktop.inspect",), environment="windows",
+            )
+            queue.executors.register(
+                "mcp.cloud", self.executor, kinds=("mcp.cloud.inspect",), environment="sandbox",
+            )
+            windows = RunJobs(
+                queue, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "检查模型", environment="windows",
+            )
+            sandbox = self.run_jobs(sessions)
+            self.assertIn("error", await windows.submit_task("mcp.cloud.inspect", {}, "错误位置"))
+            self.assertIn("error", await sandbox.submit_task("mcp.desktop.inspect", {}, "错误位置"))
+            self.assertFalse(self.executor.submissions)
+            for jobs, backend in ((windows, "mcp.desktop"), (sandbox, "mcp.cloud")):
+                kind = f"{backend}.inspect"
+                job = (await jobs.submit_task(kind, {}, "检查模型"))["id"]
+                row = await queue.scoped(self.owner, self.key, job)
+                self.assertEqual((row["backend"], row["kind"]), (backend, kind))
+                self.assertEqual(task_view(row)["execution_environment"], jobs.environment)
+            directories = await queue.pool.fetch(
+                "SELECT execution_environment FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2",
+                self.owner, self.key,
+            )
+            self.assertCountEqual([row["execution_environment"] for row in directories], ["windows", "sandbox"])
+
+    async def test_missing_mcp_routes_interrupt_once_and_preserve_log_tail(self) -> None:
+        async with self.server(None) as sessions:
+            queue = sessions.jobs
+            kind = "mcp.demo.inspect"
+            jobs = self.run_jobs(sessions)
+            wrong_route = Mock()
+            entry = {"seq": 3, "at": 2, "stream": "stdout", "content": "已读取网格"}
+            for state, replacement in (
+                ("submitting", None), ("queued", "another_tool"), ("running", "windows"),
+            ):
+                with self.subTest(state=state):
+                    queue.executors = ExecutorRegistry()
+                    queue.executors.register("mcp.demo", self.executor, kinds=(kind,), environment="sandbox")
+                    job = (await jobs.submit_task(kind, {}, "检查模型"))["id"]
+                    await queue.pool.execute(
+                        "UPDATE moegal_jobs SET state=$2, snapshot=$3 WHERE id=$1",
+                        job, state, json.dumps({"log_tail": [entry], "progress": 40}),
+                    )
+                    queue.executors = ExecutorRegistry()
+                    if replacement == "another_tool":
+                        queue.executors.register(
+                            "mcp.demo", self.executor, kinds=("mcp.demo.other",),
+                            environment="sandbox", committed=wrong_route,
+                        )
+                    elif replacement == "windows":
+                        queue.executors.register(
+                            "mcp.demo", self.executor, kinds=(kind,), environment="windows", committed=wrong_route,
+                        )
+                    await queue.poll()
+                    first = await queue.scoped(self.owner, self.key, job)
+                    self.assertEqual((first["state"], first["execution_environment"]), ("interrupted", "sandbox"))
+                    self.assertEqual(task_view(first)["progress"], 40)
+                    self.assertIsNotNone(first["notice"])
+                    await queue.poll()
+                    self.assertEqual(await queue.scoped(self.owner, self.key, job), first)
+                    logs = await queue.logs(self.owner, self.key, job, 0)
+                    self.assertEqual(logs, {"entries": [entry], "truncated": True})
+                    self.assertFalse((await queue.logs(self.owner, self.key, job, 3))["entries"])
+            self.assertEqual(len(self.executor.submissions), 3)
+            self.assertFalse(self.executor.checks)
+            self.assertFalse(self.executor.reads)
+            self.assertFalse(self.executor.cancellations)
+            wrong_route.assert_not_called()
 
     async def test_pending_agent_cancellation_survives_restart_and_notifies_once(self) -> None:
         async with self.server() as sessions:

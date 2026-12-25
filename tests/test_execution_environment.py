@@ -3,6 +3,7 @@
 import asyncio
 import json
 import struct
+import sys
 import tempfile
 import unittest
 from collections.abc import AsyncIterator
@@ -20,7 +21,8 @@ from moegal_factory.app import app
 from moegal_factory.chat.jobs import wake_id
 from moegal_factory.config import Filesystem
 from moegal_factory.jobs.queue import TERMINAL
-from native_worker.powershell import get_shell_path
+from moegal_factory.mcp.config import MCPConfig, MCPServerConfig
+from moegal_factory.runtime.powershell import get_shell_path
 from tests.services import test_services
 
 PREFERENCES = "/auth/execution-environment"
@@ -73,6 +75,8 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
 
     def reply(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         for part in messages[-1].parts:
+            if isinstance(part, ToolReturnPart) and part.tool_name.startswith("mcp_"):
+                self.mcp_result = part.content
             if isinstance(part, ToolReturnPart) and part.tool_name == "write_file":
                 return ModelResponse(parts=[ToolCallPart("run_command", {
                     "command": "$p = Get-Content -LiteralPath input.txt -Encoding UTF8 -Raw; "
@@ -83,6 +87,13 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
                 text = part.content
                 self.instructions[text] = info.instructions or ""
                 self.tools[text] = {tool.name for tool in info.function_tools}
+                if text == "直接调用":
+                    return ModelResponse(parts=[ToolCallPart("mcp_demo__peek", {"text": "检查目录"})])
+                if text == "提交报告":
+                    self.definition = next(tool for tool in info.function_tools if tool.name == "mcp_demo__work")
+                    return ModelResponse(parts=[ToolCallPart("mcp_demo__work", {
+                        "inputs": [], "output_directory": "验证", "report": True,
+                    })])
                 if text == "处理本机项目模型":
                     return ModelResponse(parts=[ToolCallPart("write_file", {
                         "path": "input.txt", "content": "user_upload/模型.glb", "expected_version": None,
@@ -155,6 +166,59 @@ class ExecutionEnvironmentTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(turn["status"], "completed", turn)
                     return turn
                 await asyncio.sleep(0.05)
+
+    async def test_mcp_discovery_direct_call_and_background_submission(self) -> None:
+        await self.harness.aclose()
+        fixture = Path(__file__).resolve().parent / "fixtures" / "mcp_server.py"
+        server = MCPServerConfig(
+            environment="windows", transport="stdio", command=sys.executable, args=("-I", "-B", str(fixture)),
+            background_tools=("work",), workspace_tools={"work": {
+                "inputs": "inputs", "output_directory": "output_directory",
+            }},
+        )
+        self.settings.mcp = MCPConfig(servers={
+            "offline": server.model_copy(update={"command": str(self.root / "missing.exe")}),
+            "disabled": server.model_copy(update={"enabled": False}),
+            "demo": server,
+        })
+        await self.harness.enter_async_context(app.router.lifespan_context(app))
+        (await self.client.post("/chat", json={"message": "云端查看"})).raise_for_status()
+        self.assertFalse(any(name.startswith("mcp_") for name in self.tools["云端查看"]))
+        self.assertFalse(list(self.root.iterdir()))
+
+        await self.choose("windows")
+        direct = (await self.client.post("/chat", json={"message": "直接调用"})).raise_for_status().json()
+        key = direct["session_id"]
+        self.assertEqual({t for t in self.tools["直接调用"] if t.startswith("mcp_")}, {
+            "mcp_demo__peek", "mcp_demo__work", "mcp_demo__echo", "mcp_demo__copy",
+        })
+        self.assertEqual(self.mcp_result, {"text": "检查目录", "workspace": key})
+        self.assertFalse(await app.state.sessions.jobs.rows(self.owner, key))
+
+        session = f"/sessions/{key}"
+        tid = await self.submit(session, "提交报告")
+        turn = await self.finished(session, tid)
+        task, = turn["tasks"]
+        self.assertEqual(self.mcp_result["id"], task["id"])
+        self.assertNotIn("outputs", self.mcp_result)
+        self.assertEqual(task["kind"], "mcp.demo.work")
+        self.assertIn("后台任务", self.definition.description)
+        self.assertIsNone(self.definition.return_schema)
+        inputs = self.definition.parameters_json_schema["properties"]["inputs"]
+        self.assertIn("upload_id", inputs["items"]["properties"])
+        self.assertEqual([item["kind"] for item in turn["activity"]], ["task"])
+        await self.choose("sandbox")
+        async with asyncio.timeout(20):
+            while (await app.state.sessions.jobs.sync(task["id"]))["state"] not in TERMINAL:
+                await asyncio.sleep(0.05)
+        completed, = (await self.finished(session, tid))["tasks"]
+        self.assertEqual(completed["state"], "completed", completed)
+        self.assertEqual(completed["execution_environment"], "windows")
+        output, = completed["result"]["outputs"]
+        self.assertEqual(output["path"], "验证/answer.txt")
+        trajectory = (await self.client.get(session + "/trajectory")).raise_for_status().json()
+        record, = [r for r in trajectory["items"] if r["label"] == "mcp_demo__work" and r["kind"] == "tool"]
+        self.assertEqual(record["job"], task["id"])
 
     async def test_default_cloud_does_not_grant_local_execution(self) -> None:
         saved = (await self.client.get(PREFERENCES)).raise_for_status().json()

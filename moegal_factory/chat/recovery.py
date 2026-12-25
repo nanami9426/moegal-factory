@@ -20,6 +20,11 @@ UNKNOWN_RESULT = "没有确认的执行结果。请核对实际状态，不要�
 MUTATING_TOOLS = {"run_command", "submit_command", "cancel_task", "write_file", "manage_file", "delete_memory_file"}
 
 
+def may_change_state(tool: str) -> bool:
+    """恢复时即使原 MCP 服务已移除，也不重放没有确定回执的调用。"""
+    return tool in MUTATING_TOOLS or tool.startswith("mcp_")
+
+
 def effect_key(tool: str, args: dict[str, Any]) -> tuple[str, str]:
     return tool, json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
 
@@ -124,7 +129,7 @@ class RecoveryStore(InMemoryStepStore):
                         pending.pop(part.tool_call_id, None)
                     if (isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
                             and part.content.get("error") == UNKNOWN_RESULT
-                            and (prior := calls.get(part.tool_call_id)) and prior.tool_name in MUTATING_TOOLS):
+                            and (prior := calls.get(part.tool_call_id)) and may_change_state(prior.tool_name)):
                         self.uncertain_calls.add(effect_key(prior.tool_name, prior.args_as_dict()))
         if pending:
             returns = []
@@ -132,7 +137,7 @@ class RecoveryStore(InMemoryStepStore):
                 if payload := effects.get(cid, {}).get("return"):
                     returns.extend(ModelMessagesTypeAdapter.validate_json(payload)[0].parts)
                 else:
-                    if call.tool_name in MUTATING_TOOLS:
+                    if may_change_state(call.tool_name):
                         self.uncertain_calls.add(effect_key(call.tool_name, call.args_as_dict()))
                     returns.append(ToolReturnPart(call.tool_name,
                         {"status": "interrupted", "error": UNKNOWN_RESULT},

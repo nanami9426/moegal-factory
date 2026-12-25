@@ -49,7 +49,9 @@
 
 发送两份设定稿并问「分别引用两份文件中写角色动机的原话」时，Agent 收到附件 ID、逻辑路径和大小。无论当前上传区是否有原件，`list_uploads` 都可调用，没有原件时返回空列表，`read_upload(id, offset)` 可分段读 UTF-8 文本。首次传 0，后续使用返回的字节位置 `next_offset`，末段返回 `null`。后续追问或上下文压缩后仍可凭 ID 读取原件。[工具装配](../../../moegal_factory/harness/tools.py) · [上下文管理](../agent/context.md)
 
-`list_uploads` 和 `read_upload` 只读取本轮环境中的附件。对二进制模型，前后台命令可直接读取工作目录里的 `user_upload/`。Windows 上的原件保存在[本机工作目录](../../../native_worker/README.md)内，命令没有沙箱隔离，请将结果写到其他文件，保留原件。云端沙箱把原件只读挂载到 `/workspace/user_upload/`。[沙箱挂载与校验](../../../sandbox_service/runtime.py)
+`list_uploads` 和 `read_upload` 只读取本轮环境中的附件。对二进制模型，前后台命令可直接读取工作目录里的 `user_upload/`。Windows 上的原件保存在[本机工作目录](README.md#本机与云端工作区)内，本机命令和 stdio 工具没有沙箱隔离，请把结果写到其他文件，保留原件。云端沙箱把原件只读挂载到 `/workspace/user_upload/`。[沙箱挂载与校验](../../../sandbox_service/runtime.py)
+
+已配置[工作区文件映射的 MCP 后台工具](../agent/mcp.md)可用附件 ID 处理本机大文件。例如，[测试服务](../../../tests/fixtures/mcp_server.py)的 `copy` 工具把输入参数映射到 `inputs`，Agent 传入 `{"inputs":[{"upload_id":"附件 ID"}],"output_directory":"模型","title":"模型处理报告"}`。执行前，Harness 按原账号、工作区和环境核对 ID，再把 `user_upload/原件.glb` 等相对路径、大小、类型和版本交给工具。原件已删除时，即使同名文件重新上传也会拒绝旧 ID。HTTP 服务不会自动获得本机目录或附件内容。[文件引用解析](../../../moegal_factory/workspaces/tasks.py)
 
 ## 验证
 
@@ -57,4 +59,4 @@
 
 在本机项目上传一份超过 32 MiB 的 `model.glb`，执行 PowerShell 命令 `Get-Item -LiteralPath .\user_upload\model.glb` 核对文件名和大小。切换账号偏好到云端，再打开这个项目检查原件仍在原处。将同一文件上传到云端项目时，服务端会返回 413。
 
-在仓库根目录运行 `uv run --locked python -m unittest tests.test_uploads tests.test_location_uploads` 验证归属、配额、分段读取、排队和[跨环境恢复](../../../tests/test_location_uploads.py)。测试库配置见[开发验证](../../operations/deployment.md#开发验证)，云端原件位置和备份见 [Filesystem 运维说明](../../../filesystem_service/README.md#上传原件与升级)。
+在仓库根目录运行 `uv run --locked python -m unittest tests.test_uploads tests.test_location_uploads tests.test_mcp_assets` 验证归属、配额、分段读取、[跨环境恢复](../../../tests/test_location_uploads.py)和 [MCP 工具跨任务复用文件](../../../tests/test_mcp_assets.py)。测试库配置见[开发验证](../../operations/deployment.md#开发验证)，云端原件位置和备份见 [Filesystem 运维说明](../../../filesystem_service/README.md#上传原件与升级)。

@@ -411,7 +411,9 @@ class RunTrace(AbstractCapability):
         data = clean(result)
         status = "completed"
         if isinstance(data, dict):
-            if call.tool_name in {"submit_command", "cancel_task"}:
+            if call.tool_name in {"submit_command", "cancel_task"} or (
+                call.tool_name.startswith("mcp_") and (tool_def.metadata or {}).get("moegal_background")
+            ):
                 record.header["job"] = data.get("id")
             if data.get("status") == "interrupted":
                 status = "interrupted"

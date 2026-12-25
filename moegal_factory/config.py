@@ -1,11 +1,11 @@
 import re
-import sys
 import tomllib
 from pathlib import Path
-from typing import Annotated
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+
+from .mcp.config import MCPConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -120,36 +120,23 @@ class Sandbox(BaseModel):
 
 
 class Native(BaseModel):
-    """本机 Worker 的工作目录和资源限制。
+    """Windows PowerShell 的工作目录及后台命令资源限制。
 
     Args:
-        workspace_root: 本机命令的工作目录根路径，项目和普通聊天各用独立目录。
-        timeout_seconds: 单个本机后台进程的运行时限。
-        max_concurrency: 最多同时运行的本机后台任务数量。
-        tasks: 管理员登记的任务类型及对应的固定程序和参数。
-        task_timeouts: 按已登记任务类型覆盖运行时限，单位为秒。
+        workspace_root: 本机工作区根目录。
+        timeout_seconds: 单个后台命令的运行时限。
+        max_concurrency: 最多同时运行的后台命令数量。
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)
     workspace_root: Path = ROOT / ".local" / "windows"
     timeout_seconds: int = Field(default=600, ge=1, le=600)
     max_concurrency: int = Field(default=1, ge=1, le=4)
-    tasks: dict[str, tuple[str, ...]] = Field(default_factory=dict)
-    task_timeouts: dict[str, Annotated[int, Field(strict=True, ge=1)]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def check_registration(self) -> "Native":
+    def resolve_root(self) -> "Native":
         if not self.workspace_root.is_absolute():
             self.workspace_root = ROOT / self.workspace_root
-        if self.task_timeouts.keys() - self.tasks.keys():
-            raise ValueError("只能为已登记的本机程序设置独立时限。")
-        for kind, argv in self.tasks.items():
-            if kind in {"shell", "windows.shell"} or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", kind):
-                raise ValueError("本机任务类型无效，命令类型由系统管理。")
-            if not argv or not Path(argv[0]).is_absolute() or any("\x00" in arg for arg in argv):
-                raise ValueError("本机任务必须登记程序的绝对路径和固定参数。")
-            if sys.platform == "win32" and Path(argv[0]).suffix.lower() != ".exe":
-                raise ValueError("本机程序必须是可直接运行的 .exe 文件。")
         return self
 
 
@@ -162,6 +149,7 @@ class Settings(BaseModel):
     ssh: Tunnel = Tunnel()
     sandbox: Sandbox = Sandbox()
     native: Native = Native()
+    mcp: MCPConfig = MCPConfig()
 
     @classmethod
     def load(cls):

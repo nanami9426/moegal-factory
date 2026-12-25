@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from ..environment import WINDOWS_COMMAND, ExecutionEnvironment, backend_environment
+from ..environment import WINDOWS_COMMAND, ExecutionEnvironment
 from .executors import JobExecutor
 from .sandbox import SandboxExecutor
 
@@ -13,6 +13,7 @@ from .sandbox import SandboxExecutor
 @dataclass(frozen=True)
 class _Backend:
     executor: JobExecutor
+    environment: ExecutionEnvironment
     allows: Callable[[str, str, str | None], bool] | None
     committed: Callable[[str, str], None] | None
     historical: frozenset[str]
@@ -36,6 +37,7 @@ class ExecutorRegistry:
         executor: JobExecutor,
         *,
         kinds: tuple[str, ...],
+        environment: ExecutionEnvironment | None = None,
         allows: Callable[[str, str, str | None], bool] | None = None,
         committed: Callable[[str, str], None] | None = None,
         historical: frozenset[str] = frozenset(),
@@ -46,31 +48,40 @@ class ExecutorRegistry:
             backend: 持久化的执行器标识，重启后须保持一致。
             executor: 已配置的执行器实例。
             kinds: 仅允许该执行器接收的任务类型。
+            environment: 执行位置。MCP 必须指定，旧执行器沿用各自原来的位置。
             allows: 根据任务类型、账号和项目限制新任务，历史查询仍按会话鉴权。
             committed: 任务状态成功落库后同步通知执行器，参数为任务编号和状态。
             historical: 仅用于恢复已有记录的原任务类型，不对新提交开放。
         """
         if not backend.strip() or backend == "sandbox" or backend in self._backends:
             raise ValueError("执行器名称无效或已被占用。")
+        if environment is None:
+            if backend.startswith("mcp."):
+                raise ValueError("MCP 执行器必须指定执行环境。")
+            environment = "windows" if backend == "native" else "sandbox"
+        if environment not in ("sandbox", "windows") or (backend == "native" and environment != "windows"):
+            raise ValueError("执行器的执行环境无效。")
         if backend != "native" and (WINDOWS_COMMAND in kinds or WINDOWS_COMMAND in historical):
             raise ValueError("本机命令只能交给 Windows 执行器。")
         if not (kinds or historical) or "shell" in historical or any(
             not kind.strip() or kind == "shell" or kind in self._routes for kind in kinds
         ):
             raise ValueError("任务类型无效或已被占用。")
-        self._backends[backend] = _Backend(executor, allows, committed, historical)
+        self._backends[backend] = _Backend(executor, environment, allows, committed, historical)
         self._routes.update(dict.fromkeys(kinds, backend))
 
     def allows(
         self, kind: str, owner: str, project: str | None, environment: ExecutionEnvironment = "sandbox",
     ) -> bool:
         backend = self.backend_for(kind)
-        if backend is None or backend_environment(backend) != environment:
+        if backend is None:
             return False
         if backend == "sandbox":
-            return True
-        policy = self._backends[backend].allows
-        return policy is None or policy(kind, owner, project)
+            return environment == "sandbox"
+        registered = self._backends[backend]
+        return registered.environment == environment and (
+            registered.allows is None or registered.allows(kind, owner, project)
+        )
 
     def available(self, owner: str, project: str | None, environment: ExecutionEnvironment) -> bool:
         return self.allows("shell", owner, project, environment) or any(
@@ -91,13 +102,20 @@ class ExecutorRegistry:
             return "sandbox" if self._sandbox and self._sandbox() is not None else None
         return self._routes.get(kind)
 
-    def resolve(self, backend: str, kind: str) -> JobExecutor | None:
-        # 恢复旧任务时必须同时匹配原执行器和类型，禁止改派或在宿主机执行。
+    def resolve(
+        self,
+        backend: str,
+        kind: str,
+        environment: ExecutionEnvironment,
+    ) -> JobExecutor | None:
+        # 重启后必须同时匹配提交时的执行器、任务类型和位置，禁止改派。
         if kind == "shell":
-            if backend == "sandbox" and self._sandbox and (client := self._sandbox()) is not None:
+            if backend == environment == "sandbox" and self._sandbox and (client := self._sandbox()) is not None:
                 return SandboxExecutor(client)
             return None
         registered = self._backends.get(backend)
-        if registered and (self._routes.get(kind) == backend or kind in registered.historical):
+        if registered and registered.environment == environment and (
+            self._routes.get(kind) == backend or kind in registered.historical
+        ):
             return registered.executor
         return None
