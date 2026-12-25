@@ -1,4 +1,5 @@
 import type { ExecutionEnvironment } from "@/auth/session"
+import { usesImagePreview } from "./preview-formats"
 
 export type Mutation = "rename" | "move" | "copy" | "delete"
 type Permissions = Record<Mutation | "read" | "download" | "create", boolean>
@@ -17,6 +18,18 @@ export interface FileEntry {
 
 export type WorkspaceUrl = (route: string, params?: Record<string, string>) => string
 
+export async function fileInfo(
+  request: typeof fetch,
+  url: WorkspaceUrl,
+  path: string,
+  signal: AbortSignal,
+): Promise<FileEntry> {
+  const response = await request(url("file-info", { path }), { signal, cache: "no-store" })
+  if (response.status === 404) throw new Error("原路径不存在，文件可能已移动或删除。")
+  if (!response.ok) throw new Error(await fileError(response, "暂时无法核对文件。"))
+  return response.json()
+}
+
 export function workspaceUrl(base: string, environment?: ExecutionEnvironment): WorkspaceUrl {
   return (route, params) => {
     const query = new URLSearchParams(params)
@@ -24,6 +37,12 @@ export function workspaceUrl(base: string, environment?: ExecutionEnvironment): 
     if (environment) query.set("execution_environment", environment)
     return base + "/" + route + (query.size ? "?" + query : "")
   }
+}
+
+export function previewUrl(url: WorkspaceUrl, entry: FileEntry): string {
+  return usesImagePreview(entry)
+    ? url("image", { path: entry.path })
+    : url("download", { path: entry.path, preview: "true" })
 }
 
 export function joinPath(parent: string, name: string): string {

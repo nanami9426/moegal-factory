@@ -9,7 +9,7 @@ import { SettingsPage } from "@/auth/SettingsPage"
 import { CreateProjectDialog, LocationFilterMenu } from "@/workspaces/projects"
 import type { ProjectFilter, useProjects } from "@/workspaces/use-projects"
 import { ProjectActions } from "@/workspaces/project-actions"
-import { FilePanel } from "@/workspaces/file-panel"
+import { FilePanel, FilePanelContext, type FileTarget } from "@/workspaces/file-panel"
 import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
 import { Monogram } from "@/components/monogram"
@@ -162,6 +162,14 @@ export function ChatShell({
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
   const title = history.sessions.find(session => session.session_id === activeId)?.title
+  const [fileHandle] = useState(() => Dialog.createHandle<FileTarget>())
+  const [fileRefresh, setFileRefresh] = useState(0)
+  const files = {
+    base: workspaceId ? "/workspaces/" + workspaceId : "/sessions/" + activeId,
+    environment: workspaceId ? project?.execution_environment : defaultEnvironment,
+    revision: fileRevision + "/" + fileRefresh,
+    handle: fileHandle,
+  }
 
   useEffect(() => {
     if (workspaceId) setExpanded(previous => previous.has(workspaceId) ? previous : new Set(previous).add(workspaceId))
@@ -245,13 +253,15 @@ export function ChatShell({
             <div className="chat-toolbar">
               {executionNotice}
               {traceButton}
-              {(workspaceId || activeId) && <FilePanel key={"files-" + (workspaceId || activeId)}
-                workspaceId={workspaceId} sessionId={activeId} name={workspaceId ? project?.name ?? "当前项目" : title || "本对话"}
-                environment={workspaceId ? project?.execution_environment : defaultEnvironment} revision={fileRevision} />}
+              {(workspaceId || activeId) && <FilePanel key={files.base} {...files} project={!!workspaceId}
+                name={workspaceId ? project?.name ?? "当前项目" : title || "本对话"}
+                onClose={() => setFileRefresh(previous => previous + 1)} />}
               {taskPanel}
             </div>
           </header>
-          <div className="chat-workarea">{children}</div>
+          <div className="chat-workarea">
+            <FilePanelContext value={activeId ? files : null}>{children}</FilePanelContext>
+          </div>
         </div>
       </div>
       <div className="toast-notice" role="status" aria-live="polite" aria-atomic="true">

@@ -47,3 +47,6 @@ max_concurrency = 1
 
 # 按任务类型登记固定程序，默认没有本机业务任务。配置示例见 native_worker/README.md。
 [native.tasks]
+
+# 已登记的任务可以按类型覆盖默认秒数。键名与 native.tasks 一致。
+[native.task_timeouts]

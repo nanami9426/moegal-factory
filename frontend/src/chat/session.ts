@@ -50,6 +50,8 @@ export interface BackgroundTask {
   queued: boolean
   admitted: number | null
   started: number | null
+  progress?: number | null
+  stage?: { name: string; completed: number; total: number } | null
   cancel_requested: boolean
   result: Record<string, unknown> | null
 }

@@ -1,4 +1,4 @@
-"""统一任务结果。声明的项目文件经文件网关保存，只有引用进入任务快照。"""
+"""统一任务结果。直接核验工作区引用，并兼容旧项目的文本产物。"""
 
 import math
 from uuid import UUID
@@ -11,6 +11,7 @@ from filesystem_service.files import MAX_TEXT_BYTES, path_parts
 from ..environment import ExecutionEnvironment
 from ..workspaces.client import WorkspaceFiles
 from ..workspaces.store import Workspaces
+from ..workspaces.tasks import TaskOutput, regular_file
 
 
 class TextArtifact(BaseModel):
@@ -38,19 +39,19 @@ class TextArtifact(BaseModel):
         return value
 
 
-def _check_json(value: JsonValue) -> None:
-    """在回执进入 PostgreSQL 的 JSONB 列前排除空字符和非有限数值。"""
+def check_task_json(value: JsonValue) -> None:
+    """在参数和回执进入 PostgreSQL 的 JSONB 列前排除空字符和非有限数值。"""
     if isinstance(value, dict):
         for key, item in value.items():
-            _check_json(key)
-            _check_json(item)
+            check_task_json(key)
+            check_task_json(item)
     elif isinstance(value, list):
         for item in value:
-            _check_json(item)
+            check_task_json(item)
     elif isinstance(value, str) and "\x00" in value:
-        raise ValueError("任务结果包含空字符。")
+        raise ValueError("任务数据包含空字符。")
     elif isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("任务结果包含无效数值。")
+        raise ValueError("任务数据包含无效数值。")
 
 
 class TaskResult(BaseModel):
@@ -58,12 +59,13 @@ class TaskResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     result: dict[str, JsonValue] | None
+    outputs: list[TaskOutput] = Field(default_factory=list, max_length=64)
     artifacts: list[TextArtifact] = Field(default_factory=list, max_length=16)
 
     @field_validator("result")
     @classmethod
     def check_result(cls, result: dict[str, JsonValue] | None) -> dict[str, JsonValue] | None:
-        _check_json(result)
+        check_task_json(result)
         return result
 
     @field_validator("artifacts")
@@ -72,6 +74,34 @@ class TaskResult(BaseModel):
         if len({item.name.casefold() for item in items}) != len(items):
             raise ValueError("任务产物文件名重复。")
         return items
+
+
+async def verify_outputs(
+    files: WorkspaceFiles,
+    outputs: list[TaskOutput],
+    directory: str = "",
+) -> list[dict[str, JsonValue]]:
+    """全部输出都有效后才交付，无需把大文件复制到产物目录。
+
+    Args:
+        files: 按任务原始归属解析的文件客户端。
+        outputs: 程序声明的路径和用途。
+        directory: 提交时指定的输出目录，空字符串表示工作区根目录。
+    """
+    references = []
+    seen: set[str] = set()
+    for output in outputs:
+        if directory and not output.path.startswith(directory + "/"):
+            raise WorkspaceError(409, "结果文件不在指定的输出目录内。")
+        key = output.path.casefold() if files.execution_environment == "windows" else output.path
+        if key in seen:
+            raise WorkspaceError(409, "程序重复声明了同一个结果文件。")
+        seen.add(key)
+        ref = await regular_file(files, output.path)
+        if output.role is not None:
+            ref["role"] = output.role
+        references.append(ref)
+    return references
 
 
 async def _create(files: WorkspaceFiles, path: str, content: str) -> FileVersion:

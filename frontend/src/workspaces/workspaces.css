@@ -73,6 +73,7 @@ button.project-choice { max-width: min(16rem, 40%); }
 .file-body > p { padding: .65rem; }
 .file-body > [role=alert], .upload-manager > [role=alert] { color: #9d433b; }
 .file-row { border-top: 1px solid #ebe6ea; }
+.file-row[data-located] { background: #f0e9f4; border-radius: .5rem; box-shadow: inset 3px 0 var(--plum); }
 .file-row .file-name, .project-files .file-preview-trigger {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: .65rem; padding: .7rem .5rem;
   text-align: left; overflow-wrap: anywhere; border-radius: .5rem; font-size: .93rem;

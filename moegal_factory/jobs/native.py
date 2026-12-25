@@ -7,10 +7,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from filesystem_service.contracts import WorkspaceError
 from native_worker.runner import NativeWorker
 
 from ..config import Native
 from ..environment import WINDOWS_COMMAND
+from ..workspaces.uploads import Uploads
 from .executors import JobRejected, JobRequest
 from .results import TaskResult
 from .windows import WindowsCommands
@@ -32,6 +34,21 @@ class _Run:
         seq = self.logs[-1]["seq"] + 1 if self.logs else 1
         self.logs.append({"seq": seq, "at": time.time(), "stream": stream, "content": content})
 
+    def progress(self, percent: int) -> None:
+        self.snapshot["progress"] = percent
+        if percent == 100 and (stage := self.snapshot.get("stage")) and stage["completed"] < stage["total"]:
+            self.snapshot.pop("stage")
+
+    def stage(self, name: str, completed: int, total: int) -> None:
+        self.snapshot["stage"] = {"name": name, "completed": completed, "total": total}
+        self.progress(completed * 100 // total)
+
+    def current(self) -> dict:
+        return {**self.snapshot, "log_tail": list(self.logs)} if self.logs else self.snapshot
+
+    def failed(self, category: str, message: str) -> dict:
+        return _finish(self.current(), "failed", {"error_type": category, "message": message})
+
 
 def _finish(snapshot: dict, state: str, result: dict) -> dict:
     return {**snapshot, "state": state, "finished": time.time(), "result": result}
@@ -44,12 +61,21 @@ class NativeExecutor:
         config: 本机并发和超时配置。
         worker: 执行已登记程序的进程管理器。
         windows: 可用时提供 PowerShell 命令运行能力。
+        uploads: 与上传接口共用的原件和工作区服务，仅在本机文件服务可用时提供。
     """
 
-    def __init__(self, config: Native, worker: NativeWorker, *, windows: WindowsCommands | None = None) -> None:
+    def __init__(
+        self,
+        config: Native,
+        worker: NativeWorker,
+        *,
+        windows: WindowsCommands | None = None,
+        uploads: Uploads | None = None,
+    ) -> None:
         self.config = config
         self.worker = worker
         self.windows = windows
+        self.uploads = uploads
         self._runs: dict[str, _Run] = {}
 
     @property
@@ -59,7 +85,7 @@ class NativeExecutor:
     def allows(self, kind: str, owner: str, project: str | None) -> bool:
         if kind == WINDOWS_COMMAND:
             return self.windows is not None
-        return bool(project) and kind in self.worker.kinds
+        return self.uploads is not None and kind in self.worker.kinds
 
     async def submit(self, job: JobRequest) -> dict:
         """只预留名额，数据库确认 running 后才允许进程启动。
@@ -70,7 +96,7 @@ class NativeExecutor:
         try:
             if not self.allows(job.kind, job.owner, job.project):
                 raise ValueError
-            for item in (job.id, job.owner, job.project or job.session_id):
+            for item in (job.id, job.owner, job.session_id, job.project or job.session_id):
                 if not isinstance(item, str) or str(UUID(item)) != item:
                     raise ValueError
             if job.kind == WINDOWS_COMMAND:
@@ -83,7 +109,7 @@ class NativeExecutor:
         except ValueError:
             raise JobRejected({"phase": "submit", "message": "不允许执行该本机任务或参数无效。"}) from None
         if run := self._runs.get(job.id):
-            return run.snapshot
+            return run.current()
         now = time.time()
         snapshot = {"id": job.id, "created": now, "queued": False}
         if job.previous:
@@ -91,8 +117,11 @@ class NativeExecutor:
         if len(self._runs) >= self.config.max_concurrency:
             return {**snapshot, "state": "queued", "queued": True}
         snapshot.update(state="running", admitted=now, started=now)
-        self._runs[job.id] = _Run(job, data, snapshot)
-        return snapshot
+        run = self._runs[job.id] = _Run(job, data, snapshot)
+        if job.kind != WINDOWS_COMMAND:
+            run.output("stdout", "已进入本机队列。\n")
+            run.output("stdout", "开始执行本机任务。\n")
+        return run.current()
 
     def committed(self, job_id: str, state: str) -> None:
         """落库成功后启动一次，终态落库后再释放名额和结果。
@@ -119,7 +148,7 @@ class NativeExecutor:
         if run is None or run.task is None:
             # 进程归原 Harness 所有。重启后无法确认副作用，不自动重做。
             return self._interrupted(job)
-        return run.task.result() if run.task.done() else run.snapshot
+        return run.task.result() if run.task.done() else run.current()
 
     @staticmethod
     def _interrupted(job: JobRequest) -> dict:
@@ -141,24 +170,47 @@ class NativeExecutor:
                     timeout=self.config.timeout_seconds, on_output=run.output,
                 )
                 return {**_finish(run.snapshot, result["status"], result), "log_tail": list(run.logs)}
-            async with asyncio.timeout(self.config.timeout_seconds):
-                output = await self.worker.run(job.kind, run.data)
-            # 校验成功后才交给队列，禁止子进程写入任务编号、权限、状态或任意原始日志。
+            assert self.uploads is not None
+            try:
+                files, cwd = await self.uploads.workspaces.local_task(job.owner, job.session_id, job.project)
+                data = run.data
+                # 旧任务只有自定义参数，保持标准输入兼容。新协议从持久化记录恢复文件引用。
+                if task := job.workspace_task:
+                    request = await task.prepare(files, self.uploads, job.id)
+                    data = self.worker.prepare(job.kind, request)
+            except WorkspaceError as exc:
+                return run.failed("input", str(exc))
+            except ValueError:
+                return run.failed("input", "任务文件参数无效或过长。")
+            seconds = self.config.task_timeouts.get(job.kind, self.config.timeout_seconds)
+            async with asyncio.timeout(seconds):
+                output = await self.worker.run(
+                    job.kind, data, cwd=cwd, on_output=run.output,
+                    on_progress=run.progress, on_stage=run.stage,
+                )
+            # 程序只声明结果路径，文件引用必须由调度器核验后生成。
             reply = TaskResult.model_validate_json(output)
-            if reply.result is None or "artifacts" in reply.result:
-                raise ValueError("本机任务必须返回结果对象，产物由项目服务登记。")
+            if reply.result is None or {"artifacts", "outputs"} & reply.result.keys():
+                raise ValueError("结果不能自行登记文件。")
+            if reply.artifacts and (reply.outputs or not job.project):
+                raise ValueError("旧文本产物仅支持独立的项目回执。")
+            if "error_type" in reply.result:
+                if reply.result["error_type"] not in ("input", "dependency", "execution"):
+                    raise ValueError("本机程序返回了无效的错误类型。")
+                return _finish(run.current(), "failed", reply.result)
             return {
-                **run.snapshot, "state": "completed", "finished": time.time(),
+                **run.current(), "state": "completed", "finished": time.time(),
                 **reply.model_dump(exclude_unset=True),
             }
         except TimeoutError:
-            return _finish(run.snapshot, "timed_out", {"message": "本机任务超时。"})
+            return _finish(run.current(), "timed_out", {"message": "本机任务超时。"})
+        except FileNotFoundError:
+            return run.failed("dependency", "找不到已登记的本机程序，请检查安装路径。")
         except ValueError:
-            reason = "本机程序返回的任务结果不符合约定。"
+            return run.failed("execution", "本机程序返回的任务结果不符合约定。")
         except Exception as exc:
             logger.warning("Native Worker 任务 %s 失败 (%s)", run.snapshot["id"], type(exc).__name__)
-            reason = "本机 Worker 执行失败，请检查运行环境。"
-        return _finish(run.snapshot, "failed", {"message": reason})
+            return run.failed("execution", "本机 Worker 执行失败，请检查运行环境和任务日志。")
 
     async def cancel(self, job: JobRequest, *, discard: bool, submitting: bool) -> dict:
         """取消运行中的任务。若进程已经完成，保留它的真实终态。
@@ -175,8 +227,8 @@ class NativeExecutor:
             if not discard and not run.task.cancelled():
                 return run.task.result()
         previous = job.previous.model_dump(exclude_unset=True) if job.previous else {}
-        if run and run.logs:
-            previous["log_tail"] = list(run.logs)
+        if run:
+            previous.update(run.current())
         return _finish(previous, "cancelled", {"message": "已取消本机任务。"})
 
     async def logs(
@@ -187,12 +239,12 @@ class NativeExecutor:
         recent: bool,
         terminal: bool,
     ) -> dict:
-        """从持久化时间生成阶段日志，重启后游标和内容保持一致。"""
+        """读取运行日志或已持久化的尾部，旧任务按时间生成阶段日志。"""
         entries = []
         snapshot = job.previous
-        if job.kind == WINDOWS_COMMAND:
-            run = self._runs.get(job.id)
-            logs = list(run.logs) if run else (snapshot.log_tail or []) if snapshot else []
+        run = self._runs.get(job.id)
+        logs = list(run.logs) if run else (snapshot.log_tail or []) if snapshot else []
+        if logs or job.kind == WINDOWS_COMMAND:
             truncated = bool(logs and logs[0]["seq"] > after + 1)
             return {"entries": [entry for entry in logs if entry["seq"] > after], "truncated": truncated}
         if snapshot:

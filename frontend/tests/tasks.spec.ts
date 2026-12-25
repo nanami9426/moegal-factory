@@ -45,6 +45,32 @@ test("shows structured results and logs without assuming a shell command", async
   expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 })
 
+test("shows worker progress and distinguishes delivery failures from execution failures", async ({ page, history }) => {
+  const session = history.save("本机任务", "任务已提交")
+  const task: BackgroundTask = {
+    id: crypto.randomUUID(), kind: "test.process", execution_environment: "windows",
+    description: "处理素材", command: "", state: "running", created: 1, queued: false,
+    admitted: 2, started: 2, cancel_requested: false, result: null,
+    progress: 42, stage: { name: "检查", completed: 2, total: 5 },
+  }
+  session.turns[0].tasks = [task, {
+    ...task, id: crypto.randomUUID(), state: "failed", description: "导出模型",
+    result: { error_type: "delivery", message: "程序已完成，结果文件交付失败。", execution_completed: true },
+  }]
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
+  await page.goto("/c/" + session.session_id)
+  await expect(page.getByRole("button", { name: /处理素材.*运行中 42%/ })).toBeVisible()
+  await page.getByRole("button", { name: /当前聊天任务/ }).click()
+  const panel = page.getByRole("dialog", { name: "当前聊天任务" })
+  await panel.getByRole("button", { name: /处理素材.*检查 · 2\/5.*42%/ }).click()
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  await expect(detail.getByRole("progressbar", { name: "任务进度" })).toHaveAttribute("value", "42")
+  await expect(detail.getByText("检查 · 2/5")).toBeVisible()
+  await page.getByRole("button", { name: /导出模型.*交付失败/ }).click()
+  await expect(detail.getByText("程序已完成，结果文件交付失败。")).toBeVisible()
+  await expect(detail.getByRole("progressbar")).toHaveCount(0)
+})
+
 test("keeps background tasks between their introduction and the foreground fallback", async ({ page, history }) => {
   const session = history.save("测试长任务", "最终回复")
   const turn = session.turns[0]

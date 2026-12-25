@@ -17,6 +17,8 @@
 
 **所有登录用户都能选择本机 Windows。** 在装有 PowerShell 的 Windows 上运行 Harness 时，[Native Worker](native_worker/README.md) 直接以 Harness 的系统账号运行命令，没有沙箱隔离。这里的本机指运行 Harness 的电脑。
 
+本机普通聊天和项目都支持[登记专用处理程序](native_worker/README.md#登记本机程序)。程序可直接读取大文件，并把结果保存在指定的工作目录。通过聊天中的任务行或[任务详情](docs/frontend/tasks.md#查看进度和输出文件)查看进度、预览图片和文档、下载模型或定位文件。
+
 ## 项目文档
 
 

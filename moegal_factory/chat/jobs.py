@@ -17,6 +17,7 @@ from typing import Any, Callable, Awaitable, TYPE_CHECKING
 from ..environment import COMMAND_KINDS, ExecutionEnvironment, command_kind
 from ..jobs.executors import JobRequest
 from ..jobs.queue import ACTIVE, TERMINAL, JobQueue, request_from_row, task_view
+from ..jobs.results import check_task_json
 from ..harness.policy import ExecutionPaused, TaskWaitPart
 from .task_search import search_tasks
 
@@ -151,6 +152,9 @@ class RunJobs(AbstractCapability):
         kind: str,
         payload: dict[str, Any],
         description: str,
+        *,
+        inputs: list[dict[str, Any]] | None = None,
+        output_directory: str | None = None,
     ) -> dict:
         """供服务端的专用工具提交结构化任务，不向模型开放通用派发入口。
 
@@ -158,11 +162,24 @@ class RunJobs(AbstractCapability):
             kind: 工具指定的非命令任务类型。
             payload: 专用工具校验过的 JSON 参数。
             description: 给用户看的任务名称。
+            inputs: 输入文件引用，指定后启用工作区文件协议。上传原件使用 upload_id。
+            output_directory: 结果文件相对目录，空字符串为工作区根。
         """
         if kind in COMMAND_KINDS:
             return {"error": "命令只能通过当前环境的命令工具提交。"}
         if not description.strip() or "\x00" in description or not isinstance(payload, dict):
             return {"error": "请提供有效的任务参数和名称。"}
+        if inputs is not None or output_directory is not None:
+            payload = {
+                "workspace_task": {
+                    "parameters": payload, "inputs": inputs if inputs is not None else [],
+                    "output_directory": output_directory if output_directory is not None else "",
+                },
+            }
+        try:
+            check_task_json(payload)
+        except ValueError as exc:
+            return {"error": str(exc)}
         return await self._submit(kind, payload, description)
 
     async def _submit(self, kind: str, payload: dict[str, Any], description: str) -> dict:
@@ -209,6 +226,7 @@ class RunJobs(AbstractCapability):
             item = {k: task[k] for k in (
                 "id", "description", "created", "started", "state", "execution_environment", "cancel_requested",
             )}
+            item.update({k: task[k] for k in ("progress", "stage") if k in task})
             if task["started"]:
                 item["elapsed_seconds"] = max(0, int(time.time() - task["started"]))
                 try:
@@ -219,7 +237,8 @@ class RunJobs(AbstractCapability):
             group = {"submitting": "等待提交确认", "queued": "排队中"}.get(task["state"], "执行中")
             groups[group].append(item)
         # elapsed_seconds 不是任务进展；状态或新日志才会重置等待计数。
-        signature = tuple((item["id"], item["state"], item["cancel_requested"], item.get("recent_output", []))
+        signature = tuple((item["id"], item["state"], item["cancel_requested"], item.get("recent_output", []),
+                           item.get("progress"), item.get("stage"))
                           for group in groups.values() for item in group)
         self.list_count = self.list_count + 1 if signature == self.list_signature else 1
         self.list_signature = signature
@@ -248,6 +267,7 @@ class RunJobs(AbstractCapability):
         result = {k: task[k] for k in (
             "id", "description", "state", "execution_environment", "cancel_requested", "ended_by", "ended_by_user", "result",
         )}
+        result.update({k: task[k] for k in ("progress", "stage") if k in task})
         if task["state"] in TERMINAL:
             self.waiting.discard(job_id)
             self.seen[job_id] = 2
@@ -286,8 +306,10 @@ class RunJobs(AbstractCapability):
                         "next_after": entries[-1]["seq"] if len(entries) < len(logs["entries"]) else None}
             row = await self.queue.scoped(self.owner, self.key, job_id)
             state, count = self.poll_counts.get(job_id, (None, 0))
-            count = count + 1 if state == row["state"] else 1
-            self.poll_counts[job_id] = row["state"], count
+            snapshot = json.loads(row["snapshot"])
+            signature = (row["state"], snapshot.get("progress"), snapshot.get("stage"))
+            count = count + 1 if state == signature else 1
+            self.poll_counts[job_id] = signature, count
             if row["state"] in ACTIVE and (wait or count >= 3):
                 row = await self.queue.wait_terminal(self.owner, self.key, job_id, max(1, min(60, timeout_seconds)))
                 if row["state"] in ACTIVE:

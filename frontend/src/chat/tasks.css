@@ -39,6 +39,27 @@
 .task-location { flex: none; margin-left: auto; color: #756d79; }
 .task-location svg { width: .95rem; height: .95rem; }
 .task-environment { color: #59525d; font-size: .82rem; }
+.task-stage, .task-percent { color: #674e76; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.task-stage { display: grid; gap: .3rem; overflow-wrap: anywhere; }
+.task-stage progress { width: 100%; height: .55rem; accent-color: var(--plum); }
+.task-activity-link + .task-stage { margin: 0 0 .4rem 1.95rem; }
+.task-review {
+  padding: .5rem .7rem; border-radius: .5rem; color: #835328; background: #fcf4e7;
+  overflow-wrap: anywhere; font-size: .82rem;
+}
+.thread-content .task-review, .thread-content .task-files { margin: .2rem 0 .5rem 1.6rem; }
+.task-files-toggle { display: flex; align-items: center; gap: .3rem; padding: .25rem; color: var(--plum); font-size: .83rem; }
+.task-files-toggle svg { width: .9rem; height: .9rem; }
+.task-files-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.task-files li {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .1rem; border-top: 1px solid #ebe6ea;
+  font-size: .82rem; overflow-wrap: anywhere;
+}
+.task-files li > :is(span,.file-preview-trigger) { flex: 1; min-width: 0; padding: .45rem .3rem; }
+.task-files .file-preview-trigger { color: var(--plum); }
+.task-files .file-preview-trigger:hover { text-decoration: underline; }
+.task-files small, .task-files li > p { display: block; font-size: .75rem; color: #746c76; }
+.task-files li > p { width: 100%; margin: 0 .3rem .45rem; color: #884927; }
 
 .task-dot { flex: none; height: .4rem; width: .4rem; border-radius: 50%; background: var(--task-color); }
 [data-tone=active] { --task-color: #745489; }

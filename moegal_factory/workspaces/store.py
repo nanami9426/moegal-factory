@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 import asyncpg
@@ -9,6 +10,7 @@ from pydantic import BaseModel
 from filesystem_service.contracts import WorkspaceError
 from ..environment import ExecutionEnvironment, selected_environment
 from .client import WorkspaceFiles, workspace_client
+from .local import LocalClient
 
 
 class Workspace(BaseModel):
@@ -24,7 +26,7 @@ async def register_session_directory(
     session: str,
     environment: ExecutionEnvironment,
 ) -> None:
-    """在已持有会话事务锁时登记目录，覆盖附件、命令和文件工具三个入口。
+    """在已持有会话事务锁时登记附件、命令、任务和文件工具使用的目录。
 
     Args:
         db: 已检查会话未删除的数据库连接。
@@ -146,6 +148,48 @@ class Workspaces:
 
     async def open(self, owner: str, workspace_id: UUID) -> WorkspaceFiles:
         return await self._files(owner, workspace_id, ("active",))
+
+    async def for_task(
+        self,
+        owner: str,
+        session: str,
+        project: str | None,
+        environment: ExecutionEnvironment,
+    ) -> WorkspaceFiles:
+        """按持久化任务的归属和位置打开工作区，不读取当前账号偏好。
+
+        Args:
+            owner: 提交任务的账号。
+            session: 普通聊天的工作区编号。
+            project: 项目聊天绑定的项目编号。
+            environment: 原任务执行位置。
+        """
+        if project:
+            files = await self.open(owner, UUID(project))
+            if files.execution_environment != environment:
+                raise WorkspaceError(409, "任务执行环境与项目位置不一致。")
+            return files
+        return self.session_files(owner, session, environment)
+
+    async def local_task(
+        self,
+        owner: str,
+        session: str,
+        project: str | None,
+    ) -> tuple[WorkspaceFiles, Path]:
+        """为 PowerShell 或登记程序准备同一个已鉴权的 Windows 工作目录。
+
+        Args:
+            owner: 提交任务的账号。
+            session: 提交时的会话编号。
+            project: 项目聊天的项目编号，普通聊天为空。
+        """
+        files = await self.for_task(owner, session, project, "windows")
+        if not isinstance(files.client, LocalClient):
+            raise WorkspaceError(503, "本机工作区不可用。")
+        await files.prepare_session()
+        directory = await files.client.directory(files.kind, UUID(owner), files.workspace_id)
+        return files, directory
 
     def session_files(
         self,

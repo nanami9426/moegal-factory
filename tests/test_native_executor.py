@@ -5,6 +5,7 @@ import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
@@ -29,10 +30,14 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         program = Path(__file__).resolve().parent / "fixtures" / "native_task.py"
         self.config = Native(
             tasks={self.job.kind: (sys.executable, "-I", "-B", str(program))},
-            timeout_seconds=1,
+            timeout_seconds=30,
+            task_timeouts={self.job.kind: 1},
         )
         self.worker = NativeWorker(self.config.tasks)
-        self.executor = NativeExecutor(self.config, self.worker)
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.uploads = Mock()
+        self.uploads.workspaces.local_task = AsyncMock(return_value=(Mock(), self.directory))
+        self.executor = NativeExecutor(self.config, self.worker, uploads=self.uploads)
         self.addAsyncCleanup(self.executor.close)
 
     async def test_program_registration_requires_fixed_paths_and_reserves_shells(self) -> None:
@@ -43,6 +48,11 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(tasks=tasks), self.assertRaises(ValidationError):
                 Native(tasks=tasks)
+        for timeouts in ({"other": 1}, {self.job.kind: 0}, {self.job.kind: True}):
+            with self.subTest(timeouts=timeouts), self.assertRaises(ValidationError):
+                Native(tasks=self.config.tasks, task_timeouts=timeouts)
+        settings = Native(tasks=self.config.tasks, task_timeouts={self.job.kind: 7200})
+        self.assertEqual(settings.task_timeouts[self.job.kind], 7200)
 
     async def test_windows_commands_support_ordinary_chats_for_each_account(self) -> None:
         windows = Mock(spec=WindowsCommands)
@@ -65,7 +75,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_waits_for_commit_and_does_not_restart_on_duplicate_receipts(self) -> None:
         for change in (
-            {"project": None}, {"kind": "shell"}, {"kind": "missing"},
+            {"session_id": "invalid"}, {"kind": "shell"}, {"kind": "missing"},
             {"payload": {"data": "a" * MAX_REQUEST}},
         ):
             with self.assertRaises(JobRejected):
@@ -83,12 +93,16 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status["result"], {"ok": True})
             self.assertEqual(await self.executor.status(self.job), status)
             run.assert_awaited_once()
+            self.assertEqual(run.await_args.kwargs["cwd"], self.directory)
 
     async def test_rejects_invalid_or_forged_receipts(self) -> None:
         for output in (
             b"not-json", b'{"result":{},"state":"completed"}', b'{"result":{"artifacts":[]}}',
             b'{"result":{"bad":"\\u0000"}}', b'{"result":{"bad":NaN}}',
             b'{"result":{},"artifacts":[{"name":"../a","content":"x"}]}',
+            b'{"result":{"outputs":[{"path":"fake.glb"}]}}',
+            b'{"result":{},"outputs":[{"path":"fake.glb","size":5}]}',
+            b'{"result":{},"outputs":[{"path":"fake.glb","role":"bad\\u0000"}]}',
         ):
             with self.subTest(output=output), patch.object(self.worker, "run", return_value=output):
                 await self.executor.submit(self.job)
@@ -117,6 +131,26 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.02)
         self.assertEqual(snapshot["state"], "timed_out")
         self.assertIsNotNone(process.returncode)
+
+    async def test_dependency_and_process_failures_never_publish_results(self) -> None:
+        for error, category in ((FileNotFoundError(), "dependency"), (RuntimeError(), "execution")):
+            with self.subTest(category=category), patch.object(self.worker, "run", side_effect=error):
+                await self.executor.submit(self.job)
+                self.executor.committed(self.job.id, "running")
+                await asyncio.sleep(0)
+                status = await self.executor.status(self.job)
+                self.assertEqual(status["state"], "failed")
+                self.assertEqual(status["result"]["error_type"], category)
+                self.executor.committed(self.job.id, "failed")
+        failure = b'{"result":{"error_type":"input","message":"bad model"},"outputs":[{"path":"incomplete"}]}'
+        with patch.object(self.worker, "run", return_value=failure):
+            await self.executor.submit(self.job)
+            self.executor.committed(self.job.id, "running")
+            await asyncio.sleep(0)
+            status = await self.executor.status(self.job)
+            self.assertEqual(status["state"], "failed")
+            self.assertEqual(status["result"], {"error_type": "input", "message": "bad model"})
+            self.assertNotIn("outputs", status)
 
     async def test_all_executors_share_the_project_output_contract(self) -> None:
         output = ExecutorSnapshot.model_validate({

@@ -11,11 +11,12 @@ from weakref import WeakValueDictionary
 import asyncpg
 from fastapi import HTTPException
 
+from filesystem_service.contracts import WorkspaceError
 from ..environment import COMMAND_KINDS, ExecutionEnvironment, backend_environment
 from ..workspaces.store import Workspaces, register_session_directory
 from .executors import ExecutorSnapshot, ExecutorUnavailable, JobRejected, JobRequest
 from .registry import ExecutorRegistry
-from .results import publish
+from .results import publish, verify_outputs
 
 ACTIVE = {"submitting", "queued", "starting", "running"}
 TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
@@ -60,6 +61,7 @@ def task_view(row: asyncpg.Record) -> dict:
         "queued_at": snapshot.get("created") if snapshot.get("queued") else None,
         "admitted": snapshot.get("admitted"),
         "started": snapshot.get("started"),
+        **{key: snapshot[key] for key in ("progress", "stage") if key in snapshot},
         "list_hidden": row["list_hidden"],
         "ended_by": ended_by,
         "ended_by_user": ended_by == "user",
@@ -77,7 +79,7 @@ class JobQueue:
         notify: 任务状态变化时通知对应会话。
         notice_position: 获取终态通知在对话中的显示位置。
         on_terminal: 任务首次进入终态后的轨迹回调。
-        workspaces: 接收执行器显式返回的项目产物。
+        workspaces: 核实工作区文件引用并保存旧项目文本产物。
     """
 
     def __init__(
@@ -164,7 +166,7 @@ class JobQueue:
                     raise HTTPException(410, "项目已删除。")
                 if location != environment:
                     raise HTTPException(409, "任务执行环境与项目位置不一致。")
-            elif shell:
+            elif shell or backend == "native":
                 # 后台任务即使从未上传过附件，也会单独创建持久化工作区。
                 await register_session_directory(db, owner, key, environment)
             await db.execute(
@@ -203,7 +205,31 @@ class JobQueue:
             raise ValueError("无效的执行器状态。")
         if response.id is not None and response.id != request.id:
             raise ValueError("执行器返回了其他任务的回执。")
-        snapshot = response.model_dump(exclude_unset=True, exclude={"artifacts"})
+        snapshot = response.model_dump(exclude_unset=True, exclude={"artifacts", "outputs"})
+        result = response.result or {}
+        # 任意执行器都只能声明输出，不能绕过工作区校验伪造已核实的引用。
+        if "outputs" in result or (response.outputs and response.artifacts):
+            snapshot.update(state="failed", result={
+                "message": "执行器返回了无效的文件声明。", "error_type": "execution",
+            })
+            return snapshot
+        if response.outputs and response.state == "completed" and not row["discarded"]:
+            try:
+                if not self.workspaces:
+                    raise WorkspaceError(503, "任务工作区不可用。")
+                files = await self.workspaces.for_task(
+                    request.owner, request.session_id, request.project, backend_environment(row["backend"]),
+                )
+                task = request.workspace_task
+                outputs = await verify_outputs(files, response.outputs, task.output_directory if task else "")
+                snapshot["result"] = {**result, "outputs": outputs}
+            except WorkspaceError as exc:
+                # 已退出的进程不能因交付失败而重新启动，也不登记部分结果。
+                snapshot.update(state="failed", result={
+                    **result, "error_type": "delivery", "execution_completed": True,
+                    "message": f"程序已完成，结果文件交付失败。{exc}",
+                })
+            return snapshot
         if response.artifacts and response.state == "completed" and not row["discarded"]:
             snapshot["result"] = await publish(
                 self.workspaces, request.owner, request.project, request.id, response,

@@ -2,6 +2,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -126,6 +127,7 @@ class Native(BaseModel):
         timeout_seconds: 单个本机后台进程的运行时限。
         max_concurrency: 最多同时运行的本机后台任务数量。
         tasks: 管理员登记的任务类型及对应的固定程序和参数。
+        task_timeouts: 按已登记任务类型覆盖运行时限，单位为秒。
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -133,11 +135,14 @@ class Native(BaseModel):
     timeout_seconds: int = Field(default=600, ge=1, le=600)
     max_concurrency: int = Field(default=1, ge=1, le=4)
     tasks: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    task_timeouts: dict[str, Annotated[int, Field(strict=True, ge=1)]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_registration(self) -> "Native":
         if not self.workspace_root.is_absolute():
             self.workspace_root = ROOT / self.workspace_root
+        if self.task_timeouts.keys() - self.tasks.keys():
+            raise ValueError("只能为已登记的本机程序设置独立时限。")
         for kind, argv in self.tasks.items():
             if kind in {"shell", "windows.shell"} or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", kind):
                 raise ValueError("本机任务类型无效，命令类型由系统管理。")

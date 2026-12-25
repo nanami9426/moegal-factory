@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Cloud, ListChecks, Monitor, X } from "lucide
 
 import { executionNames } from "@/auth/session"
 import type { BackgroundTask } from "./session"
-import { isActiveTask, taskTone } from "./task-activity"
+import { isActiveTask, stageLabel, taskTone } from "./task-activity"
 import type { TaskAction } from "./task-action-dialog"
 import "./tasks.css"
 
@@ -22,7 +22,10 @@ function TaskRows({ tasks, onSelect, onAction }: TaskListActions & { tasks: Back
     return <li key={task.id}>
       <button type="button" className="task-row-open" onClick={() => onSelect(task.id)}>
         <span className="task-dot" data-tone={taskTone(task)} aria-hidden="true" />
-        <span className="task-name">{task.description}</span>
+        <span className="task-name">{task.description}
+          {active && task.stage && <small className="task-stage">{stageLabel(task)}</small>}
+        </span>
+        {active && task.progress != null && <span className="task-percent">{task.progress}%</span>}
         <span className="task-location" title={executionNames[task.execution_environment ?? "sandbox"]} aria-hidden="true">
           <EnvironmentIcon />
         </span>

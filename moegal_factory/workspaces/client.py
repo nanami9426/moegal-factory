@@ -105,6 +105,8 @@ class WorkspaceFiles:
                 response = await self.client.send(request, stream=True)
             else:
                 response = await self.client.request(method, url, **kwargs)
+        except httpx.InvalidURL:
+            raise WorkspaceError(422, "工作区路径过长或格式无效。") from None
         except httpx.RequestError:
             raise WorkspaceError(503, "暂时无法访问工作区。") from None
         if not response.is_success and not (stream and response.status_code == 416):
@@ -147,6 +149,7 @@ class WorkspaceFiles:
         method: str = "GET",
         headers: dict[str, str] | None = None,
         preview: bool = False,
+        version: str | None = None,
     ) -> httpx.Response:
         """返回未缓存的文件响应，调用方在传输结束或取消时负责关闭。
 
@@ -155,17 +158,23 @@ class WorkspaceFiles:
             method: GET 或 HEAD。
             headers: Range 和 If-Range 请求头。
             preview: 是否限制本次传输的字节数。
+            version: 任务记录保存的文件版本，指定时核对实际打开的句柄。
         """
         self._check_binary_path(path)
         if isinstance(self.client, LocalClient):
-            return await self.client.download(
+            response = await self.client.download(
                 self.kind, UUID(self.owner), self.workspace_id, path,
                 original=False, method=method, headers=headers, preview=preview,
             )
-        return await self.request(
-            method, "/download", params={"path": path, "preview": preview},
-            headers=headers, stream=True, timeout=120,
-        )
+        else:
+            response = await self.request(
+                method, "/download", params={"path": path, "preview": preview},
+                headers=headers, stream=True, timeout=120,
+            )
+        if version is not None and response.headers.get("ETag") != f'"{version}"':
+            await response.aclose()
+            raise WorkspaceError(409, "任务文件已更新，请在工作区查看当前版本。")
+        return response
 
     async def read_binary(self, path: str, offset: int = 0, length: int = 256) -> bytes:
         """只取模型需要检查的一小段。大文件处理程序应直接使用路径或下载流。

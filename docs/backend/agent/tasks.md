@@ -48,7 +48,36 @@ Agent 把耗时命令交给所选环境的执行器后，可以继续处理当�
 
 [JobQueue](../../../moegal_factory/jobs/queue.py) 负责登记、路由和持久化。服务端工具调用 `RunJobs.submit_task(kind, payload, description)` 时，注册表核对任务类型和本轮环境，调度器检查会话、项目归属及任务位置是否与项目一致。注册执行器不会自动向模型添加工具。
 
-所有执行器通过 [ExecutorSnapshot](../../../moegal_factory/jobs/executors.py) 返回状态，结果沿用 [TaskResult](../../../moegal_factory/jobs/results.py) 的两个字段。`result` 是结构化数据，`artifacts` 是可选的项目文本产物。例如下面的回执包含一个待保存的文件。
+本机普通聊天和项目共用[文件任务接口](../../../moegal_factory/workspaces/tasks.py)。在服务端工具中，可把一个任务已经核验的输出直接交给下一项任务。
+
+```python
+previous = await jobs.get_task_result(job_id)
+if previous["state"] == "completed" and previous["result"].get("outputs"):
+    model = previous["result"]["outputs"][0]
+    await jobs.submit_task(
+        "example.task", {"quality": "high"}, "继续处理",
+        inputs=[model], output_directory="角色/导出",
+    )
+```
+
+输入原件用 `{"upload_id": "附件 ID"}`。普通文件用工作区相对路径，可带文件版本。程序启动前核对原件归属和输入版本，按需创建普通输出目录，保留原来的工作区与执行环境。传入上一步的完整引用时，即使文件被同名替换也会拒绝处理。大文件由程序直接在磁盘读写，不经模型和任务数据库传输。
+
+执行器通过 [ExecutorSnapshot](../../../moegal_factory/jobs/executors.py) 返回状态。运行中的快照可以附带 `progress` 百分比和 `stage` 阶段信息，`list_tasks` 和 `get_task_result` 都能读取。成功时 [TaskResult](../../../moegal_factory/jobs/results.py) 的 `result` 保存结构化数据，`outputs` 声明工作区文件。以下是专用程序的回执。
+
+```json
+{
+  "result": {"needs_review": true, "warnings": ["请复核朝向。"]},
+  "outputs": [{"path": "角色/导出/head.glb", "role": "model"}]
+}
+```
+
+调度器在原工作区核验全部声明。只有指定目录内的普通文件才能进入快照。最终的 `result.outputs` 保存路径、用途、字节数 `size`、媒体类型 `media_type` 和版本 `version`。缺失、越界或重复的文件会导致 `state=failed`、`result.error_type=delivery` 和 `result.execution_completed=true`，不会把部分结果交给下一项任务。程序写入的文件留在工作区，隐藏任务也不会删除文件。
+
+[任务面板](../../frontend/tasks.md#查看进度和输出文件)、Agent 查询和自动续答使用同一份快照。文件移动或删除后原路径失效，历史记录保留。删除普通聊天会清理该聊天的工作区，删除项目中的一条聊天仍保留共享文件，删除项目才清理整个项目。参见 [Native Worker 进程协议](../../../native_worker/README.md#专用程序的进程协议)和[大文件与跨任务复用测试](../../../tests/test_native_assets.py)。
+
+### 兼容旧项目文本产物
+
+旧项目程序可以继续返回 `artifacts`。例如下面的执行器回执包含一个待保存的文本文件。
 
 ```json
 {
@@ -60,7 +89,7 @@ Agent 把耗时命令交给所选环境的执行器后，可以继续处理当�
 
 调度器只在成功完成时处理显式产物。它校验项目归属，经文件服务新建 `artifacts/<任务 ID>/out.txt`。重试遇到相同内容时复用已有版本，不覆盖用户的改动。任务快照中的 `result.artifacts` 只包含已确认的 `path` 和 `version`，写入未确认时另有 `result.artifact_error`。没有声明产物时不会自动创建文件。沙箱命令仍可以直接操作挂载的项目卷。
 
-[任务面板](../../frontend/tasks.md)和 `get_task_result` 读取同一份快照，自动续答也使用这份结果。参见 [Native Worker 进程协议](../../../native_worker/README.md)及[端到端测试](../../../tests/test_native_flow.py)。
+新文件任务只需使用 `outputs`，不会创建固定的 `artifacts` 文件夹。旧回执的重试与冲突行为见[端到端测试](../../../tests/test_native_flow.py)。
 
 ## 从提交到自动续答
 
@@ -100,7 +129,7 @@ Agent 把耗时命令交给所选环境的执行器后，可以继续处理当�
 先[配置独立测试库](../../operations/deployment.md#开发验证)。在仓库根目录执行以下命令。
 
 ```sh
-uv run --locked python -m unittest tests.test_job_executors tests.test_background_jobs tests.test_execution_environment tests.test_native_flow
+uv run --locked python -m unittest tests.test_job_executors tests.test_background_jobs tests.test_execution_environment tests.test_native_flow tests.test_native_assets
 ```
 
 [沙箱路由测试](../../../tests/test_background_jobs.py) 让模型切换环境后取消旧预览，核对新预览能拿到名额，旧预览的结果只送达一次。[执行器测试](../../../tests/test_job_executors.py) 覆盖跨账号或跨会话拒绝、取消时恰好完成、执行器离线和重启恢复。[本机任务测试](../../../tests/test_native_flow.py) 验证取消排队项和运行中的进程。[执行环境测试](../../../tests/test_execution_environment.py) 在 Windows 上用真实 PowerShell 和模拟沙箱验证命令分发、前后台共享目录、任务卡片和排队后的环境选择。

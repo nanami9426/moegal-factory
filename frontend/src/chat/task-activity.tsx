@@ -3,6 +3,7 @@ import { Ban, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleStop, 
 
 import { executionNames, useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask } from "./session"
+import { TaskResult } from "./task-result"
 
 const labels = {
   submitting: "等待确认", queued: "正在排队", starting: "已提交", running: "运行中",
@@ -29,9 +30,16 @@ export function taskLabel(task: BackgroundTask) {
     if (task.ended_by === "user" || task.ended_by_user) return "已由你结束"
   }
   if (task.cancel_requested && isActiveTask(task)) return "正在结束"
+  if (task.state === "running" && task.progress != null) return "运行中 " + task.progress + "%"
+  if (task.state === "failed" && !isShellTask(task) && task.result?.error_type === "delivery") return "交付失败"
   return task.state === "failed" && (task.result?.phase === "submit" ||
     (isShellTask(task) && !task.result?.phase && task.admitted == null && !task.queued))
     ? "提交失败" : labels[task.state]
+}
+
+export function stageLabel(task: BackgroundTask): string {
+  const stage = task.stage
+  return stage ? stage.name + " · " + stage.completed + "/" + stage.total : ""
 }
 
 export function taskTone(task: BackgroundTask) {
@@ -90,6 +98,10 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
   })
   return <div className="task-details">
     <p className="task-environment">执行环境 · {executionNames[task.execution_environment ?? "sandbox"]}</p>
+    {active && (task.stage || task.progress != null) && <div className="task-stage">
+      {stageLabel(task)}
+      {task.progress != null && <progress aria-label="任务进度" value={task.progress} max={100} />}
+    </div>}
     <section>
       <h4>{shell ? "命令" : "任务类型"}</h4>
       <pre className="task-command">{shell ? task.command : task.kind}</pre>
@@ -105,10 +117,7 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
         {typeof result?.exit_code === "number" && <li>退出码 {result.exit_code}</li>}
       </ul>
     </section>
-    {!shell && task.result && <section>
-      <h4>任务结果</h4>
-      <pre className="task-log" aria-label="任务结果">{JSON.stringify(task.result, null, 2)}</pre>
-    </section>}
+    {!shell && <TaskResult task={task} />}
     {(shell || active || output || truncated || logError) && <section>
       <h4>{shell ? "原始输出" : "日志"}</h4>
       {output && <pre className="task-log" aria-label="任务日志">{output}</pre>}
@@ -127,12 +136,16 @@ export function TaskDetails({ task, sessionId }: TaskProps) {
 
 export function TaskActivity({ task, onShow }: { task: BackgroundTask; onShow: (id: string) => void }) {
   const Icon = task.cancel_requested && isActiveTask(task) ? CircleStop : taskIcons[task.state]
-  return <button type="button" className="task-activity-link" data-tone={taskTone(task)} onClick={() => onShow(task.id)}>
-    <Icon className={Icon === LoaderCircle ? "command-icon spinner" : "command-icon"} aria-hidden="true" />
-    <span className="command-preview">{task.description}</span>
-    <span className="command-status">{taskLabel(task)}</span>
-    <ChevronRight className="command-chevron" aria-hidden="true" />
-  </button>
+  return <>
+    <button type="button" className="task-activity-link" data-tone={taskTone(task)} onClick={() => onShow(task.id)}>
+      <Icon className={Icon === LoaderCircle ? "command-icon spinner" : "command-icon"} aria-hidden="true" />
+      <span className="command-preview">{task.description}</span>
+      <span className="command-status">{taskLabel(task)}</span>
+      <ChevronRight className="command-chevron" aria-hidden="true" />
+    </button>
+    {task.stage && isActiveTask(task) && <p className="task-stage">{stageLabel(task)}</p>}
+    {!isShellTask(task) && <TaskResult task={task} compact />}
+  </>
 }
 
 const taskIcons = {

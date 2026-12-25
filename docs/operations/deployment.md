@@ -42,7 +42,7 @@ Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目�
 | `[filesystem]` | 云端工作区和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
 | `[sandbox]` | `enabled` 控制云端沙箱连接，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
-| `[native]`、`[native.tasks]` | `workspace_root` 指定 Windows 命令目录根路径，`timeout_seconds` 和 `max_concurrency` 设置本机后台任务时限和并发数。可选登记专用程序，默认任务表为空。[配置与进程验证](../../native_worker/README.md) |
+| `[native]`、`[native.tasks]`、`[native.task_timeouts]` | `workspace_root` 指定 Windows 工作区根目录，`timeout_seconds` 和 `max_concurrency` 设置默认运行时限和并发数。专用程序默认未登记，可按已登记的任务类型单独设置运行秒数。[配置与进程验证](../../native_worker/README.md#登记本机程序) |
 | `[ssh]`、`.local/ssh/` | SSH 主机、账号、各服务的远端端口、转发私钥和可信主机公钥。 |
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |

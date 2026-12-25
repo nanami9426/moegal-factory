@@ -45,6 +45,8 @@ Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命�
 | `GET /download?path=角色/head.glb` | 下载原始字节。带 `Range: bytes=0-11` 时仅返回 GLB 的 12 字节文件头。 |
 | `GET /image?path=贴图/face.png` | 复用[附件图片校验和缩放](../../../filesystem_service/images.py)，最长边 2048 像素。 |
 
+[任务输出](../agent/tasks.md#统一任务结果与项目产物)的预览和下载会在 `/image` 或 `/download` 上附加 `version` 参数。用 `/file-info` 返回的版本下载后，修改文件，再用原版本请求，接口返回 409。即使文件在面板核对版本后被替换，[文件客户端](../../../moegal_factory/workspaces/client.py)也会检查实际打开的文件响应头。未指定版本时读取当前文件。
+
 [下载链路](../../../moegal_factory/workspaces/transfer.py)按 64 KiB 分块。云端从 [Filesystem](../../../filesystem_service/binary.py) 转发响应，本机直接读已经打开并校验的句柄。浏览器关闭连接会释放资源。续传时同时发送 `Range` 和上次取得的 `If-Range` 版本。有效范围返回 206，版本变化时返回 200 并从头传输，越界或多个区间返回 416。上传原件的[附件下载接口](uploads.md)也支持这些请求头。
 
 [预览组件](../../../frontend/src/workspaces/file-preview.tsx)与聊天附件共用。文本最多展示前 1 MiB，PDF 和 Office 等预览在浏览器内完成。带 `preview=true` 的请求每次最多传输 32 MiB，完整下载没有这个限制。GLB、BLEND 等文件可直接下载，浏览目录时不会预先下载模型。

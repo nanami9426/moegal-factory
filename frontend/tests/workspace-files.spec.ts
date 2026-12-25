@@ -21,6 +21,131 @@ async function openFiles(page: Page, id: string) {
   return page.getByRole("dialog", { name: "本对话文件" })
 }
 
+test("resolves task outputs by environment and version from chat and task details", async ({ page, history }) => {
+  const chat = history.save("导出结果", "见任务输出")
+  const base = "/sessions/" + chat.session_id
+  const model = entry("角色/成品/角色 #1.glb", 3 * 1024 ** 3)
+  const image = entry("角色/成品/预览.png", 500)
+  const report = entry("角色/成品/报告.txt", 14)
+  const files = [model, image, report]
+  chat.turns[0].tasks = [{
+    id: crypto.randomUUID(), execution_environment: "windows", kind: "test.process", description: "生成模型",
+    command: "", state: "completed", created: 1, queued: false, admitted: 2, started: 3, cancel_requested: false,
+    result: {
+      outputs: files.map(({ path, size, version }) => ({ path, size, version })),
+      needs_review: true, warnings: ["请核对模型尺寸"], meshes: 3,
+    },
+  }]
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
+  const queries: string[] = []
+  let changed = false
+  await page.route(base + "/file-info?**", route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get("execution_environment")).toBe("windows")
+    const path = params.get("path")!
+    queries.push(path)
+    if (changed && path === model.path) return route.fulfill({ status: 404 })
+    if (changed && path === report.path) return route.fulfill({ json: { ...report, version: "v2" } })
+    return route.fulfill({ json: files.find(item => item.path === path) ?? entry(path, null) })
+  })
+  await page.route(base + "/files?**", route => {
+    const path = new URL(route.request().url()).searchParams.get("path")
+    return route.fulfill({ json: path === "角色/成品" ? files : [] })
+  })
+  const bodies: string[] = []
+  await page.route(base + "/download?**", route => {
+    const params = new URL(route.request().url()).searchParams
+    bodies.push(params.get("path")!)
+    expect(params.get("preview")).toBe("true")
+    expect(params.get("version")).toBe("v1")
+    expect(params.get("execution_environment")).toBe("windows")
+    return route.fulfill({ body: "尺寸报告" })
+  })
+  await page.route(base + "/image?**", route => {
+    const params = new URL(route.request().url()).searchParams
+    bodies.push(params.get("path")!)
+    expect(params.get("version")).toBe("v1")
+    expect(params.get("execution_environment")).toBe("windows")
+    return route.fulfill({ status: 413, json: { detail: "图片像素数过大。" } })
+  })
+  await page.goto("/c/" + chat.session_id)
+  const thread = page.locator(".thread-content")
+  const expand = thread.getByRole("button", { name: "3 个输出文件" })
+  await expand.click()
+  await expect(thread).toContainText("请切回本机 Windows")
+  await expect(thread.getByRole("link", { name: /下载/ })).toHaveCount(0)
+  expect(queries).toEqual([])
+  await page.route("**/auth/execution-environment", route => route.fulfill({ json: {
+    environment: "windows", windows_available: true, sandbox_available: true,
+  } }))
+  await page.reload()
+  await expect(thread).toContainText("需要人工复核")
+  expect(queries).toEqual([])
+  await expand.click()
+  const download = thread.getByRole("link", { name: "下载 角色 #1.glb" })
+  await expect(download).toBeVisible()
+  const url = new URL((await download.getAttribute("href"))!, page.url())
+  expect(Object.fromEntries(url.searchParams)).toEqual({ path: model.path, version: "v1", execution_environment: "windows" })
+  expect(bodies).toEqual([])
+  await expect(thread.getByText("3.00 GiB")).toBeVisible()
+  await thread.getByRole("button", { name: "预览 " + report.path }).click()
+  await expect(page.getByRole("dialog", { name: report.name })).toContainText("尺寸报告")
+  await page.keyboard.press("Escape")
+  await thread.getByRole("button", { name: "定位 " + model.path }).click()
+  const panel = page.getByRole("dialog", { name: "本对话文件" })
+  await expect(panel.locator("[data-located]")).toContainText(model.name!)
+  await panel.getByRole("button", { name: "上一级目录" }).click()
+  await expect(panel.getByText("角色", { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "关闭本对话文件" }).click()
+  await thread.getByRole("button", { name: /生成模型.*已完成/ }).click()
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  await expect(detail.getByLabel("任务结果")).toHaveText(JSON.stringify({ meshes: 3 }, null, 2))
+  await expect(detail).toContainText("请核对模型尺寸")
+  await detail.getByRole("button", { name: "预览 " + image.path }).click()
+  await expect(page.getByRole("dialog", { name: image.name })).toContainText("图片像素数过大。")
+  await page.keyboard.press("Escape")
+  await detail.getByRole("button", { name: "定位 " + image.path }).click()
+  await expect(panel.locator("[data-located]")).toContainText(image.name!)
+  changed = true
+  await panel.getByRole("button", { name: "关闭本对话文件" }).click()
+  await expect(detail).toContainText("文件可能已移动或删除")
+  await expect(detail).toContainText("文件已更改")
+  await expect(download).toHaveCount(0)
+  await expect(detail.getByRole("button", { name: "预览 " + report.path })).toHaveCount(0)
+  expect([...new Set(bodies)]).toEqual([report.path, image.path])
+  await page.getByRole("button", { name: "查看本对话文件" }).click()
+  await expect(panel.getByText("对话根目录")).toBeVisible()
+})
+
+test("opens the original project for output files even when ordinary chat uses another environment", async ({ page, history }) => {
+  await page.setViewportSize({ width: 360, height: 780 })
+  const project = { id: crypto.randomUUID(), name: "建模", execution_environment: "windows" }
+  const base = "/workspaces/" + project.id
+  const chat = history.save("模型导出", "已完成")
+  Object.assign(chat, { workspace_id: project.id })
+  const file = entry("场景模型".repeat(12) + ".glb", 127)
+  chat.turns[0].tasks = [{
+    id: crypto.randomUUID(), execution_environment: "windows", kind: "test.process", description: "输出场景",
+    command: "", state: "completed", created: 1, queued: false, admitted: 2, started: 3, cancel_requested: false,
+    result: { outputs: [{ path: file.path, version: file.version, size: file.size, role: "model" }] },
+  }]
+  await page.route("/workspaces", route => route.fulfill({ json: [project] }))
+  await page.route(base + "/file-info?**", route => route.fulfill({ json: file }))
+  await page.route(base + "/files?**", route => route.fulfill({ json: [file] }))
+  await page.route("**/tasks/*/logs?*", route => route.fulfill({ json: { entries: [], truncated: false } }))
+  await page.goto("/g/" + project.id + "/c/" + chat.session_id)
+  await page.getByRole("button", { name: /输出场景.*已完成/ }).click()
+  const detail = page.getByRole("complementary", { name: "任务详情" })
+  const link = detail.getByRole("link", { name: "下载 " + file.name })
+  await expect(link).toBeInViewport({ ratio: 1 })
+  expect(new URL((await link.getAttribute("href"))!, page.url()).pathname).toBe(base + "/download")
+  await expect(detail.getByLabel("任务结果")).toHaveCount(0)
+  expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await detail.getByRole("button", { name: "定位 " + file.path }).click()
+  const panel = page.getByRole("dialog", { name: "项目文件" })
+  await expect(panel.locator("[data-located]")).toContainText(file.name!)
+})
+
 test("mobile lists file details without loading binaries and uses bounded image and text previews", async ({
   page, history,
 }) => {

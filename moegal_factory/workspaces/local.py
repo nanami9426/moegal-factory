@@ -1,6 +1,7 @@
 """本机工作区通过进程内文件服务读写。下载直接消费受检句柄，避免 ASGITransport 整包缓冲。"""
 
 import secrets
+import stat
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,7 +13,9 @@ from anyio import to_thread
 
 from filesystem_service.app import create_app
 from filesystem_service.binary import open_binary, prepare_download, read_chunks
-from filesystem_service.contracts import Kind
+from filesystem_service.contracts import Kind, WorkspaceError
+from filesystem_service.disk import file_errors, safe_stat
+from filesystem_service.disk_operations import ordinary_parts
 from filesystem_service.files import WorkspaceFiles
 from filesystem_service.local import LocalStorage
 from filesystem_service.uploads import open_local_upload
@@ -70,6 +73,27 @@ class LocalClient(httpx.AsyncClient):
         )
         self._storage = LocalStorage(root)
         self._workspace = workspace
+
+    async def directory(self, kind: Kind, owner: UUID, scope: UUID, output: str = "") -> Path:
+        """用文件服务的工作区锁检查本机目录及删除标记。
+
+        Args:
+            kind: 工作区类型。
+            owner: 已核对的账号编号。
+            scope: 已核对的项目或普通聊天编号。
+            output: 指定时仅在普通目录下按需创建任务输出目录。
+        """
+        def resolve() -> Path:
+            files = self._workspace(owner, scope, kind)
+            parts = ordinary_parts(output) if output else []
+            with files.locked(), file_errors(), files.target(parts, make_parents=bool(parts)) as path:
+                if parts:
+                    path.mkdir(exist_ok=True)
+                    if not stat.S_ISDIR(safe_stat(path).st_mode):
+                        raise WorkspaceError(409, "任务输出路径必须是目录。")
+                return path
+
+        return await to_thread.run_sync(resolve)
 
     async def download(
         self,

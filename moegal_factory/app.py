@@ -162,7 +162,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         if windows or settings.native.tasks or history:
             worker = NativeWorker(settings.native.tasks)
-            native = NativeExecutor(settings.native, worker, windows=windows)
+            native = NativeExecutor(
+                settings.native, worker, windows=windows, uploads=sessions.uploads if local else None,
+            )
             sessions.jobs.executors.register(
                 "native", native, kinds=native.kinds, allows=native.allows, committed=native.committed,
                 historical=frozenset(row["kind"] for row in history),

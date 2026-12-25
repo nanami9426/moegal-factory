@@ -11,6 +11,7 @@ from ..environment import ExecutionEnvironment
 from .client import WorkspaceFiles
 from .transfer import download_headers, relay_download
 from .upload_routes import image_preview
+from .uploads import read_image_bytes
 
 router = APIRouter(tags=["工作区文件"])
 
@@ -55,14 +56,23 @@ def bind(resource: str) -> None:
         return await files.file_info(path)
 
     @router.get(base + "/image", summary="预览工作区图片")
-    async def image(files: Files, path: str) -> Response:
+    async def image(files: Files, path: str, version: str | None = None) -> Response:
+        if version is not None:
+            source = await files.download(path, preview=True, version=version)
+            return await image_preview(await read_image_bytes(source), full=True)
         return await image_preview(await files.read_image(path), full=True)
 
     @router.head(base + "/download", summary="查询下载响应头")
     @router.get(base + "/download", summary="下载工作区文件，支持单段 Range")
-    async def download(files: Files, path: str, request: Request, preview: bool = False) -> Response:
+    async def download(
+        files: Files,
+        path: str,
+        request: Request,
+        preview: bool = False,
+        version: str | None = None,
+    ) -> Response:
         response = await files.download(
-            path, method=request.method, headers=download_headers(request), preview=preview,
+            path, method=request.method, headers=download_headers(request), preview=preview, version=version,
         )
         return relay_download(response, path.rsplit("/", 1)[-1])
 

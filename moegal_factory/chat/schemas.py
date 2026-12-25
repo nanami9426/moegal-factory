@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from ..environment import ExecutionEnvironment
+from ..jobs.executors import TaskStage
 from ..workspaces.uploads import UploadRef
 
 from ..harness.shell import Execution
@@ -43,6 +44,8 @@ class TaskNotice(BaseModel):
 
 
 class BackgroundTask(BaseModel):
+    progress: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    stage: TaskStage | None = Field(default=None, exclude_if=lambda value: value is None)
     execution_environment: ExecutionEnvironment = "sandbox"
     kind: str = "shell"
     list_hidden: bool = False

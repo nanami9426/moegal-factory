@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { createContext, useEffect, useMemo, useState } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import { ArrowUp, Download, FileText, Folder, FolderOpen, FolderPlus, Image, RefreshCw, X } from "lucide-react"
 import { executionNames, useAccount, type ExecutionEnvironment } from "../auth/session"
@@ -7,21 +7,32 @@ import { FileActionDialog, FileActions, type FileOperation } from "./file-action
 import { FilePreview } from "./file-preview"
 import { fileSize, previewFormat, usesImagePreview } from "./preview-formats"
 import { UploadManager, useTransfers } from "./uploads"
-import { fileError, listDirectory, workspaceUrl, type FileEntry, type WorkspaceUrl } from "./workspace-files"
+import {
+  fileError, fileInfo, listDirectory, parentPath, previewUrl, workspaceUrl, type FileEntry, type WorkspaceUrl,
+} from "./workspace-files"
 
 type Contents = { entries: FileEntry[] } | { content: string } | { error: string }
 
-export function FilePanel({ workspaceId, sessionId, name, environment, revision }: {
-  workspaceId: string | null
-  sessionId?: string | null
-  name: string
+export type FileTarget = { path: string; version: string; environment: ExecutionEnvironment }
+interface PanelLocation {
+  base: string
   environment?: ExecutionEnvironment
   revision: string
+  handle: Dialog.Handle<FileTarget>
+}
+export const FilePanelContext = createContext<PanelLocation | null>(null)
+
+export function FilePanel({ base, project, name, environment, revision, handle, onClose }: PanelLocation & {
+  project: boolean
+  name: string
+  onClose: () => void
 }) {
-  const title = workspaceId ? "项目文件" : "本对话文件"
-  const base = workspaceId ? "/workspaces/" + workspaceId : "/sessions/" + sessionId
+  const title = project ? "项目文件" : "本对话文件"
   const [open, setOpen] = useState(false)
-  return <Dialog.Root open={open} onOpenChange={setOpen}>
+  return <Dialog.Root handle={handle} open={open} onOpenChange={next => {
+    setOpen(next)
+    if (!next) onClose()
+  }}>{({ payload }) => <>
     <Dialog.Trigger className="rail-icon file-trigger" aria-label={"查看" + title} title={"查看" + title}><FolderOpen size={19} /></Dialog.Trigger>
     <Dialog.Portal><Dialog.Backdrop className="history-backdrop" />
       <Dialog.Popup className="project-files" aria-describedby={undefined}>
@@ -29,39 +40,51 @@ export function FilePanel({ workspaceId, sessionId, name, environment, revision 
           {environment && <span> · {executionNames[environment]}</span>}</div>
           <Dialog.Close className="rail-icon" aria-label={"关闭" + title}><X size={18} /></Dialog.Close>
         </header>
-        {open && (environment
-          ? <Browser key={base + "/" + environment} base={base} project={!!workspaceId}
+        {open && (environment && (!payload || payload.environment === environment)
+          ? <Browser key={base + "/" + environment} base={base} project={project} target={payload}
               environment={environment} revision={revision} />
-          : <div className="file-body"><p role="status">尚未确认工作区位置。</p></div>)}
+          : <div className="file-body"><p role="status">
+              {payload && environment ? "工作区位置已改变，请切回原环境。" : "尚未确认工作区位置。"}
+            </p></div>)}
       </Dialog.Popup>
     </Dialog.Portal>
-  </Dialog.Root>
+  </>}</Dialog.Root>
 }
 
-function Browser({ base, project, environment, revision }: {
+function Browser({ base, project, environment, revision, target }: {
   base: string
   project: boolean
   environment: ExecutionEnvironment
   revision: string
+  target?: FileTarget
 }) {
   const { request } = useAccount()
   const url = useMemo(() => workspaceUrl(base, project ? undefined : environment), [base, environment, project])
-  const [stack, setStack] = useState<FileEntry[]>([])
-  const current = stack.at(-1)
-  const path = current?.path ?? ""
+  // 从任务定位时只知道路径。按需读取当前目录权限，返回上级时再读取父目录。
+  const [stack, setStack] = useState<(FileEntry | string)[]>(() => {
+    const parts = target?.path.split("/").slice(0, -1) ?? []
+    return parts.map((_, index) => parts.slice(0, index + 1).join("/"))
+  })
+  const last = stack.at(-1)
+  const current = typeof last === "string" ? undefined : last
+  const path = typeof last === "string" ? last : last?.path ?? ""
   const [reload, setReload] = useState(0)
   const [data, setData] = useState<Contents | null>(null)
   const [operation, setOperation] = useState<FileOperation | null>(null)
   const [message, setMessage] = useState("")
   const refresh = () => setReload(value => value + 1)
   const transfers = useTransfers(base + "/files", { directory: path, environment, received: refresh })
-  const writable = !current || (current.role === "regular" && current.permissions.create)
+  const writable = !path || (current?.role === "regular" && current.permissions.create)
   useEffect(() => {
     const controller = new AbortController()
     const signal = controller.signal
     async function load(): Promise<void> {
       try {
-        if (current?.kind === "file") {
+        if (typeof last === "string") {
+          const directory = await fileInfo(request, url, path, signal)
+          if (directory.kind !== "directory") throw new Error("原目录已不存在。")
+          if (!signal.aborted) setStack(previous => [...previous.slice(0, -1), directory])
+        } else if (last?.kind === "file") {
           const response = await request(url("file", { path }), { signal, cache: "no-store" })
           if (!response.ok) throw new Error(await fileError(response, "暂时无法读取文件。"))
           const { content } = await response.json()
@@ -76,13 +99,15 @@ function Browser({ base, project, environment, revision }: {
     }
     void load()
     return () => controller.abort()
-  }, [request, url, project, path, current, revision, reload])
+  }, [request, url, project, path, last, revision, reload])
 
-  function navigate(next: FileEntry[]): void {
+  function navigate(next: (FileEntry | string)[]): void {
     setData(null)
     setMessage("")
     setStack(next)
   }
+  const locating = !!target && parentPath(target.path) === path && !!data && "entries" in data
+  const match = locating ? data.entries.find(entry => entry.path === target.path) : undefined
   return <>
     <div className="file-path">
       {path && <button className="rail-icon" aria-label="上一级目录"
@@ -98,6 +123,9 @@ function Browser({ base, project, environment, revision }: {
       {transfers.button}
     </div>}
     {transfers.status}
+    {locating && match?.version !== target.version && <p role="status" className="file-message">
+      {match ? "同名文件已更改，目录中显示的是当前版本。" : "原路径不存在，文件可能已移动或删除。"}
+    </p>}
     {message && <p role="status" className="file-message">{message}
       <button aria-label="关闭提示" onClick={() => setMessage("")}><X size={14} /></button></p>}
     <UploadManager base={base + "/uploads"} visible={!path} defaultExpanded={!project}
@@ -107,7 +135,7 @@ function Browser({ base, project, environment, revision }: {
       {!data ? <p role="status">正在读取…</p> : "error" in data ? <p role="alert">{data.error}</p>
         : "content" in data ? <pre aria-label="文件正文">{data.content}</pre>
         : data.entries.length ? <ul>{data.entries.map(entry =>
-          <FileRow key={entry.name} entry={entry} url={url} open={() => navigate([...stack, entry])}
+          <FileRow key={entry.name} entry={entry} url={url} located={entry === match} open={() => navigate([...stack, entry])}
             choose={setOperation} />)}</ul> : <p>{path ? "目录为空" : "暂无其他文件"}</p>}
     </div>
     {operation && <FileActionDialog operation={operation} url={url} onClose={result => {
@@ -117,7 +145,7 @@ function Browser({ base, project, environment, revision }: {
   </>
 }
 
-function DownloadLink({ entry, url }: { entry: FileEntry; url: WorkspaceUrl }) {
+export function DownloadLink({ entry, url }: { entry: FileEntry; url: WorkspaceUrl }) {
   return <a className="rail-icon" aria-label={"下载 " + entry.name} title="下载"
     download={entry.name} href={url("download", { path: entry.path })}><Download /></a>
 }
@@ -137,9 +165,14 @@ function details(entry: FileEntry): string {
     .filter(Boolean).join(" · ")
 }
 
-function FileRow({ entry, url, open, choose }: {
+function scrollIntoView(row: HTMLLIElement | null): void {
+  row?.scrollIntoView({ block: "nearest" })
+}
+
+function FileRow({ entry, url, open, choose, located }: {
   entry: FileEntry
   url: WorkspaceUrl
+  located: boolean
   open: () => void
   choose: (operation: FileOperation) => void
 }) {
@@ -150,17 +183,16 @@ function FileRow({ entry, url, open, choose }: {
   const inline = directory || (!image && (entry.size ?? 0) <= 256 * 1024 &&
     (format.kind === "text" || (format.kind === "unsupported" && (!entry.name.includes(".") || entry.media_type?.startsWith("text/")))))
   const Icon = directory ? Folder : image || format.kind === "image" ? Image : FileText
-  const preview = image ? url("image", { path: entry.path }) : url("download", { path: entry.path, preview: "true" })
   const meta = details(entry)
   const title = <>
     <Icon size={17} />
     <span>{entry.name}<small title={entry.media_type ?? undefined}>{meta}</small></span>
   </>
-  return <li className="file-row">
+  return <li className="file-row" data-located={located || undefined} ref={located ? scrollIntoView : undefined}>
     {inline || !entry.permissions.read
       ? <button className="file-name" aria-label={entry.name} aria-description={meta}
           disabled={!entry.permissions.read} onClick={open}>{title}</button>
-      : <FilePreview file={entry} label={entry.name} endpoint={preview} original={false}>{title}</FilePreview>}
+      : <FilePreview file={entry} label={entry.name} endpoint={previewUrl(url, entry)} original={false}>{title}</FilePreview>}
     {entry.permissions.download && <DownloadLink entry={entry} url={url} />}
     <FileActions entry={entry} choose={choose} />
   </li>

@@ -13,7 +13,7 @@ flowchart LR
         API -->|"文件面板与上传"| Files["Workspace Manager · Workspaces"]
         Agent --> Files
         Agent --> Jobs["Job Manager · JobQueue"]
-        Jobs -->|"工作区位置与项目产物"| Files
+        Jobs -->|"工作区位置与输出文件"| Files
         Jobs -->|"按任务类型分发"| Executors["执行器注册表"]
         Jobs -->|"任务通知"| Sessions
     end
@@ -30,6 +30,7 @@ flowchart LR
     Agent -->|"本机前台 PowerShell"| Worker["Windows 本机进程"]
     Executors -->|"shell · 沙箱执行器"| SB
     Executors -->|"windows.shell 或本机任务类型"| Native["Native Executor"]
+    Native -->|"绑定工作区、解析输入"| Files
     Native --> Worker
     Worker -->|"命令结果或程序回执"| Native
     FS -.->|"启用共享卷配额时"| SB
@@ -82,13 +83,13 @@ flowchart LR
     N --> O
     R -.-> O
     T -.-> O
-    O -->|"显式产物"| P["项目资产"]
+    O -->|"核验输出引用"| P["普通聊天或项目文件"]
     O --> F["前端任务面板"]
     O --> A["Agent 工具调用"]
     A -->|"提交与查询"| M
 ```
 
-Windows 上的 [Native Worker](../native_worker/README.md) 按需启动进程。[本机命令](../moegal_factory/jobs/windows.py)直接使用 Harness 系统账号的权限，没有沙箱隔离。普通命令产生的文件保留在本机。登记的专用程序通过标准输入输出交换 JSON，[统一结果处理](backend/agent/tasks.md#统一任务结果与项目产物)把显式声明的产物交给项目服务，并将同一份结果送回面板和 Agent。
+Windows 上的 [Native Worker](../native_worker/README.md) 按需启动进程。[本机命令](../moegal_factory/jobs/windows.py)和登记的程序通过 [Workspaces.local_task](../moegal_factory/workspaces/store.py) 进入原会话或项目目录，以 Harness 系统账号权限运行，当前没有沙箱隔离。程序直接在磁盘上处理大文件，标准输入输出只交换 JSON，标准错误流传递进度和日志。[统一结果处理](backend/agent/tasks.md#统一任务结果与项目产物)核对输出路径、大小和版本，把同一份文件引用送回面板和 Agent。
 
 ## 从后台命令到原会话续答
 

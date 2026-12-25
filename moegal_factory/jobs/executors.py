@@ -3,9 +3,19 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from pydantic import ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ..workspaces.tasks import WorkspaceTask
 from .results import TaskResult
+
+
+class TaskStage(BaseModel):
+    """任务当前所在的处理阶段与累计完成数。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=128)
+    completed: int = Field(ge=0)
+    total: int = Field(ge=1)
 
 
 class ExecutorSnapshot(TaskResult):
@@ -20,6 +30,8 @@ class ExecutorSnapshot(TaskResult):
     admitted: float | None = None
     started: float | None = None
     finished: float | None = None
+    progress: int | None = Field(default=None, ge=0, le=100)
+    stage: TaskStage | None = None
     log_tail: list[dict[str, JsonValue]] | None = None
     result: dict[str, JsonValue] | None = None
 
@@ -47,6 +59,13 @@ class JobRequest:
     description: str
     payload: dict[str, Any]
     previous: ExecutorSnapshot | None = None
+
+    @property
+    def workspace_task(self) -> WorkspaceTask | None:
+        """仅新接口添加这层标记，旧程序的同名输入或目录参数原样传递。"""
+        if self.payload.keys() == {"workspace_task"}:
+            return WorkspaceTask.model_validate(self.payload["workspace_task"])
+        return None
 
 
 class ExecutorUnavailable(Exception):

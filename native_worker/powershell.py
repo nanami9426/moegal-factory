@@ -6,12 +6,14 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 import anyio
-from anyio.abc import ByteReceiveStream, Process
+from anyio.abc import ByteReceiveStream
+
+from .process import process_tree
 
 _LIMIT = 8192
 _ENVIRONMENT = {
@@ -42,36 +44,6 @@ def get_shell_path() -> str | None:
     if sys.platform != "win32":
         return None
     return shutil.which("pwsh.exe") or shutil.which("powershell.exe")
-
-
-@contextmanager
-def _process_tree(process: Process) -> Iterator[None]:
-    """用 Windows 作业对象兜住本次命令，父进程退出或取消时回收整个进程树。
-
-    Args:
-        process: 已启动且等待从标准输入读取命令的 PowerShell 进程。
-    """
-    # Linux 部署不安装 pywin32。作业对象绑定前不给子进程发送任何用户命令。
-    import win32api
-    import win32con
-    import win32job
-
-    job = win32job.CreateJobObject(None, "")
-    try:
-        info = win32job.JobObjectExtendedLimitInformation
-        limits = win32job.QueryInformationJobObject(job, info)
-        limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        win32job.SetInformationJobObject(job, info, limits)
-        handle = win32api.OpenProcess(
-            win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, process.pid,
-        )
-        try:
-            win32job.AssignProcessToJobObject(job, handle)
-        finally:
-            handle.Close()
-        yield
-    finally:
-        job.Close()
 
 
 async def run_powershell(
@@ -139,7 +111,7 @@ async def run_powershell(
                         asyncio.create_task(capture(process.stderr, "stderr")),
                     ]
                     try:
-                        with _process_tree(process):
+                        with process_tree(process):
                             await process.stdin.send(command.encode())
                             await process.stdin.aclose()
                             exit_code = await process.wait()

@@ -10,7 +10,7 @@
 | [Agent](agent/README.md) | 选择模型、装配工具，准备上游请求并处理工具结果 | 调用可配置的上游模型服务，按需使用文件网关与沙箱。会话服务将后台任务结果送回 Agent。[上下文](agent/context.md) · [任务回查](agent/tasks.md) · [轨迹](agent/trajectory.md) |
 | [文件系统](filesystem/README.md) | 管理普通聊天和项目目录、[分段下载](filesystem/README.md#文件信息与大文件下载)、文本版本和[上传原件](filesystem/uploads.md) | 网页面板与 Agent 文件工具由[工作区管理器](../../moegal_factory/workspaces/store.py)统一分发到 Windows 目录或云端网关。启用共享卷配额时，网关调用沙箱协调器设置配额。 |
 | [后台任务](agent/tasks.md) | 登记、分发、跟踪任务并通知原会话 | [调度器](../../moegal_factory/jobs/queue.py) 按已保存的任务类型和执行器同步状态、取消和日志。 |
-| [Native Worker](../../native_worker/README.md) | 在 Windows 本机运行 PowerShell 和登记的项目任务 | [本机执行器](../../moegal_factory/jobs/native.py)管理并发、取消和超时，将回执交给调度器统一处理。 |
+| [Native Worker](../../native_worker/README.md) | 在 Windows 普通聊天和项目中运行 PowerShell 或登记的程序 | [本机执行器](../../moegal_factory/jobs/native.py)管理并发、进度、取消和超时。[任务文件接口](../../moegal_factory/workspaces/tasks.py)解析原件和工作文件，调度器核对输出版本。 |
 | [沙箱](sandbox/README.md) | 执行前台和后台命令、保存近期日志、回收容器 | 挂载会话或项目目录及只读原件目录，向 Harness 提供状态、日志和结果。 |
 
 PostgreSQL 保存账号、[自定义头像](sessions.md#账号头像)、项目归属、会话历史、压缩检查点、轨迹和任务结果快照。上传原件与工作区文件按位置保存在本机或云端，节点队列和近期任务日志保存在沙箱的 SQLite 中。[数据库初始化](../../moegal_factory/database.py) · [文件网关](../../filesystem_service/app.py) · [节点任务队列](../../sandbox_service/jobs.py)

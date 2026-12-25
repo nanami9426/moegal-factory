@@ -17,10 +17,11 @@ from fastapi import HTTPException
 from moegal_factory.app import app
 from moegal_factory.chat.jobs import RunJobs
 from moegal_factory.config import Model, Native
-from moegal_factory.environment import ExecutionEnvironment
+from moegal_factory.environment import ExecutionEnvironment, set_environment
 from moegal_factory.harness.tools import prepare_tools
 from moegal_factory.jobs.executors import JobExecutor
 from moegal_factory.jobs.queue import TERMINAL, task_view
+from native_worker.runner import NativeWorker
 from tests.services import TEST_MODEL_ID, test_services
 
 KIND = "test.native"
@@ -107,6 +108,91 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.terminal(next_job))["state"], "completed")
         self.assertNotIn("artifacts", [entry.name for entry in await self.files.list_directory()])
 
+    async def test_live_progress_cancel_and_queued_session_restore(self) -> None:
+        jobs = RunJobs(
+            app.state.sessions.jobs, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "测试", environment="windows",
+        )
+        slow = (await jobs.submit_task(KIND, {"wait": True, "progress": True}, "进度"))["id"]
+        async with asyncio.timeout(8):
+            while True:
+                row = await jobs.queue.sync(slow)
+                self.assertEqual(row["state"], "running")
+                if task_view(row).get("progress") == 25:
+                    break
+                await asyncio.sleep(0.03)
+        self.assertEqual((await jobs.list_tasks())["执行中"][0]["progress"], 25)
+        stage = {"name": "正在处理", "completed": 1, "total": 4}
+        self.assertEqual((await jobs.get_task_result(slow))["stage"], stage)
+        logs = await jobs.queue.logs(self.owner, self.key, slow)
+        self.assertTrue(logs["truncated"])
+        self.assertEqual(len(logs["entries"]), 16)
+        self.assertIn("第 19 条日志", logs["entries"][-1]["content"])
+
+        local = app.state.workspaces.session_files(self.owner, self.key, "windows")
+        await local.write_file("mesh.txt", "已提交", None)
+        version = (await local.file_info("mesh.txt")).version
+        queued = (await jobs.submit_task(KIND, {}, "检查版本", inputs=[{"path": "mesh.txt", "version": version}]))["id"]
+        good = (await jobs.submit_task(KIND, {}, "保留工作区", inputs=[{"path": "mesh.txt"}]))["id"]
+        self.assertEqual((await jobs.queue.sync(queued))["state"], "queued")
+        await local.write_file("mesh.txt", "排队期间更新", (await local.read_file("mesh.txt")).version)
+        await set_environment(app.state.workspaces.pool, self.owner, "sandbox")
+        self.assertEqual((await jobs.cancel_task(slow))["stage"], stage)
+        await self.harness.aclose()
+
+        async with app.router.lifespan_context(app):
+            jobs = RunJobs(
+                app.state.sessions.jobs, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "新一轮",
+                environment="sandbox",
+            )
+            self.assertEqual((await jobs.queue.logs(self.owner, self.key, slow))["entries"], logs["entries"])
+            self.assertEqual((await self.terminal(queued))["state"], "failed")
+            self.assertEqual((await jobs.get_task_result(queued))["result"]["error_type"], "input")
+            self.assertEqual((await self.terminal(good))["state"], "completed")
+            request = (await jobs.get_task_result(good))["result"]["input"]
+            self.assertEqual(request["workspace"], {"kind": "session", "environment": "windows"})
+            self.assertEqual(request["inputs"][0]["version"], (await app.state.workspaces.session_files(
+                self.owner, self.key, "windows",
+            ).file_info("mesh.txt")).version)
+
+    async def test_only_confirmed_regular_files_can_be_delivered(self) -> None:
+        jobs = await self.jobs("windows")
+        await self.files.write_file("out/ok.txt", "结果", None)
+        await self.files.write_file("other.txt", "原有文件", None)
+        await self.files.write_file("memory/test.md", "保留", None)
+        for path in (
+            "out/missing.bin", "out/../other.txt", "out/ok.TXT", "other.txt", "memory/test.md",
+            "user_upload/原件.glb", "out", "C:/model.glb", "out/" + "x" * 70000,
+        ):
+            with self.subTest(path=path):
+                reply = {
+                    "result": {"score": 5},
+                    "outputs": [{"path": "out/ok.txt"}, {"path": path}],
+                }
+                with patch.object(NativeWorker, "run", return_value=json.dumps(reply).encode()):
+                    job = (await jobs.submit_task(KIND, {}, "交付", output_directory="out"))["id"]
+                    row = await self.terminal(job)
+                    self.assertEqual(row["state"], "failed")
+                    result = task_view(row)["result"]
+                    self.assertEqual((result["error_type"], result["execution_completed"]), ("delivery", True))
+                    self.assertEqual(result["score"], 5)
+                    self.assertNotIn("outputs", result)
+        self.assertEqual((await self.files.read_file("out/ok.txt")).content, "结果")
+
+    async def test_protected_paths_do_not_start_the_program(self) -> None:
+        jobs = await self.jobs("windows")
+        self.assertIn("error", await jobs.submit_task(KIND, {}, "无效路径", inputs=[{"path": "a\x00b"}]))
+        self.assertIn("error", await jobs.submit_task(KIND, {"weight": float("nan")}, "无效参数"))
+        self.assertFalse(await jobs.queue.rows(self.owner, self.key))
+        await self.files.write_file("memory/test.md", "保留", None)
+        with patch.object(NativeWorker, "run") as run:
+            for path in ("memory/test.md", "USER_UPLOAD/test.png", "../other", "C:/model.glb", "x/../y"):
+                for options in ({"inputs": [{"path": path}]}, {"output_directory": path}):
+                    with self.subTest(options=options):
+                        job = (await jobs.submit_task(KIND, {}, "校验输入", **options))["id"]
+                        row = await self.terminal(job)
+                        self.assertEqual(task_view(row)["result"]["error_type"], "input")
+            run.assert_not_called()
+
     async def test_agent_can_cancel_queued_and_running_native_tasks(self) -> None:
         jobs = await self.jobs("windows")
         running = (await jobs.submit_task(KIND, {"wait": True}, "正在运行"))["id"]
@@ -140,6 +226,31 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             self.assertEqual(result["source"], backend)
             asset, = result["artifacts"]
             self.assertEqual((await self.files.read_file(asset["path"])).content, backend)
+
+    async def test_queue_checks_workspace_references_for_all_executors(self) -> None:
+        jobs = await self.jobs("sandbox")
+        adapter = AsyncMock(spec=JobExecutor)
+        jobs.queue.executors.register("remote", adapter, kinds=("test.remote",))
+        await self.files.write_file("report.md", "测试", None)
+        info = await self.files.file_info("report.md")
+        adapter.submit.return_value = {
+            "state": "completed", "result": {"needs_review": True, "warnings": ["检查"]},
+            "outputs": [{"path": "report.md", "role": "report"}],
+        }
+        job = (await jobs.submit_task("test.remote", {}, "检查文件"))["id"]
+        receipt = await jobs.get_task_result(job)
+        result = receipt["result"]
+        self.assertTrue(result["needs_review"])
+        self.assertEqual(result["warnings"], ["检查"])
+        self.assertEqual(result["outputs"], [{
+            "path": info.path, "role": "report", "version": info.version,
+            "size": info.size, "media_type": info.media_type,
+        }])
+        adapter.submit.return_value = {"state": "completed", "result": result}
+        forged = (await jobs.submit_task("test.remote", {}, "跳过校验"))["id"]
+        receipt = await jobs.get_task_result(forged)
+        self.assertEqual(receipt["state"], "failed")
+        self.assertNotIn("outputs", receipt["result"])
 
     async def test_restart_resumes_only_queued_and_keeps_history_when_unregistered(self) -> None:
         jobs = await self.jobs("windows")
@@ -181,12 +292,12 @@ class NativeFlowTests(IsolatedAsyncioTestCase):
             {"list_tasks", "search_tasks", "get_task_result", "cancel_task"},
         )
 
-    async def test_native_program_requires_windows_project_and_registered_kind(self) -> None:
+    async def test_native_program_requires_windows_environment_and_registered_kind(self) -> None:
         jobs = await self.jobs("windows")
         ordinary = RunJobs(
             jobs.queue, self.owner, self.key, self.tid, None, TEST_MODEL_ID, "测试", environment="windows",
         )
-        self.assertIn("error", await ordinary.submit_task(KIND, {}, "缺少项目"))
+        self.assertTrue(ordinary.can_submit(KIND))
         self.assertIn("error", await jobs.submit_task("unknown", {}, "未登记"))
         cloud = await self.jobs("sandbox")
         self.assertIn("error", await cloud.submit_task(KIND, {}, "云端不能使用本机程序"))
