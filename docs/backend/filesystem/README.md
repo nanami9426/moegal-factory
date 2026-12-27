@@ -99,7 +99,7 @@ Agent 可以用 `file_info` 查看元数据，用 `read_binary(path="角色/head
 | 按项目浏览 | `GET /workspaces/{id}/files?path=角色` 列出直接子项，省略路径时打开项目根目录。`GET /workspaces/{id}/file?path=角色/主角.md` 返回 `path`、`content` 和 `version`。 |
 | 移除项目 | `DELETE /workspaces/{id}` 成功返回 204，永久清理项目、其聊天和工作区文件，停止相关生成任务。单独删除一段聊天时，项目文件保留。 |
 
-项目所有者、会话绑定和待完成的创建或删除状态保存在 PostgreSQL。上传、命令或文件工具用过的普通聊天位置都登记在 `moegal_session_upload_dirs`。删除时转入 `moegal_upload_cleanup`，即使没有上传过附件也能回收目录。若云端文件网关暂时离线或卷仍被占用，本机项目的清理不受影响。跨服务的操作中断后，Harness 会在服务恢复可用时重试。[项目恢复流程](../../../moegal_factory/app.py) · [工作区后端测试](../../../tests/test_workspaces.py)
+项目所有者、会话绑定和待完成的创建或删除状态保存在所属实例的业务库。上传、命令或文件工具用过的普通聊天位置都登记在 `moegal_session_upload_dirs`。删除时转入 `moegal_upload_cleanup`，即使没有上传过附件也能回收目录。若云端文件网关暂时离线或卷仍被占用，本机项目的清理不受影响。跨服务的操作中断后，Harness 会在服务恢复可用时重试。[项目恢复流程](../../../moegal_factory/app.py) · [工作区后端测试](../../../tests/test_workspaces.py)
 
 工作区配置、备份、迁移和独立网关的读写验收见 [Filesystem 运维说明](../../../filesystem_service/README.md)。
 

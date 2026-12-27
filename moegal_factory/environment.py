@@ -2,14 +2,14 @@
 
 from typing import Literal
 
-import asyncpg
+from .storage import Pool, Row
 
 ExecutionEnvironment = Literal["sandbox", "windows"]
 WINDOWS_COMMAND = "windows.shell"
 COMMAND_KINDS = frozenset({"shell", WINDOWS_COMMAND})
 
 
-def job_environment(row: asyncpg.Record) -> ExecutionEnvironment:
+def job_environment(row: Row) -> ExecutionEnvironment:
     """使用提交时固定的执行位置，避免账号偏好或 MCP 服务配置变更导致任务改派。"""
     return row["execution_environment"]
 
@@ -18,7 +18,7 @@ def command_kind(environment: ExecutionEnvironment) -> str:
     return WINDOWS_COMMAND if environment == "windows" else "shell"
 
 
-async def selected_environment(pool: asyncpg.Pool, owner: str) -> ExecutionEnvironment:
+async def selected_environment(pool: Pool, owner: str) -> ExecutionEnvironment:
     """读取账号偏好。仅未设置时使用沙箱，环境暂不可用时保留原选择。
 
     Args:
@@ -32,7 +32,7 @@ async def selected_environment(pool: asyncpg.Pool, owner: str) -> ExecutionEnvir
 
 
 async def set_environment(
-    pool: asyncpg.Pool,
+    pool: Pool,
     owner: str,
     environment: ExecutionEnvironment,
 ) -> None:

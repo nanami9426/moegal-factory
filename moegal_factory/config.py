@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from .mcp.config import MCPConfig
 from .environment import ExecutionEnvironment
-from .profiles import ROOT, Mode, profile_path
+from .profiles import ROOT, Mode, local_database_path, profile_path
 
 
 class Runtime(BaseModel):
@@ -45,7 +45,11 @@ class Runtime(BaseModel):
 
 
 class Database(BaseModel):
-    dsn: SecretStr
+    """本机只读取 path，云端及旧部署使用 PostgreSQL DSN。"""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    path: str = ""
+    dsn: SecretStr = SecretStr("")
     test_dsn: SecretStr = SecretStr("")
 
 
@@ -178,7 +182,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     # 仅旧版 harness.toml 没有 runtime，保留其独立的账号偏好和工作区。
     runtime: Runtime | None = None
-    database: Database
+    database: Database = Database()
     filesystem: Filesystem = Filesystem()
     server: Server = Server()
     model: Model = Model()
@@ -190,6 +194,9 @@ class Settings(BaseModel):
     @model_validator(mode="after")
     def validate_runtime(self) -> "Settings":
         if self.runtime and self.runtime.mode == "local":
+            if self.database.dsn.get_secret_value() or self.database.test_dsn.get_secret_value():
+                raise ValueError("本机模式使用 SQLite。请移除 database.dsn 和 test_dsn，使用 database.path。")
+            local_database_path(self.database.path)
             if self.server.host not in {"127.0.0.1", "::1", "localhost"}:
                 raise ValueError("本机 Harness 只能监听回环地址。")
             if self.filesystem.enabled or self.sandbox.enabled or self.ssh.enabled:
@@ -199,6 +206,8 @@ class Settings(BaseModel):
                 if (url.hostname in {"127.0.0.1", "localhost", "::1"}
                         and (url.port or (443 if url.scheme == "https" else 80)) == self.server.port):
                     raise ValueError("cloud_url 不能指向本机 Harness 本身。")
+        elif self.database.path or not self.database.dsn.get_secret_value():
+            raise ValueError("云端与旧版部署需要 PostgreSQL database.dsn，不能使用 database.path。")
         if self.runtime and any(
             config.enabled and config.environment != self.runtime.environment
             for config in self.mcp.servers.values()
@@ -212,10 +221,11 @@ class Settings(BaseModel):
         if not path.is_file():
             raise FileNotFoundError(f"请先运行 python deploy.py harness init，配置 {path}")
         with path.open("rb") as stream:
-            settings = cls.model_validate(tomllib.load(stream))
+            config = tomllib.load(stream)
         expected = mode or {"harness.local.toml": "local", "harness.cloud.toml": "cloud"}.get(path.name)
-        if expected and (settings.runtime is None or settings.runtime.mode != expected):
+        if expected and config.get("runtime", {}).get("mode") != expected:
             raise ValueError(f"{path.name} 应设置 runtime.mode = {expected!r}。")
+        settings = cls.model_validate(config)
         if settings.sandbox.enabled and not settings.sandbox.token.get_secret_value():
             raise ValueError(f"请在 {path.name} 配置 Sandbox 令牌")
         return settings

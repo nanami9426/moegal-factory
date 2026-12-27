@@ -1,17 +1,18 @@
 import json
 from collections.abc import Sequence
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 
-import asyncpg
 from pydantic_ai import AgentRunResult, Conversation
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
-from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 from filesystem_service.contracts import WorkspaceError
 from ..environment import ExecutionEnvironment
+from ..storage import DATABASE_ERRORS, Connection, Row
+from ..storage.conversations import StoredConversations, on_connection
+from ..storage.sessions import install_chat, latest_locations, merge_metadata, write_metadata
+from ..storage.sql import SQLITE, lock_resource, mark_cleanup, sql
 from ..harness.compaction import ContextCompaction
 from ..harness.policy import turn_suffix
 from .history import first_title, user_text
@@ -28,75 +29,28 @@ class SessionDeleted(Exception):
     pass
 
 
-class TransactionPool:
-    """Let the conversation store use the transaction that also writes the deletion marker."""
+class ChatStore(StoredConversations):
+    """会话与任务回执共享事务，底层历史和媒体由相应的 SDK 存储实现处理。"""
 
-    def __init__(self, connection):
-        self.connection = connection
+    async def install_guard(self) -> None:
+        await install_chat(self._pool)
 
-    @asynccontextmanager
-    async def acquire(self):
-        yield self.connection
+    def bind(self, db: Connection) -> "ChatStore":
+        """把后续 SDK 操作绑定到调用方尚未提交的业务事务。"""
+        return ChatStore(self._pool, db)
 
-
-class ChatStore(PostgresConversationStore):
-    def __init__(self, pool):
-        super().__init__(pool, table="moegal")
-
-    async def install_guard(self):
-        await self._ensure_schema()
-        async with self._pool.acquire() as db:
-            await db.execute("""
-                CREATE INDEX IF NOT EXISTS moegal_queued_sessions ON moegal_conv_records(conversation_id)
-                    WHERE metadata::jsonb ? 'moegal_queue';
-                CREATE INDEX IF NOT EXISTS moegal_compacting_sessions ON moegal_conv_records(conversation_id)
-                    WHERE metadata::jsonb ? 'moegal_compact_pending';
-                CREATE TABLE IF NOT EXISTS moegal_context_checkpoints (
-                    session_id text PRIMARY KEY REFERENCES moegal_conv_records(conversation_id) ON DELETE CASCADE,
-                    head_id text NOT NULL, messages text NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS moegal_run_checkpoints (
-                    session_id text REFERENCES moegal_conv_records(conversation_id) ON DELETE CASCADE,
-                    turn_id text, attempt integer, settled text, frontier text,
-                    effects jsonb NOT NULL DEFAULT '{}',
-                    PRIMARY KEY(session_id,turn_id,attempt)
-                );
-                CREATE TABLE IF NOT EXISTS moegal_image_snapshots (
-                    session_id text NOT NULL, owner text NOT NULL, id text NOT NULL,
-                    digest text NOT NULL, path text NOT NULL, media_type text NOT NULL,
-                    width integer NOT NULL, height integer NOT NULL, data bytea NOT NULL,
-                    created timestamptz NOT NULL DEFAULT now(),
-                    PRIMARY KEY(session_id,id), UNIQUE(session_id,digest)
-                );
-                CREATE OR REPLACE FUNCTION moegal_check_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$
-                DECLARE project text := NEW.metadata::jsonb ->> 'workspace_id';
-                BEGIN
-                    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.conversation_id, 1));
-                    IF EXISTS (SELECT 1 FROM moegal_deleted_sessions WHERE session_id=NEW.conversation_id) THEN
-                        RAISE EXCEPTION 'session_deleted' USING ERRCODE='P1001';
-                    END IF;
-                    IF project IS NOT NULL THEN
-                        PERFORM 1 FROM workspaces WHERE id=project AND owner_id=NEW.scope AND state='active' FOR SHARE;
-                        IF NOT FOUND THEN RAISE EXCEPTION 'workspace_removed' USING ERRCODE='P1002'; END IF;
-                    END IF;
-                    RETURN NEW;
-                END $$;
-                CREATE OR REPLACE TRIGGER moegal_check_new_chat BEFORE INSERT ON moegal_conv_records
-                FOR EACH ROW EXECUTE FUNCTION moegal_check_new_chat();
-            """)
-
-    async def queued_sessions(self):
-        return await self._pool.fetch("""SELECT conversation_id, scope FROM moegal_conv_records
-                                         WHERE metadata::jsonb ? 'moegal_queue'
-                                            OR metadata::jsonb ? 'moegal_compact_pending'""")
+    async def queued_sessions(self) -> list[Row]:
+        tables = sql(self._pool)
+        return await self._pool.fetch(f"SELECT conversation_id,scope FROM {tables.records} WHERE {tables.queued}")
 
     async def compaction(self, key, choice):
         view = None
-        row = await self._pool.fetchrow("""SELECT c.messages FROM moegal_context_checkpoints c
-            JOIN moegal_conv_records r ON r.conversation_id=c.session_id WHERE c.session_id=$1
+        tables = sql(self._pool)
+        row = await self._pool.fetchrow(f"""SELECT c.messages FROM moegal_context_checkpoints c
+            JOIN {tables.records} r ON r.conversation_id=c.session_id WHERE c.session_id=$1
             AND (r.head_id=c.head_id OR EXISTS (
                 WITH RECURSIVE chain(id) AS (SELECT r.head_id UNION ALL
-                    SELECT e.parent_id FROM moegal_conv_entries e JOIN chain ON e.id=chain.id
+                    SELECT e.parent_id FROM {tables.entries} e JOIN chain ON e.id=chain.id
                     WHERE chain.id<>c.head_id AND e.parent_id IS NOT NULL)
                 SELECT 1 FROM chain WHERE id=c.head_id))""", key)
         if row:
@@ -139,19 +93,51 @@ class ChatStore(PostgresConversationStore):
         if context.stats is None:
             return await self.save(conversation, scope=scope)
         async with self._pool.acquire() as db, db.transaction():
-            store = ChatStore(TransactionPool(db))
+            store = self.bind(db)
             entries = await store.save(conversation, scope=scope)
             await self.write_checkpoint(db, context.session_id, entries[-1].id, context)
             return entries
 
+    async def finish_compaction(
+        self,
+        record: ConversationRecord,
+        operation: dict,
+        status: str,
+        context: ContextCompaction,
+    ) -> bool:
+        """在同一事务内核对历史末端、清除压缩请求并保存检查点。
+
+        Args:
+            record: 发起压缩时的会话快照。
+            operation: 正在处理的手动压缩请求。
+            status: 压缩完成、未变化或失败的状态。
+            context: 本次压缩得到的视图及统计。
+        """
+        key = record.conversation_id
+        async with self.writing() as db:
+            row = await db.fetchrow(
+                f"""SELECT head_id,metadata FROM {sql(db).records}
+                    WHERE conversation_id=$1 AND scope=$2{sql(db).update}""", key, record.scope,
+            )
+            if not row or row["head_id"] != record.head_id:
+                return False
+            metadata = json.loads(row["metadata"] or "{}")
+            if metadata.pop("moegal_compact_pending", None) != operation:
+                return False
+            metadata["moegal_compact_status"] = status
+            await write_metadata(db, key, metadata)
+            if status == "completed":
+                await self.write_checkpoint(db, key, record.head_id, context)
+            return True
+
     @staticmethod
-    async def write_checkpoint(db, key, head_id, context):
+    async def write_checkpoint(
+        db: Connection, key: str, head_id: str, context: ContextCompaction,
+    ) -> None:
         await db.execute("""INSERT INTO moegal_context_checkpoints(session_id,head_id,messages) VALUES($1,$2,$3)
             ON CONFLICT(session_id) DO UPDATE SET head_id=excluded.head_id,messages=excluded.messages""",
                          key, head_id, ModelMessagesTypeAdapter.dump_json(context.view).decode())
-        await db.execute("""UPDATE moegal_conv_records SET metadata=(coalesce(metadata::jsonb,'{}')
-            || $2::jsonb)::text WHERE conversation_id=$1""", key,
-                         json.dumps({"moegal_last_compaction": context.stats.model_dump(mode="json")}))
+        await merge_metadata(db, key, {"moegal_last_compaction": context.stats.model_dump(mode="json")})
         if context.staged:
             await db.executemany("INSERT INTO moegal_trace_commits VALUES($1,$2) ON CONFLICT DO NOTHING",
                                  [(key, event.header["id"]) for event in context.staged])
@@ -168,29 +154,10 @@ class ChatStore(PostgresConversationStore):
         Returns:
             会话 ID 到执行位置的映射。没有位置标记的早期轮次沿用云端。
         """
-        heads = [record.head_id for record in records if record.head_id]
-        completed = {}
-        if heads:
-            # 通常只需读取末端。自动续答不算新提问，重试旧轮次还要比较原提问时间。
-            rows = await self._pool.fetch("""
-                WITH RECURSIVE history(head, parent, meta) AS (
-                    SELECT e.id, e.parent_id, m.message::json -> 'metadata'
-                    FROM moegal_conv_entries e JOIN moegal_conv_messages m USING (sha256)
-                    WHERE e.id = ANY($1::text[])
-                    UNION ALL
-                    SELECT h.head, e.parent_id, m.message::json -> 'metadata'
-                    FROM history h JOIN moegal_conv_entries e ON e.id = h.parent
-                    JOIN moegal_conv_messages m USING (sha256)
-                    WHERE h.meta ->> 'moegal_model' IS NULL OR h.meta ->> 'moegal_task_update' = 'true'
-                       OR h.meta ->> 'moegal_attempt' <> '1'
-                )
-                SELECT DISTINCT ON (head) head, meta ->> 'moegal_execution_environment' AS environment,
-                       coalesce(meta ->> 'moegal_sent_at', meta ->> 'moegal_prompted_at')::timestamptz AS sent_at
-                FROM history WHERE meta ->> 'moegal_model' IS NOT NULL
-                    AND meta ->> 'moegal_task_update' IS DISTINCT FROM 'true'
-                ORDER BY head, sent_at DESC NULLS LAST
-            """, heads)
-            completed = {row["head"]: row for row in rows}
+        if sql(self._pool) is SQLITE:
+            # 本机库从建库时就只接纳 Windows 轮次，历史与待发项也不会改变归属。
+            return {record.conversation_id: "windows" for record in records}
+        completed = await latest_locations(self._pool, [r.head_id for r in records if r.head_id])
         locations: dict[str, ExecutionEnvironment] = {}
         for record in records:
             last = completed.get(record.head_id)
@@ -206,10 +173,11 @@ class ChatStore(PostgresConversationStore):
         return locations
 
     async def workspace_session_ids(self, owner: str, workspace_id) -> set[str]:
-        rows = await self._pool.fetch("""SELECT conversation_id FROM moegal_conv_records
-            WHERE scope=$1 AND metadata::jsonb ->> 'workspace_id'=$2
+        tables = sql(self._pool)
+        rows = await self._pool.fetch(f"""SELECT conversation_id FROM {tables.records}
+            WHERE scope=$1 AND {tables.metadata} ->> 'workspace_id'=$2
             UNION SELECT session_id FROM moegal_jobs WHERE owner=$1 AND project=$2""", owner, str(workspace_id))
-        return {row[0] for row in rows}
+        return {row["conversation_id"] for row in rows}
 
     async def owned_record(self, key: str, owner: str) -> ConversationRecord | None:
         record = await self.read_record(key)
@@ -225,8 +193,10 @@ class ChatStore(PostgresConversationStore):
 
     async def delete_session(self, key: str, owner: str) -> None:
         async with self._pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", key)
-            row = await db.fetchrow("SELECT revision,scope FROM moegal_conv_records WHERE conversation_id=$1 FOR UPDATE", key)
+            await lock_resource(db, key, "session")
+            row = await db.fetchrow(
+                f"SELECT revision,scope FROM {sql(db).records} WHERE conversation_id=$1{sql(db).update}", key,
+            )
             marker = await db.fetchval("SELECT owner FROM moegal_deleted_sessions WHERE session_id=$1", key)
             if (row and row["scope"] != owner) or (marker and marker != owner):
                 raise UnknownSession
@@ -234,38 +204,31 @@ class ChatStore(PostgresConversationStore):
             await db.execute("""UPDATE moegal_uploads SET state='deleting'
                 WHERE kind='session' AND scope=$1 AND owner=$2""", key, owner)
             # 两端都可能只有命令或文件工具生成的文件，没有上传记录。
-            await db.execute("""
-                WITH dirs AS (
-                    DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2
-                    RETURNING owner,session_id,execution_environment
-                )
-                INSERT INTO moegal_upload_cleanup(owner,session_id,execution_environment)
-                    SELECT * FROM dirs
-                ON CONFLICT DO NOTHING
-            """, owner, key)
+            await mark_cleanup(db, owner, key)
             await db.execute("DELETE FROM moegal_chat_stops WHERE session_id=$1 AND owner=$2", key, owner)
             await db.execute("DELETE FROM moegal_image_snapshots WHERE session_id=$1 AND owner=$2", key, owner)
             await db.execute("""UPDATE moegal_jobs SET discarded=true, cancel_requested=true
                                 WHERE session_id=$1 AND owner=$2""", key, owner)
             if row:
-                store = PostgresConversationStore(TransactionPool(db), table="moegal")
-                await store.delete_record(key, expected_revision=row["revision"])
+                await self.bind(db).delete_record(key, expected_revision=row["revision"])
 
-    async def _write_record(self, connection, record, new_entries, messages, expected_revision):
-        # Serialize with deletion before the store acquires locks on shared history.
-        await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", record.conversation_id)
-        await super()._write_record(connection, record, new_entries, messages, expected_revision)
+    @staticmethod
+    async def _deliver(
+        connection: Connection, record: ConversationRecord, new_entries: Sequence[ConversationEntry],
+    ) -> None:
+        """保存回复时同时标记已读通知并清除恢复检查点，防止重启后重复续答。"""
+        tables = sql(connection)
         for entry in new_entries:
             for part in entry.message.parts:
                 if isinstance(part, UserStopEvent):
-                    await connection.execute("""UPDATE moegal_chat_stops SET delivered=true
-                        WHERE session_id=$1 AND id=ANY($2::text[])""", record.conversation_id, part.stop_ids.split(","))
+                    await connection.execute(f"""UPDATE moegal_chat_stops SET delivered=true
+                        WHERE session_id=$1 AND id {tables.contains(2)}""", record.conversation_id, part.stop_ids.split(","))
                 if isinstance(part, TaskEvent):
-                    await connection.execute("""UPDATE moegal_jobs SET delivered=GREATEST(delivered,$1)
+                    await connection.execute(f"""UPDATE moegal_jobs SET delivered={tables.greatest}(delivered,$1)
                                                 WHERE id=$2 AND session_id=$3""", part.stage, part.job_id, record.conversation_id)
                 if job_id := terminal_tool_job_id(part):
-                    await connection.execute("""UPDATE moegal_jobs SET delivered=2
-                        WHERE id=$1 AND session_id=$2 AND state=ANY($3::text[])""",
+                    await connection.execute(f"""UPDATE moegal_jobs SET delivered=2
+                        WHERE id=$1 AND session_id=$2 AND state {tables.contains(3)}""",
                         job_id, record.conversation_id, list(TERMINAL))
             if isinstance(entry.message, ModelResponse):
                 tid = (entry.message.metadata or {}).get("moegal_turn_id")
@@ -290,10 +253,27 @@ class ChatStore(PostgresConversationStore):
                         record = replace(record, metadata={**(record.metadata or {}), "workspace_id": workspace})
                     break
         try:
-            await super().write_record(record, new_entries=new_entries, expected_revision=expected_revision)
-        except asyncpg.PostgresError as exc:
-            if exc.sqlstate == "P1002":
+            async with self.writing() as db:
+                await lock_resource(db, record.conversation_id, "session")
+                if expected_revision is None and sql(db) is SQLITE:
+                    # 已在 BEGIN IMMEDIATE 内，检查与 SDK 创建之间没有其他写者。
+                    if await db.fetchval(
+                        "SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", record.conversation_id,
+                    ):
+                        raise SessionDeleted(record.conversation_id)
+                    project = (record.metadata or {}).get("workspace_id")
+                    if project and not await db.fetchval(
+                        "SELECT 1 FROM workspaces WHERE id=$1 AND owner_id=$2 AND state='active'",
+                        project, record.scope,
+                    ):
+                        raise WorkspaceError(404, "项目不存在。")
+                await on_connection(db, lambda store: store.write_record(
+                    record, new_entries=new_entries, expected_revision=expected_revision,
+                ))
+                await self._deliver(db, record, new_entries)
+        except DATABASE_ERRORS as exc:
+            if getattr(exc, "sqlstate", None) == "P1002":
                 raise WorkspaceError(404, "项目不存在。") from None
-            if exc.sqlstate == "P1001":
+            if getattr(exc, "sqlstate", None) == "P1001":
                 raise SessionDeleted(record.conversation_id) from None
             raise

@@ -5,7 +5,6 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from uuid import UUID
 
-import asyncpg
 import httpx
 from filesystem_service.contracts import WorkspaceError
 from fastapi import FastAPI
@@ -21,7 +20,9 @@ from .chat.service import Sessions
 from .chat.store import ChatStore
 from .config import ROOT, Filesystem, Sandbox, Settings, Upstream
 from .tunnel import open_tunnel
-from .database import harness_pool, initialize
+from .database import open_database
+from .storage import DATABASE_ERRORS
+from .storage.tasks import historical_native_kinds
 from .gateway import router as gateway_router
 from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
@@ -52,7 +53,7 @@ async def reconcile(sessions: Sessions) -> None:
     projects = sessions.workspaces
     while True:
         try:
-            rows = await projects.pool.fetch("SELECT id,owner_id,state FROM workspaces WHERE state <> 'active'")
+            rows = await projects.pending()
             for row in rows:
                 try:
                     if row["state"] == "creating":
@@ -63,7 +64,7 @@ async def reconcile(sessions: Sessions) -> None:
                     logging.getLogger(__name__).warning("Pending project operation (%s)", type(exc).__name__)
             await sessions.uploads.recover()
             await sessions.workspaces.recover_sessions()
-        except (asyncpg.PostgresError, OSError, TimeoutError, WorkspaceError) as exc:
+        except (*DATABASE_ERRORS, OSError, TimeoutError, WorkspaceError) as exc:
             logging.getLogger(__name__).warning("Project recovery unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(30)
 
@@ -125,10 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     async with AsyncExitStack() as stack:
         if settings.ssh.enabled:
             await stack.enter_async_context(open_tunnel(settings))
-        pool = await stack.enter_async_context(harness_pool(
-            settings.database.dsn.get_secret_value(), runtime.mode if runtime else None,
-        ))
-        await initialize(pool)
+        pool = await stack.enter_async_context(open_database(settings))
         client = None
         if (runtime is None or runtime.mode == "cloud") and settings.filesystem.enabled:
             client = await stack.enter_async_context(filesystem_client(settings.filesystem))
@@ -178,14 +176,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             trace_secrets=[value.get_secret_value() for value in secrets], web=web_client,
         )
         # 已下线的类型只能清理旧任务和读取阶段日志，不能重新派发。
-        history = await pool.fetch(
-            "SELECT DISTINCT kind FROM moegal_jobs WHERE backend='native' AND kind <> 'shell'"
-        )
+        history = await historical_native_kinds(pool) if enable_local else frozenset()
         if enable_local and (windows or history):
             native = NativeExecutor(settings.native, windows=windows)
             sessions.jobs.executors.register(
                 "native", native, kinds=native.kinds, allows=native.allows, committed=native.committed,
-                historical=frozenset(row["kind"] for row in history),
+                historical=history,
             )
             stack.push_async_callback(native.close)
         for name, server in settings.mcp.servers.items():

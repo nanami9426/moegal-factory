@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
+from weakref import WeakValueDictionary
 
 import httpx
 from pydantic import BaseModel, Field
@@ -15,6 +16,8 @@ from pydantic import BaseModel, Field
 from filesystem_service.contracts import FileOperation, Kind, WorkspaceError
 from filesystem_service.uploads import MAX_UPLOAD, SCOPE_LIMIT, upload_name
 from filesystem_service.images import MAX_SOURCE_BYTES, MAX_TURN_IMAGES, inspect_image
+from ..storage import Executor
+from ..storage.sql import SQLITE, lock_resource, sql
 from ..environment import ExecutionEnvironment
 from .client import WorkspaceFiles, workspace_client
 from .local import LocalClient
@@ -108,6 +111,22 @@ class Uploads:
         self.workspaces = workspaces
         # 单个 Harness 协调上传和恢复。超长本机传输仍在进行时不能按遗留草稿回收。
         self._receiving: set[str] = set()
+        self._item_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    @asynccontextmanager
+    async def _original(self, item: UUID | str) -> AsyncIterator[Executor]:
+        """保护原件从 ID 校验到文件打开、复制或清理的全过程。
+
+        Args:
+            item: 原件或暂存文件的唯一标识。
+        """
+        if sql(self.pool) is SQLITE:
+            # 本机只有一个调度进程。按文件互斥，复制大文件时允许其他会话继续写数据库。
+            async with self._item_locks.setdefault(str(item), asyncio.Lock()):
+                yield self.pool
+        else:
+            async with self.pool.acquire() as db, db.transaction():
+                yield db
 
     async def request(
         self,
@@ -182,7 +201,7 @@ class Uploads:
         intent = scope.url if scope else "draft"
         retry_key = str(request_key) if request_key else None
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,3))", owner)
+            await lock_resource(db, owner, "uploads")
             previous = None
             if retry_key:
                 previous = await db.fetchrow(
@@ -264,26 +283,24 @@ class Uploads:
             new_session: 允许在本事务内创建尚不存在的普通会话。
             supports_images: 聊天模型的视觉能力；文件面板不限制图片。
         """
-        from ..chat.store import ChatStore, TransactionPool
-
         if not ids:
             yield [], store
             return
         environment = scope.execution_environment
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,3))", scope.key)
+            await lock_resource(db, scope.key, "uploads")
             if scope.kind == "project":
                 if not await db.fetchval(
-                    """SELECT 1 FROM workspaces WHERE id=$1 AND owner_id=$2
-                       AND execution_environment=$3 AND state='active' FOR SHARE""",
+                    f"""SELECT 1 FROM workspaces WHERE id=$1 AND owner_id=$2
+                       AND execution_environment=$3 AND state='active'{sql(db).share}""",
                     scope.key, scope.owner, environment,
                 ):
                     raise WorkspaceError(404, "项目不存在。")
             else:
-                await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,1))", scope.key)
+                await lock_resource(db, scope.key, "session")
                 if await db.fetchval("SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", scope.key):
                     raise WorkspaceError(410, "聊天已删除。")
-                if not new_session and not await db.fetchval("SELECT 1 FROM moegal_conv_records WHERE conversation_id=$1 AND scope=$2",
+                if not new_session and not await db.fetchval(f"SELECT 1 FROM {sql(db).records} WHERE conversation_id=$1 AND scope=$2",
                                                              scope.key, scope.owner):
                     raise WorkspaceError(404, "会话不存在。")
             names = await db.fetch(
@@ -295,8 +312,11 @@ class Uploads:
             used = sum(row["size"] for row in names)
             refs = []
             newly_bound = []
-            rows = await db.fetch("SELECT * FROM moegal_uploads WHERE owner=$1 AND id=ANY($2::text[]) AND (state<>'draft' OR created > now()-interval '24 hours') ORDER BY id FOR UPDATE",
-                                  scope.owner, [str(item) for item in ids])
+            rows = await db.fetch(
+                f"""SELECT * FROM moegal_uploads WHERE owner=$1 AND id {sql(db).contains(2)}
+                    AND (state<>'draft' OR created > {sql(db).ago(24)}) ORDER BY id{sql(db).update}""",
+                scope.owner, [str(item) for item in ids],
+            )
             by_id = {row["id"]: row for row in rows}
             for item in ids:
                 row = by_id.get(str(item))
@@ -365,7 +385,7 @@ class Uploads:
                     )
                 if scope.kind == "session" and newly_bound:
                     await register_session_directory(db, scope.owner, scope.key, environment)
-                yield refs, ChatStore(TransactionPool(db)) if store else None
+                yield refs, store.bind(db) if store else None
             except BaseException:
                 for item, _ in newly_bound:
                     try:
@@ -375,13 +395,13 @@ class Uploads:
                 raise
 
     async def sync(self, item: UUID | str) -> None:
-        """持行锁完成发布或删除，避免同名重传与旧文件清理交错。
+        """持原件锁完成发布或删除，避免同名重传与旧文件清理交错。
 
         Args:
             item: 上传原件的稳定 ID。
         """
-        async with self.pool.acquire() as db, db.transaction():
-            row = await db.fetchrow("SELECT * FROM moegal_uploads WHERE id=$1 FOR UPDATE", str(item))
+        async with self._original(item) as db:
+            row = await db.fetchrow(f"SELECT * FROM moegal_uploads WHERE id=$1{sql(db).update}", str(item))
             if not row or row["state"] not in ("publishing", "deleting"):
                 return
             environment = row["execution_environment"]
@@ -400,7 +420,24 @@ class Uploads:
             if row["state"] == "deleting":
                 await db.execute("DELETE FROM moegal_uploads WHERE id=$1", str(item))
             else:
-                await db.execute("UPDATE moegal_uploads SET state='ready' WHERE id=$1", str(item))
+                # 发布文件期间项目或聊天可能被删除，不可覆盖已经登记的清理状态。
+                await db.execute(
+                    "UPDATE moegal_uploads SET state='ready' WHERE id=$1 AND state='publishing'", str(item),
+                )
+
+    async def available_ids(self, owner: str, ids: set[str]) -> set[str]:
+        """批量核对会话中仍可访问的附件 ID。"""
+        rows = await self.pool.fetch(
+            f"""SELECT id FROM moegal_uploads WHERE owner=$1 AND id {sql(self.pool).contains(2)}
+                AND state IN ('ready','publishing')""", owner, list(ids),
+        )
+        return {row["id"] for row in rows}
+
+    async def abandon_draft(self, item: str) -> None:
+        """直接上传失败时标记尚未绑定的暂存文件，留给恢复任务清理。"""
+        await self.pool.execute(
+            "UPDATE moegal_uploads SET state='deleting' WHERE id=$1 AND state='draft' AND kind IS NULL", item,
+        )
 
     async def has_files(self, scope: UploadScope) -> bool:
         return await self.pool.fetchval(
@@ -426,10 +463,10 @@ class Uploads:
         return [upload_ref(row) for row in rows]
 
     async def draft_bytes(self, owner: str, item: UUID) -> bytes:
-        async with self.pool.acquire() as db, db.transaction():
+        async with self._original(item) as db:
             row = await db.fetchrow(
-                """SELECT execution_environment,size FROM moegal_uploads WHERE owner=$1 AND id=$2
-                   AND state='draft' AND created > now()-interval '24 hours' FOR SHARE""",
+                f"""SELECT execution_environment,size FROM moegal_uploads WHERE owner=$1 AND id=$2
+                   AND state='draft' AND created > {sql(db).ago(24)}{sql(db).share}""",
                 owner, str(item),
             )
             if not row:
@@ -473,10 +510,10 @@ class Uploads:
         """
         if operation.action != "copy":
             raise WorkspaceError(403, "只能将上传原件复制到普通目录。")
-        async with self.pool.acquire() as db, db.transaction():
-            name = await db.fetchval("""
+        async with self._original(item) as db:
+            name = await db.fetchval(f"""
                 SELECT name FROM moegal_uploads WHERE owner=$1 AND id=$2 AND kind=$3 AND scope=$4
-                    AND execution_environment=$5 AND state='ready' FOR SHARE
+                    AND execution_environment=$5 AND state='ready'{sql(db).share}
             """, files.owner, str(item), files.kind, str(files.workspace_id), files.execution_environment)
             if name is None or operation.path != "user_upload/" + name:
                 raise WorkspaceError(404, "当前工作区中没有该上传原件。")
@@ -514,9 +551,9 @@ class Uploads:
             raise WorkspaceError(404, "文件已删除或不可访问。")
         if row["state"] == "publishing":
             await self.sync(item)
-        # 保持行锁直到网关打开文件，防止删除加同名重传让旧 ID 指向新的字节。
-        async with self.pool.acquire() as db, db.transaction():
-            if not await db.fetchval("SELECT 1 FROM moegal_uploads WHERE id=$1 AND state='ready' FOR SHARE", str(item)):
+        # 保持原件锁直到网关打开文件，防止删除加同名重传让旧 ID 指向新的字节。
+        async with self._original(item) as db:
+            if not await db.fetchval(f"SELECT 1 FROM moegal_uploads WHERE id=$1 AND state='ready'{sql(db).share}", str(item)):
                 raise WorkspaceError(404, "文件已删除。")
             if (operation == "file" and row["execution_environment"] == "windows"
                     and isinstance(self.workspaces.local_client, LocalClient)):
@@ -539,7 +576,7 @@ class Uploads:
 
     async def delete(self, owner: str, item: UUID | str, scope: UploadScope | None = None) -> None:
         async with self.pool.acquire() as db, db.transaction():
-            row = await db.fetchrow("SELECT * FROM moegal_uploads WHERE owner=$1 AND id=$2 FOR UPDATE", owner, str(item))
+            row = await db.fetchrow(f"SELECT * FROM moegal_uploads WHERE owner=$1 AND id=$2{sql(db).update}", owner, str(item))
             if not row or (row["kind"], row["scope"]) != ((scope.kind, scope.key) if scope else (None, None)):
                 raise WorkspaceError(404, "文件不存在。")
             await db.execute("UPDATE moegal_uploads SET state='deleting' WHERE id=$1", str(item))
@@ -547,11 +584,12 @@ class Uploads:
 
     async def recover(self) -> None:
         # 同步首轮若在保存会话前崩溃，清理没有会话记录的临时快照。
-        await self.pool.execute("""DELETE FROM moegal_image_snapshots s WHERE s.created < now()-interval '24 hours'
-            AND NOT EXISTS(SELECT 1 FROM moegal_conv_records r WHERE r.conversation_id=s.session_id AND r.scope=s.owner)""")
-        await self.pool.execute("""UPDATE moegal_uploads SET state='deleting' WHERE
-            (state='draft' AND created < now()-interval '24 hours') OR
-            (state='receiving' AND created < now()-interval '1 hour' AND id <> ALL($1::text[])) OR
+        dialect = sql(self.pool)
+        await self.pool.execute(f"""DELETE FROM moegal_image_snapshots AS s WHERE s.created < {dialect.ago(24)}
+            AND NOT EXISTS(SELECT 1 FROM {dialect.records} r WHERE r.conversation_id=s.session_id AND r.scope=s.owner)""")
+        await self.pool.execute(f"""UPDATE moegal_uploads SET state='deleting' WHERE
+            (state='draft' AND created < {dialect.ago(24)}) OR
+            (state='receiving' AND created < {dialect.ago(1)} AND NOT (id {dialect.contains(1)})) OR
             (kind='project' AND EXISTS(SELECT 1 FROM moegal_deleted_workspaces WHERE id=scope))""",
             list(self._receiving),
         )

@@ -20,7 +20,7 @@ from moegal_factory.app import app
 from moegal_factory.chat.jobs import RunJobs
 from moegal_factory.jobs.queue import TERMINAL
 from moegal_factory.mcp.config import MCPConfig, MCPServerConfig
-from tests.services import TEST_MODEL_ID, test_services
+from tests.services import sign_in, TEST_MODEL_ID, test_services
 
 KIND = "mcp.demo.copy"
 PROGRAM = Path(__file__).resolve().parent / "fixtures" / "mcp_server.py"
@@ -29,8 +29,10 @@ MODEL = b"glTF" + bytes(range(256))
 
 
 class MCPAssetTests(IsolatedAsyncioTestCase):
+    local = False
+
     async def asyncSetUp(self) -> None:
-        settings = await self.enterAsyncContext(test_services())
+        settings = await self.enterAsyncContext(test_services(local=self.local))
         self.root = settings.native.workspace_root
         settings.mcp = MCPConfig(servers={
             "demo": MCPServerConfig(
@@ -52,12 +54,9 @@ class MCPAssetTests(IsolatedAsyncioTestCase):
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=agent))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(
-            httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test"),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:5000"),
         )
-        registration = await self.client.post(
-            "/auth/register", json={"username": "assets", "password": "test-password"},
-        )
-        self.owner = registration.raise_for_status().json()["id"]
+        self.owner = await sign_in(self.client, self.local, "assets")
         (await self.client.put("/auth/execution-environment", json={"environment": "windows"})).raise_for_status()
 
     async def chat(self, *, project: bool = False) -> tuple[RunJobs, str]:

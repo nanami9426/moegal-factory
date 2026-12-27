@@ -9,10 +9,12 @@ from datetime import UTC, datetime
 from typing import Literal
 from weakref import WeakValueDictionary
 
-import asyncpg
 from fastapi import HTTPException
 
 from filesystem_service.contracts import WorkspaceError
+from ..storage import Pool, Row
+from ..storage.sql import lock_resource, sql
+from ..storage.tasks import cancel_request
 from ..environment import COMMAND_KINDS, ExecutionEnvironment, job_environment
 from ..workspaces.store import Workspaces, register_session_directory
 from .executors import ExecutorSnapshot, ExecutorUnavailable, JobExecutor, JobRejected, JobRequest
@@ -25,7 +27,7 @@ TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted"}
 logger = logging.getLogger(__name__)
 
 
-def request_from_row(row: asyncpg.Record) -> JobRequest:
+def request_from_row(row: Row) -> JobRequest:
     """从已登记的记录还原任务。升级前的命令继续沿用原 command 列。"""
     payload = {"command": row["command"]} if row["kind"] in COMMAND_KINDS else json.loads(row["payload"])
     previous = None
@@ -48,7 +50,7 @@ def cancellation_actor(snapshot: dict) -> str | None:
     return "user" if snapshot.get("ended_by_user") else snapshot.get("ended_by")
 
 
-def task_view(row: asyncpg.Record) -> dict:
+def task_view(row: Row) -> dict:
     snapshot = json.loads(row["snapshot"])
     ended_by = cancellation_actor(snapshot)
     return {
@@ -86,11 +88,11 @@ class JobQueue:
 
     def __init__(
         self,
-        pool: asyncpg.Pool,
+        pool: Pool,
         executors: ExecutorRegistry,
         notify: Callable[[str], None],
         notice_position: Callable[[str], dict] | None = None,
-        on_terminal: Callable[[asyncpg.Record], None] | None = None,
+        on_terminal: Callable[[Row], None] | None = None,
         *,
         workspaces: Workspaces | None = None,
     ) -> None:
@@ -115,29 +117,29 @@ class JobQueue:
             owner, key,
         )
 
-    async def rows(self, owner: str, key: str, *, pending_only: bool = False) -> list[asyncpg.Record]:
+    async def rows(self, owner: str, key: str, *, pending_only: bool = False) -> list[Row]:
         return await self.pool.fetch("""SELECT * FROM moegal_jobs WHERE owner=$1 AND session_id=$2 AND NOT discarded
                                         AND (NOT $3 OR delivered < 2) ORDER BY created,id""", owner, key, pending_only)
 
-    async def recent(self, owner: str) -> list[asyncpg.Record]:
+    async def recent(self, owner: str) -> list[Row]:
         """按账号查询最多 50 个可见任务，进行中的排在前面。
 
         Args:
             owner: 已通过当前 Harness 身份验证的用户。
         """
         return await self.pool.fetch(
-            """SELECT j.id,j.session_id,j.project AS workspace_id,j.description,j.state,j.created,
+            f"""SELECT j.id,j.session_id,j.project AS workspace_id,j.description,j.state,j.created,
                       j.snapshot->>'progress' AS progress,j.cancel_requested
-               FROM moegal_jobs j JOIN moegal_conv_records c
+               FROM moegal_jobs j JOIN {sql(self.pool).records} c
                  ON c.conversation_id=j.session_id AND c.scope=j.owner
                WHERE j.owner=$1 AND NOT j.discarded AND NOT j.list_hidden
-               ORDER BY (j.state=ANY($2::text[])) DESC,j.created DESC,j.id LIMIT 50""",
+               ORDER BY (j.state {sql(self.pool).contains(2)}) DESC,j.created DESC,j.id LIMIT 50""",
             owner, list(ACTIVE),
         )
 
-    async def refresh_pending(self, owner: str, key: str) -> list[asyncpg.Record]:
+    async def refresh_pending(self, owner: str, key: str) -> list[Row]:
         rows = await self.rows(owner, key, pending_only=True)
-        async def refresh(row: asyncpg.Record) -> asyncpg.Record | None:
+        async def refresh(row: Row) -> Row | None:
             return await self.sync(row["id"]) if row["state"] in ACTIVE else row
         refreshed = await asyncio.gather(*(refresh(row) for row in rows))
         return [row for row in refreshed if row and not row["discarded"]]
@@ -170,15 +172,15 @@ class JobQueue:
         command = request.payload["command"] if shell else ""
         payload = json.dumps({} if shell else request.payload, allow_nan=False)
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", key)
+            await lock_resource(db, key, "session")
             if await db.fetchval("SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", key):
                 raise HTTPException(410, "会话已删除。")
             if await db.fetchval("SELECT 1 FROM moegal_chat_stops WHERE session_id=$1 AND outcome='stopping'", key):
                 raise HTTPException(409, "会话正在中止。")
             if project:
                 location = await db.fetchval(
-                    """SELECT execution_environment FROM workspaces WHERE id=$1 AND owner_id=$2
-                       AND state='active' FOR SHARE""", project, owner,
+                    f"""SELECT execution_environment FROM workspaces WHERE id=$1 AND owner_id=$2
+                       AND state='active'{sql(db).share}""", project, owner,
                 )
                 if not location:
                     raise HTTPException(410, "项目已删除。")
@@ -196,7 +198,7 @@ class JobQueue:
                 backend, request.kind, payload, environment,
             )
 
-    async def _snapshot(self, row: asyncpg.Record, executor: JobExecutor | None) -> dict | None:
+    async def _snapshot(self, row: Row, executor: JobExecutor | None) -> dict | None:
         """按持久化路由同步一次，暂时失联时等待同编号重试。
 
         Args:
@@ -274,7 +276,7 @@ class JobQueue:
                 snapshot["ended_by"] = actor
         return snapshot
 
-    async def sync(self, job: str) -> asyncpg.Record | None:
+    async def sync(self, job: str) -> Row | None:
         """同一编号串行同步，写回前再核对有无并发取消或删除。"""
         async with self.locks.setdefault(job, asyncio.Lock()), self.poll_slots:
             row = await self.pool.fetchrow("SELECT * FROM moegal_jobs WHERE id=$1", job)
@@ -329,7 +331,7 @@ class JobQueue:
         key: str,
         job: str,
         seconds: int,
-    ) -> asyncpg.Record:
+    ) -> Row:
         """等待任务终态，不占用数据库连接、执行器请求或会话编辑锁。
 
         Args:
@@ -354,7 +356,7 @@ class JobQueue:
             except TimeoutError:
                 pass
 
-    async def scoped(self, owner: str, key: str, job: str) -> asyncpg.Record:
+    async def scoped(self, owner: str, key: str, job: str) -> Row:
         row = await self.pool.fetchrow("""SELECT * FROM moegal_jobs WHERE id=$1 AND owner=$2 AND session_id=$3
                                          AND NOT discarded""", job, owner, key)
         if not row:
@@ -378,18 +380,15 @@ class JobQueue:
             requested_by: 发起操作的用户或 Agent，由调用入口指定。
         """
         # 首次请求和发起人一起落库，重复请求、执行器离线和重启都不会改变归属。
-        changed = await self.pool.fetchval("""UPDATE moegal_jobs SET cancel_requested=true,
-            snapshot=snapshot || jsonb_build_object('cancel_requested_by', $5::text)
-            WHERE id=$1 AND owner=$2 AND session_id=$3 AND NOT discarded AND NOT cancel_requested
-              AND state=ANY($4::text[]) RETURNING id""", job, owner, key, list(ACTIVE), requested_by)
+        changed = await cancel_request(self.pool, job, owner, key, list(ACTIVE), requested_by)
         if changed:
             self.notify(key)
             await self.sync(job)
         return task_view(await self.scoped(owner, key, job))
 
     async def hide_from_list(self, owner: str, key: str, job: str) -> None:
-        hidden = await self.pool.fetchval("""UPDATE moegal_jobs SET list_hidden=true
-            WHERE id=$1 AND owner=$2 AND session_id=$3 AND NOT discarded AND state=ANY($4::text[])
+        hidden = await self.pool.fetchval(f"""UPDATE moegal_jobs SET list_hidden=true
+            WHERE id=$1 AND owner=$2 AND session_id=$3 AND NOT discarded AND state {sql(self.pool).contains(4)}
             RETURNING id""", job, owner, key, list(TERMINAL))
         if not hidden:
             await self.scoped(owner, key, job)

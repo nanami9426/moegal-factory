@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import DataCapabilityPart, OperatorSource
 
+from ..storage.sql import lock_resource, sql
+from ..storage.sessions import write_metadata
 from ..jobs.queue import ACTIVE, cancellation_actor
 from .schemas import StopReceipt
 
@@ -40,7 +42,7 @@ def is_stopping(record) -> bool:
 
 async def write_stop(db, key, metadata, receipt):
     metadata["moegal_stop"] = receipt.model_dump()
-    await db.execute("UPDATE moegal_conv_records SET metadata=$2 WHERE conversation_id=$1", key, json.dumps(metadata))
+    await write_metadata(db, key, metadata)
 
 
 def clear_waiting(metadata, selecting):
@@ -58,7 +60,7 @@ def clear_waiting(metadata, selecting):
 async def begin_stop(db, record, operation, turns, interrupted, shells, selecting):
     key = record.conversation_id
     # 与后台任务登记使用同一把事务锁，覆盖确认时刚提交到队列里的任务。
-    await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", key)
+    await lock_resource(db, key, "session")
     metadata = dict(record.metadata or {})
     cleared = clear_waiting(metadata, selecting)
     for turn in turns:
@@ -66,8 +68,8 @@ async def begin_stop(db, record, operation, turns, interrupted, shells, selectin
         saved.status, saved.error = "failed", "user_stopped"
         saved.interrupt_tools()
         metadata.setdefault("moegal_turns", {})[turn.id] = saved.model_dump(mode="json")
-    jobs = await db.fetch("""UPDATE moegal_jobs SET cancel_requested=true WHERE session_id=$1 AND owner=$2
-        AND NOT discarded AND state=ANY($3::text[]) RETURNING id""", key, record.scope, list(ACTIVE))
+    jobs = await db.fetch(f"""UPDATE moegal_jobs SET cancel_requested=true WHERE session_id=$1 AND owner=$2
+        AND NOT discarded AND state {sql(db).contains(3)} RETURNING id""", key, record.scope, list(ACTIVE))
     outcome = "queue_cleared" if cleared else "finished"
     if interrupted or jobs or shells:
         outcome = "stopping"
@@ -81,7 +83,7 @@ async def begin_stop(db, record, operation, turns, interrupted, shells, selectin
 
 async def finish_stop(db, record, operation):
     key = record.conversation_id
-    jobs = await db.fetch("SELECT state,snapshot FROM moegal_jobs WHERE session_id=$1 AND id=ANY($2::text[])",
+    jobs = await db.fetch(f"SELECT state,snapshot FROM moegal_jobs WHERE session_id=$1 AND id {sql(db).contains(2)}",
                           key, operation["jobs"])
     if any(job["state"] in ACTIVE for job in jobs):
         return False

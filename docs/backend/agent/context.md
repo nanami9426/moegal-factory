@@ -120,7 +120,7 @@ OpenAI 使用 Responses API。Harness 设置 `store: false`，从本地历史和
 
 ## 保存、恢复与用量
 
-PostgreSQL 分开保存原始会话记录与压缩检查点。自动压缩随成功回复一起提交。手动压缩在有变化时保存。检查点记录对应的历史位置，恢复时先核对它是否属于当前历史，再把后续的新消息接到压缩视图后。想知道某一次是否确实写入，可以在[轨迹事件](trajectory.md)中查看检查点状态。[保存和恢复实现](../../../moegal_factory/chat/store.py)
+业务库分开保存原始会话记录与压缩检查点。自动压缩随成功回复一起提交。手动压缩在有变化时保存。检查点记录对应的历史位置，恢复时先核对它是否属于当前历史，再把后续的新消息接到压缩视图后。想知道某一次是否确实写入，可以在[轨迹事件](trajectory.md)中查看检查点状态。[保存和恢复实现](../../../moegal_factory/chat/store.py)
 
 一轮多次调用模型时，用量取最后一次请求的输入和输出。会话详情的 `context_usage` 保存最近一次成功回复的读数，`last_compaction` 提供上次压缩的时间、触发方式与前后估算，模型窗口取自 `context_window`。[用量计算](../../../moegal_factory/models/usage.py) · [会话字段](../../../moegal_factory/chat/schemas.py)
 

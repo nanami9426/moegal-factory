@@ -130,7 +130,7 @@ async def upload(
         async with uploads.admission(scope, [ref.id]) as (refs, _):
             result, = refs
     except BaseException:
-        await uploads.pool.execute("UPDATE moegal_uploads SET state='deleting' WHERE id=$1 AND state='draft' AND kind IS NULL", ref.id)
+        await uploads.abandon_draft(ref.id)
         raise
     # 归属一旦提交，网关中断后仍可用同一上传请求恢复原件。
     await uploads.sync(result.id)

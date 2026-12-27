@@ -3,11 +3,12 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
-import asyncpg
 import httpx
 from pydantic import BaseModel
 
 from filesystem_service.contracts import WorkspaceError
+from ..storage import Connection, Pool, Row
+from ..storage.sql import lock_resource, mark_cleanup, sql
 from ..environment import ExecutionEnvironment, selected_environment
 from .client import WorkspaceFiles, workspace_client
 from .local import LocalClient
@@ -21,7 +22,7 @@ class Workspace(BaseModel):
 
 
 async def register_session_directory(
-    db: asyncpg.Connection,
+    db: Connection,
     owner: str,
     session: str,
     environment: ExecutionEnvironment,
@@ -52,7 +53,7 @@ class Workspaces:
 
     def __init__(
         self,
-        pool: asyncpg.Pool,
+        pool: Pool,
         client: httpx.AsyncClient | None,
         *,
         local_client: httpx.AsyncClient | None = None,
@@ -71,6 +72,10 @@ class Workspaces:
     async def environment(self, owner: str) -> ExecutionEnvironment:
         """独立实例不读取账号的旧版环境偏好。"""
         return self.fixed_environment or await selected_environment(self.pool, owner)
+
+    async def pending(self) -> list[Row]:
+        """列出等待完成创建或删除的项目，以便实例重启后接续。"""
+        return await self.pool.fetch("SELECT id,owner_id,state FROM workspaces WHERE state <> 'active'")
 
     async def list(self, owner: str) -> list[Workspace]:
         rows = await self.pool.fetch("""SELECT id,name,created_at,execution_environment FROM workspaces
@@ -97,7 +102,7 @@ class Workspaces:
         environment = execution_environment or await self.environment(owner)
         self.check_environment(environment)
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 2))", key)
+            await lock_resource(db, key, "workspace")
             if await db.fetchval("SELECT 1 FROM moegal_deleted_workspaces WHERE id=$1", key):
                 raise WorkspaceError(410, "项目已删除。")
             await db.execute("""INSERT INTO workspaces(id,owner_id,name,created_at,state,execution_environment)
@@ -134,7 +139,7 @@ class Workspaces:
         """
         key = str(workspace_id)
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 2))", key)
+            await lock_resource(db, key, "workspace")
             environment = await db.fetchval(
                 "UPDATE workspaces SET state='removing' WHERE id=$1 AND owner_id=$2 RETURNING execution_environment",
                 key, owner,
@@ -233,7 +238,7 @@ class Workspaces:
             environment: 即将产生文件的执行环境。
         """
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", session)
+            await lock_resource(db, session, "session")
             if await db.fetchval("SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", session):
                 raise WorkspaceError(410, "聊天已删除。")
             await register_session_directory(db, owner, session, environment)
@@ -246,18 +251,9 @@ class Workspaces:
             session: 服务端为本次同步请求分配的会话 ID。
         """
         async with self.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", session)
+            await lock_resource(db, session, "session")
             # save_reply 可能已提交。已提交的后台任务也会由 poll_jobs 恢复为可见会话。
-            pending = await db.fetchval("""
-                WITH dirs AS (
-                    DELETE FROM moegal_session_upload_dirs WHERE owner=$1 AND session_id=$2
-                        AND NOT EXISTS (SELECT 1 FROM moegal_conv_records WHERE conversation_id=$2)
-                        AND NOT EXISTS (SELECT 1 FROM moegal_jobs WHERE owner=$1 AND session_id=$2 AND NOT discarded)
-                    RETURNING owner,session_id,execution_environment
-                )
-                INSERT INTO moegal_upload_cleanup(owner,session_id,execution_environment)
-                    SELECT * FROM dirs ON CONFLICT DO NOTHING RETURNING true
-            """, owner, session)
+            pending = await mark_cleanup(db, owner, session, unbound_only=True)
         if pending:
             await self.cleanup_session(owner, session)
 
@@ -298,8 +294,8 @@ class Workspaces:
 
     async def _files(self, owner: str, workspace_id: UUID, states: tuple[str, ...]) -> WorkspaceFiles:
         environment = await self.pool.fetchval(
-            """SELECT execution_environment FROM workspaces
-               WHERE id=$1 AND owner_id=$2 AND state=ANY($3::text[])""",
+            f"""SELECT execution_environment FROM workspaces
+               WHERE id=$1 AND owner_id=$2 AND state {sql(self.pool).contains(3)}""",
             str(workspace_id), owner, states,
         )
         if not environment:

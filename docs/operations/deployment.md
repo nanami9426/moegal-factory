@@ -12,33 +12,44 @@
 python deploy.py harness init --mode local
 ```
 
-编辑 `harness.local.toml`。为 `database.dsn` 填入已创建的 UTF-8 PostgreSQL 15+ 空库连接串，并填写[上游模型配置](#上游模型配置)。本机使用独立的 `native.workspace_root`，示例为 `.local/local-workspaces/`。不连接云端时将 `runtime.cloud_url` 留空。
+编辑 `harness.local.toml`，填写[上游模型配置](#上游模型配置)。本机使用 Python 自带的 SQLite，首次启动会建库。仅使用本机时无需启动 WSL、PostgreSQL、Filesystem 或 Sandbox。`runtime.cloud_url` 留空时，前端也不会尝试连接云端。
+
+```toml
+[runtime]
+mode = "local"
+cloud_url = ""
+web = true
+
+[database]
+path = ""
+```
+
+默认文件为 `%LOCALAPPDATA%\MoegalFactory\database\moegal.db`。要换目录，可将 `path` 写成 `'D:\MoegalData\moegal.db'`，相对路径按仓库根目录解析。使用本地磁盘，避免网络共享目录。普通项目和附件原件仍保存在 `native.workspace_root`，示例为 `.local/local-workspaces/`。
+
+旧版 `harness.local.toml` 再次执行 `init` 时不会被覆盖。请移除 `[database]` 中的 `dsn` 和 `test_dsn`，改用上面的 `path`。本机从新身份和新库开始，旧 PostgreSQL 库和工作区不导入、不删除。
 
 ```powershell
 python deploy.py harness start --mode local
 ```
 
-打开[本机工作台](http://127.0.0.1:5000/)。另开终端运行 `python deploy.py harness status --mode local`，核对端口上运行的模式和数据库名。用 `Ctrl+C` 关闭前台进程。关闭网页不会终止仍在运行的 Harness。
+打开[本机工作台](http://127.0.0.1:5000/)。另开终端运行 `python deploy.py harness status --mode local`，核对端口、SQLite 路径、归属和 WAL 日志模式。该检查不会尝试连接 PostgreSQL。用 `Ctrl+C` 关闭前台进程，关闭网页不会终止运行中的 Harness。
 
 ## 双库与云端启动
 
-可在开发机的 WSL 中共用一个 PostgreSQL 实例。以下示例在空环境中由 PostgreSQL 管理员通过 `psql` 执行一次。密码由 `\password` 交互设置。
+| 配置文件 | 运行位置 | 数据库 | 默认端口 |
+| --- | --- | --- | --- |
+| `harness.local.toml` | Windows | 本地 SQLite 文件 | 5000 |
+| `harness.cloud.toml` | WSL 或 Linux | `postgresql://moegal_cloud:密码@127.0.0.1:5432/moegal_cloud` | 5100 |
+
+需要云端时，准备 UTF-8 PostgreSQL 15+ 业务库，账号须有建表权限。以下示例在空环境中由数据库管理员通过 `psql` 执行一次。
 
 ```sql
-CREATE ROLE moegal_local LOGIN;
-\password moegal_local
-CREATE DATABASE moegal_local OWNER moegal_local ENCODING 'UTF8';
 CREATE ROLE moegal_cloud LOGIN;
 \password moegal_cloud
 CREATE DATABASE moegal_cloud OWNER moegal_cloud ENCODING 'UTF8';
 ```
 
-| 配置文件 | 运行位置 | 连接串示例 | 默认端口 |
-| --- | --- | --- | --- |
-| `harness.local.toml` | Windows | `postgresql://moegal_local:密码@127.0.0.1:5432/moegal_local` | 5000 |
-| `harness.cloud.toml` | WSL 或 Linux | `postgresql://moegal_cloud:密码@127.0.0.1:5432/moegal_cloud` | 5100 |
-
-[启动校验](../../moegal_factory/database.py)在建业务表和恢复任务之前记录并检查 `moegal_runtime` 的归属。已有旧业务表的未标记库、归属不符的库或已有调度进程占用的库都会拒绝启动。每套表只运行一个 Harness worker。若持有调度锁的连接断开，业务连接池再次取用前会重新核对归属并申请锁。旧库和旧工作区可原样保留，独立实例不会同步或迁移它们。
+每个业务库只允许一个调度进程。SQLite 在本机通过文件锁取得调度权。PostgreSQL 在初始化和恢复任务前检查 `moegal_runtime` 和调度锁，连接中断后会重新申请。[存储与验证](../backend/storage.md)
 
 在 Linux 终端中运行以下命令。
 
@@ -52,7 +63,7 @@ python3 deploy.py harness start --mode cloud
 - 云端文件和上传需要 [Filesystem](../../filesystem_service/README.md)，Bash 命令另需 [Sandbox](../../sandbox_service/README.md)。仅云端配置持有节点令牌。另开终端执行 `python3 deploy.py harness status --mode cloud` 验证节点鉴权和能力。
 - 云端模板设置 `web = false`，仅启动 API，无需构建前端。要直接提供云端网页，安装 Node.js 和 npm，设置 `web = true` 后再启动。
 - 本机在 `[runtime]` 下填 `cloud_url = "http://127.0.0.1:5100"` 并重启。远程地址使用 HTTPS 站点根地址。客户端只访问云端 Harness，数据库及文件和沙箱节点不需要暴露给浏览器。
-- 在 WSL 的 `/mnt/` 目录启动时，脚本将 Python 环境放在 `~/.local/share/moegal-factory/cloud-venv`，与 Windows 的 `.venv` 分开。若两个业务库都在 WSL 内，停掉整个 WSL 会让本机库也离线。验证本机完全独立运行时，需把本机连接串指向 Windows 上的数据库。
+- 在 WSL 的 `/mnt/` 目录启动时，脚本将 Python 环境放在 `~/.local/share/moegal-factory/cloud-venv`，与 Windows 的 `.venv` 分开。关闭 WSL 后模拟云端会离线，Windows 本机库仍能启动和读写。
 
 ## 选择执行环境
 
@@ -62,7 +73,7 @@ python3 deploy.py harness start --mode cloud
 | --- | --- |
 | 本机 | 请 Agent 运行 `Get-Location`，核对本机工作区。PowerShell 使用运行 Harness 的系统账号权限，工作目录不提供沙箱隔离。 |
 | 云端 | 请 Agent 运行 `pwd`，核对沙箱内的 `/workspace`。提交后台任务后关闭本机 Harness，保持云端运行，再次登录可查看结果和自动续答。 |
-| 断开云端 | 只停止云端 Harness，保留数据库。刷新本机网页，仍可打开本机项目、上传文件并运行本机命令。 |
+| 断开云端 | 将本机 `runtime.cloud_url` 留空并重启本机 Harness，无需启动 WSL。打开原本机项目，验证聊天历史、上传和命令可用。 |
 
 ## 分开调试
 
@@ -76,7 +87,7 @@ python3 deploy.py harness start --mode cloud
 | --- | --- |
 | `[runtime]` | `mode` 固定为 `local` 或 `cloud`。`web` 控制网页构建与托管。可选的 `cloud_url` 只用于本机。 |
 | `[server]` | 网页与 API 的监听主机和端口、对外站点来源 `public_origin`、HTTPS Cookie 开关 `secure_cookie`。 |
-| `[database]` | `dsn` 连接正式库，`test_dsn` 用于独立测试库。连接串中的密码按 URL 规则编码。 |
+| `[database]` | 本机使用 `path` 指定 SQLite 文件。云端和旧部署使用 `dsn` 连接 PostgreSQL，`test_dsn` 用于隔离测试，密码按 URL 规则编码。 |
 | `[filesystem]` | 云端工作区和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
 | `[sandbox]` | `enabled` 控制云端沙箱连接，`url` 和 `token` 指向内部沙箱协调器。关闭后仍可[回查已保存的任务结果](../backend/agent/tasks.md#执行器与历史记录)。 |
@@ -86,7 +97,7 @@ python3 deploy.py harness start --mode cloud
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
 
-升级旧版单库 Harness 时，[启动初始化](../../moegal_factory/database.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识、参数和执行环境列。历史本机任务回填为 Windows，其余旧任务回填为云端。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
+升级旧版单库 Harness 时，[启动初始化](../../moegal_factory/storage/postgres.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识、参数和执行环境列。历史本机任务回填为 Windows，其余旧任务回填为云端。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
 
 ## 上游模型配置
 
@@ -161,7 +172,16 @@ journalctl -u moegal-harness -n 50
 
 ## 开发验证
 
-在默认选中的配置文件（双端开发时为 `harness.local.toml`）的 `database.test_dsn` 填写一个**独立于正式库**的测试数据库，测试账号需要建 schema 权限。后端测试和连接真实后端的浏览器用例会在该数据库创建并清理各自的 schema。依赖 SSH 时先保持 Harness 运行，以提供转发端口。[测试服务夹具](../../tests/services.py) · [浏览器后端夹具](../../frontend/tests/streaming_backend.py)
+仅验证 Windows 本机时，在仓库根目录执行以下命令。测试使用临时 SQLite 文件和离线模型，前端需已安装 npm 依赖和 Playwright Chromium。
+
+```powershell
+uv run --locked python -m unittest tests.test_sqlite_storage tests.test_local_sqlite
+npm --prefix frontend run test:e2e -- local-sqlite.spec.ts
+```
+
+[本机浏览器测试](../../frontend/tests/local-sqlite.spec.ts)禁止测试 Harness 向外发起网络连接和创建子进程，并核对项目文件能否在刷新后预览。本机 PowerShell 任务的执行与重启续答由[独立后端测试](../../tests/test_sqlite_storage.py)验证。
+
+运行完整测试时，在 `harness.cloud.toml`（旧部署为 `harness.toml`）的 `database.test_dsn` 填写一个**独立于正式库**的 PostgreSQL 测试库，账号需要建 schema 权限。PostgreSQL 测试会创建并清理各自的 schema。本机配置不接收 PostgreSQL 测试连接串。[测试服务夹具](../../tests/services.py) · [浏览器后端夹具](../../frontend/tests/streaming_backend.py)
 
 在仓库根目录执行下列检查。前端依赖由首次启动安装，也可先执行 `npm --prefix frontend ci`。首次运行浏览器用例时，如本机缺少 Playwright 的 Chromium，在 `frontend/` 内执行 `npx playwright install chromium`。
 
@@ -171,7 +191,7 @@ npm --prefix frontend run build
 npm --prefix frontend run test:e2e
 ```
 
-验证双端可单独执行 `uv run --locked python -m unittest tests.test_dual_runtime` 和 `npm --prefix frontend run test:e2e -- dual-runtime.spec.ts`。可选设 `MOEGAL_TEST_LARGE_MCP=1` 验证 501 MiB 文件上传、复制和分段下载，需约 1 GiB 临时空间。[双端后台测试](../../tests/test_dual_runtime.py)和[浏览器测试](../../frontend/tests/dual-runtime.spec.ts)使用独立的临时表和模拟模型。后者通过[两个真实 HTTP 端口](../../frontend/tests/dual_backend.py)验证登录、附件、跨端重试和流式回复。真实节点联调从 `harness.cloud.toml` 读取节点配置。
+验证双端可单独执行 `uv run --locked python -m unittest tests.test_dual_runtime` 和 `npm --prefix frontend run test:e2e -- dual-runtime.spec.ts`。可选设 `MOEGAL_TEST_LARGE_MCP=1` 验证 501 MiB 文件上传、复制和分段下载，需约 1 GiB 临时空间。[双端后台测试](../../tests/test_dual_runtime.py)和[浏览器测试](../../frontend/tests/dual-runtime.spec.ts)使用临时 SQLite 文件、独立的 PostgreSQL 测试表和模拟模型。后者通过[两个真实 HTTP 端口](../../frontend/tests/dual_backend.py)验证登录、附件、跨端重试和流式回复。真实节点联调从 `harness.cloud.toml` 读取节点配置。
 
 验证「运行命令后保存项目记忆」时，可在已配置可用沙箱和文件网关的环境中运行[同轮写入测试](../../tests/test_file_management.py)。测试使用模拟模型、独立测试库和真实执行节点，创建一次性项目，结束后移除。以下命令在 PowerShell 中运行。
 

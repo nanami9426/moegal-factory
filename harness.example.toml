@@ -11,8 +11,9 @@ public_origin = ""
 secure_cookie = false
 
 [database]
-dsn = "postgresql://moegal_local:CHANGE_ME@127.0.0.1:5432/moegal_local"
-test_dsn = ""
+# 留空时自动创建 %LOCALAPPDATA%\MoegalFactory\database\moegal.db。
+# 也可以填本地文件路径，例如 'D:\MoegalData\moegal.db'，相对路径以仓库根目录为准。
+path = ""
 
 [model]
 default_model = ""

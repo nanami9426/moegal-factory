@@ -6,15 +6,17 @@
 
 ## 启动本机工作台
 
-1. 在 Windows 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。为本机新建一个 UTF-8 PostgreSQL 15+ 数据库，账号需有建表权限。
-2. 在仓库根目录运行 `python deploy.py harness init --mode local`。编辑生成的 `harness.local.toml`，填入 `database.dsn` 和[模型地址、密钥及默认模型](docs/operations/deployment.md#上游模型配置)。
-3. 运行 `python deploy.py harness start --mode local`，打开[本机工作台](http://127.0.0.1:5000/)。首次启动会安装依赖并构建前端，网页自动进入本机身份。另开终端运行 `python deploy.py harness status --mode local` 检查服务。
+1. 在 Windows 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。仅使用本机工作台时无需 WSL、Docker 或 PostgreSQL 服务。
+2. 在仓库根目录运行 `python deploy.py harness init --mode local`，编辑生成的 `harness.local.toml`，填写[上游模型地址、密钥和默认模型](docs/operations/deployment.md#上游模型配置)。只用本机时将 `runtime.cloud_url` 留空。
+3. 运行 `python deploy.py harness start --mode local`，打开[本机工作台](http://127.0.0.1:5000/)。首次启动会安装依赖、构建前端、创建 SQLite 文件。网页自动进入本机身份。另开终端运行 `python deploy.py harness status --mode local` 查看数据库路径和服务状态。
 
-本机聊天、项目、任务和偏好保存在本机实例的库里。项目文件和[聊天附件](docs/frontend/uploads.md)保存在 `native.workspace_root` 指定的目录。**PowerShell 直接使用运行 Harness 的 Windows 账号权限，没有沙箱隔离。** 本机入口只允许回环访问，请使用可信的系统账号和浏览器。模型请求仍会发送到配置的上游。
+本机数据库默认为 `%LOCALAPPDATA%\MoegalFactory\database\moegal.db`。聊天、偏好、项目索引和任务保存在 SQLite 中。项目文件和[上传原件](docs/frontend/uploads.md)由 `native.workspace_root` 管理。已有本机 PostgreSQL 配置的用户请将 `[database]` 下的 `dsn`、`test_dsn` 替换为 `path = ""`。本机从新库开始，旧数据不导入。[存储位置与验证](docs/backend/storage.md)
+
+**PowerShell 使用运行 Harness 的 Windows 账号权限，没有沙箱隔离。** 本机入口只允许回环访问。模型请求仍会发送给所配置的上游，使用远程模型时需要网络连接。
 
 ## 连接云端（可选）
 
-在 WSL 或 Linux 中运行 `python3 deploy.py harness init --mode cloud`。为 `harness.cloud.toml` 配置另一个空库、云端模型和 [Filesystem](filesystem_service/README.md)。需要执行命令时启用 [Sandbox](sandbox_service/README.md)。运行 `python3 deploy.py harness start --mode cloud`。
+在 WSL 或 Linux 中运行 `python3 deploy.py harness init --mode cloud`。为 `harness.cloud.toml` 配置独立的 PostgreSQL 15+ 数据库、云端模型和 [Filesystem](filesystem_service/README.md)。需要执行命令时启用 [Sandbox](sandbox_service/README.md)。运行 `python3 deploy.py harness start --mode cloud`。
 
 本机 `[runtime]` 的 `cloud_url` 填云端 Harness 地址，WSL 联调可填 `"http://127.0.0.1:5100"`。重启本机服务，点左下角头像，选择「登录云端」登录或注册。项目、最近聊天和后台任务可以一起查看。新聊天上传附件前即可选位置，已有聊天和项目固定归属。退出云端账号后本机仍可用。
 

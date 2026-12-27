@@ -4,12 +4,12 @@ import secrets
 import time
 from uuid import uuid4
 
-import asyncpg
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from pydantic import BaseModel, Field
 
 from ..models.capabilities import Effort
+from ..storage import Connection, Pool
 
 SESSION_SECONDS = 7 * 24 * 3600
 hasher = PasswordHasher()
@@ -41,12 +41,12 @@ def token_digest(token: str) -> str:
 
 
 class AuthStore:
-    def __init__(self, pool: asyncpg.Pool):
+    def __init__(self, pool: Pool):
         self.pool = pool
         self.dummy_hash = hasher.hash(secrets.token_urlsafe())
         self.hash_slots = asyncio.Semaphore(4)
 
-    async def _issue(self, db, user: User) -> tuple[User, str]:
+    async def _issue(self, db: Connection, user: User) -> tuple[User, str]:
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         await db.execute("DELETE FROM login_sessions WHERE expires <= $1", now)
@@ -59,10 +59,12 @@ class AuthStore:
         async with self.hash_slots:
             encoded = await asyncio.to_thread(hasher.hash, password)
         async with self.pool.acquire() as db, db.transaction():
-            try:
-                await db.execute("INSERT INTO users VALUES ($1,$2,$3,$4)", user.id, name, name.casefold(), encoded)
-            except asyncpg.UniqueViolationError as exc:
-                raise DuplicateUsername from exc
+            inserted = await db.fetchval(
+                "INSERT INTO users VALUES ($1,$2,$3,$4) ON CONFLICT(name_key) DO NOTHING RETURNING id",
+                user.id, name, name.casefold(), encoded,
+            )
+            if not inserted:
+                raise DuplicateUsername
             return await self._issue(db, user)
 
     async def local_session(self) -> tuple[User, str]:
@@ -116,7 +118,7 @@ class AuthStore:
 
     async def get_avatar(self, user_id: str, version: str | None) -> bytes | None:
         return await self.pool.fetchval("""
-            SELECT png FROM user_avatars WHERE user_id=$1 AND ($2::text IS NULL OR version=$2)
+            SELECT png FROM user_avatars WHERE user_id=$1 AND (CAST($2 AS TEXT) IS NULL OR version=$2)
         """, user_id, version)
 
     async def account(self, user: User) -> Account:

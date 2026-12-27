@@ -17,8 +17,8 @@ from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 from frontend.tests.streaming_backend import gates, release, upstream
 from moegal_factory.app import create_app
-from moegal_factory.config import Runtime, Settings
-from tests.services import test_database, test_services
+from moegal_factory.config import Runtime
+from tests.services import local_settings, test_services
 
 
 @asynccontextmanager
@@ -45,7 +45,6 @@ async def serve(app: FastAPI) -> AsyncIterator[str]:
 
 async def main() -> None:
     async with (
-        test_database() as local_dsn,
         test_services() as cloud,
         AsyncOpenAI(api_key="offline", base_url="https://offline.test", max_retries=0,
                     http_client=httpx.AsyncClient(transport=httpx.MockTransport(upstream))) as client,
@@ -54,10 +53,7 @@ async def main() -> None:
         with TemporaryDirectory() as folder, patch("moegal_factory.app.create_provider", return_value=provider):
             cloud.runtime = Runtime(mode="cloud", web=False)
             async with serve(create_app(cloud)) as cloud_url:
-                settings = Settings(
-                    runtime=Runtime(mode="local", cloud_url=cloud_url, web=False),
-                    database={"dsn": local_dsn}, native={"workspace_root": Path(folder)}, model=cloud.model,
-                )
+                settings = local_settings(Path(folder), cloud_url=cloud_url, model=cloud.model)
                 local = create_app(settings)
                 local.post("/_test/release/{name}")(release)
                 async with serve(local) as url:

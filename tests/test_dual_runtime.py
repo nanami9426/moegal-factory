@@ -22,7 +22,8 @@ from moegal_factory.auth.routes import CLOUD_COOKIE, LOCAL_COOKIE
 from moegal_factory.config import Runtime, Settings
 from moegal_factory.database import claim_database, harness_pool
 from moegal_factory.profiles import profile_path
-from tests.services import test_database, test_services
+from moegal_factory.storage.sqlite import SQLitePool, sqlite_pool
+from tests.services import local_settings, test_database, test_services
 
 LOCAL = "/api/local"
 CLOUD = "/api/cloud"
@@ -55,11 +56,11 @@ class RuntimeSettings(unittest.TestCase):
             }}}},
         ):
             with self.subTest(values=values), self.assertRaises(ValidationError):
-                Settings(runtime={"mode": "local"}, database={"dsn": "unused"}, **values)
+                Settings(runtime={"mode": "local"}, **values)
         for url in ("http://external.test", "https://user@service.test", "https://service.test/path",
                     "http://localhost:5000", "https://service.test?forward=yes"):
             with self.subTest(url=url), self.assertRaises(ValidationError):
-                Settings(runtime={"mode": "local", "cloud_url": url}, database={"dsn": "unused"})
+                Settings(runtime={"mode": "local", "cloud_url": url})
         with self.assertRaises(ValidationError):
             Runtime(mode="cloud", cloud_url="https://service.test")
 
@@ -70,11 +71,21 @@ class DatabaseOwnership(unittest.IsolatedAsyncioTestCase):
         db = await asyncpg.connect(dsn)
         self.addAsyncCleanup(db.close)
         await db.execute("CREATE TABLE users (id text PRIMARY KEY)")
-        for mode in ("cloud", "local"):
-            with self.assertRaisesRegex(ValueError, "旧业务库"):
-                async with claim_database(dsn, mode):
-                    self.fail()
+        with self.assertRaisesRegex(ValueError, "旧业务库"):
+            async with claim_database(dsn, "cloud"):
+                self.fail()
+        with self.assertRaisesRegex(ValueError, "SQLite"):
+            async with claim_database(dsn, "local"):
+                self.fail()
         self.assertIsNone(await db.fetchval("SELECT to_regclass('moegal_runtime')"))
+
+    async def test_cloud_tables_cannot_be_claimed_by_legacy_mode(self) -> None:
+        dsn = await self.enterAsyncContext(test_database())
+        async with claim_database(dsn, "cloud"):
+            pass
+        with self.assertRaisesRegex(ValueError, "数据库属于 cloud"):
+            async with claim_database(dsn, None):
+                self.fail()
 
     async def test_pool_rechecks_ownership_after_a_dropped_lease(self) -> None:
         dsn = await self.enterAsyncContext(test_database())
@@ -86,7 +97,7 @@ class DatabaseOwnership(unittest.IsolatedAsyncioTestCase):
                 leases.append(conn)
                 yield conn
 
-        with patch("moegal_factory.database.claim_database", capture):
+        with patch("moegal_factory.storage.postgres.claim_database", capture):
             async with harness_pool(dsn, "cloud") as pool:
                 await leases[0].close()
                 async with claim_database(dsn, "cloud"):
@@ -98,14 +109,12 @@ class DatabaseOwnership(unittest.IsolatedAsyncioTestCase):
 
 class IndependentHarnesses(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.dsn = await self.enterAsyncContext(test_database())
         folder = Path(self.enterContext(TemporaryDirectory()))
         cloud = await self.enterAsyncContext(test_services())
         cloud.runtime = Runtime(mode="cloud", web=False)
-        local = Settings(
-            runtime=Runtime(mode="local", cloud_url="http://127.0.0.1:5100", web=False),
-            database={"dsn": self.dsn}, native={"workspace_root": folder}, model=cloud.model,
-        )
+        local = local_settings(folder, model=cloud.model, cloud_url="http://127.0.0.1:5100")
+        self.path = Path(local.database.path)
+        self.dsn = cloud.database.dsn.get_secret_value()
         self.done = False
         self.job_ids: list[str] = []
 
@@ -156,16 +165,19 @@ class IndependentHarnesses(unittest.IsolatedAsyncioTestCase):
         return local.raise_for_status().json()["id"], remote.raise_for_status().json()["id"]
 
     async def test_mode_and_single_dispatcher_checked_before_recovery(self) -> None:
+        self.assertIsInstance(self.local.state.auth.pool, SQLitePool)
+        self.assertIsInstance(self.cloud.state.auth.pool, asyncpg.Pool)
         with self.assertRaisesRegex(ValueError, "已有 Harness"):
-            async with claim_database(self.dsn, "local"):
+            async with sqlite_pool(self.path):
+                self.fail()
+        with self.assertRaisesRegex(ValueError, "已有 Harness"):
+            async with claim_database(self.dsn, "cloud"):
                 self.fail()
         await self.local_stack.aclose()
-        for mode in ("cloud", None):
-            with self.assertRaisesRegex(ValueError, "数据库属于 local"):
-                async with claim_database(self.dsn, mode):
-                    self.fail()
-        async with claim_database(self.dsn, "local"):
-            pass
+        async with sqlite_pool(self.path) as db:
+            self.assertEqual(await db.fetchval("SELECT mode FROM moegal_runtime"), "local")
+        mode = await self.cloud.state.auth.pool.fetchval("SELECT mode FROM moegal_runtime")
+        self.assertEqual(mode, "cloud")
 
     async def test_login_separation_and_explicit_local_bootstrap(self) -> None:
         client = self.browser

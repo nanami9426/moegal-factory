@@ -10,7 +10,6 @@ from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
-import asyncpg
 import httpx
 from fastapi import HTTPException
 from pydantic_ai import Agent, AgentRunResult, Conversation
@@ -23,6 +22,9 @@ from pydantic_ai.messages import (
 from pydantic_ai_harness.detect_loops import LoopDetectedError
 
 from filesystem_service.contracts import WorkspaceError
+from ..storage import DATABASE_ERRORS, Row
+from ..storage.sessions import add_stop_alias, pending_stops, stop_receipt
+from ..storage import tasks as task_records
 from ..environment import ExecutionEnvironment, job_environment
 from ..harness.compaction import ContextWindowFull
 from ..harness.images import ImageContext
@@ -155,7 +157,7 @@ class Sessions:
     def _commands_available(self, environment: ExecutionEnvironment) -> bool:
         return self.windows_available() if environment == "windows" else self.sandbox is not None
 
-    def _trace_terminal(self, row: asyncpg.Record) -> None:
+    def _trace_terminal(self, row: Row) -> None:
         trace = RunTrace(self.traces.emit, row["session_id"], row["turn_id"], purpose="后台任务")
         trace.note("job", row["description"], task_view(row), job=row["id"], job_state=row["state"])
 
@@ -201,8 +203,8 @@ class Sessions:
             self._notify(key)
         # Cancelled generators finish under the edit lock, so join them after releasing it.
         await asyncio.gather(*tasks, return_exceptions=True)
-        rows = await self.jobs.pool.fetch("SELECT id FROM moegal_jobs WHERE session_id=$1 AND owner=$2 AND discarded", key, owner)
-        await asyncio.gather(*(self.jobs.sync(row["id"]) for row in rows))
+        jobs = await task_records.discarded_jobs(self.jobs.pool, owner, key)
+        await asyncio.gather(*(self.jobs.sync(job) for job in jobs))
         try:
             await self.workspaces.cleanup_session(owner, key)
         except WorkspaceError:
@@ -214,20 +216,14 @@ class Sessions:
             return
         environment = files.execution_environment
         keys = await self.store.workspace_session_ids(owner, workspace_id)
-        if await self.jobs.pool.fetchval("""SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2
-                AND state=ANY($3::text[]) LIMIT 1""", owner, str(workspace_id), list(ACTIVE)):
-            await self.jobs.pool.execute("UPDATE moegal_jobs SET discarded=true,cancel_requested=true WHERE owner=$1 AND project=$2",
-                                         owner, str(workspace_id))
-            # 先阻止派发。每个会话随后按原执行器逐项清理，沙箱另有项目挂载要回收。
-            if environment == "sandbox" and self.sandbox and await self.jobs.pool.fetchval(
-                "SELECT 1 FROM moegal_jobs WHERE owner=$1 AND project=$2 AND backend='sandbox' LIMIT 1",
-                owner, str(workspace_id),
-            ):
-                try:
-                    response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
-                    response.raise_for_status()
-                except httpx.HTTPError:
-                    logger.warning("Project task cancellation pending for %s", workspace_id)
+        # 先在数据库内阻止派发。提交后再访问可能离线的沙箱。
+        mounted = await task_records.discard_project(self.jobs.pool, owner, str(workspace_id), list(ACTIVE))
+        if mounted and environment == "sandbox" and self.sandbox:
+            try:
+                response = await self.sandbox.delete(f"/projects/{owner}/{workspace_id}/sandboxes", timeout=20)
+                response.raise_for_status()
+            except httpx.HTTPError:
+                logger.warning("Project task cancellation pending for %s", workspace_id)
         # A synchronous /chat request may still be generating its first, as-yet unsaved reply.
         keys.update(key for key, account, project in self._workers.values() if account == owner and project == workspace_id)
         for key in keys:
@@ -294,9 +290,7 @@ class Sessions:
         messages = [*detail.turns, *detail.queued_messages]
         ids = {f.id for message in messages for f in message.attachments}
         if ids:
-            rows = await self.uploads.pool.fetch("""SELECT id FROM moegal_uploads WHERE owner=$1 AND id=ANY($2::text[])
-                AND state IN ('ready','publishing')""", record.scope, list(ids))
-            available = {r["id"] for r in rows}
+            available = await self.uploads.available_ids(record.scope, ids)
             for message in messages:
                 message.attachments = [f.model_copy(update={"deleted": f.id not in available}) for f in message.attachments]
         turns = {turn.id: turn for turn in detail.turns}
@@ -475,7 +469,7 @@ class Sessions:
                     if not saved and record is None and not project:
                         try:
                             await self.workspaces.discard_unbound_session(owner, key)
-                        except (asyncpg.PostgresError, OSError, TimeoutError, WorkspaceError):
+                        except (*DATABASE_ERRORS, OSError, TimeoutError, WorkspaceError):
                             logger.warning("首次回复失败后，普通聊天工作区尚未完成清理。")
             if first_answer:
                 self._start_title(key, body.message, result.output, expected_title=existing_title, tid=trace.turn)
@@ -560,18 +554,10 @@ class Sessions:
                 logger.warning("Manual compaction for %s failed (%s)", key, type(exc).__name__)
             saved = False
             try:
-                async with edit, self.jobs.pool.acquire() as db, db.transaction():
-                    row = await db.fetchrow("""SELECT head_id,metadata FROM moegal_conv_records
-                        WHERE conversation_id=$1 AND scope=$2 FOR UPDATE""", key, owner)
-                    metadata = json.loads(row["metadata"]) if row else {}
-                    if metadata.get("moegal_compact_pending") != operation or row["head_id"] != record.head_id:
+                async with edit:
+                    if not await self.store.finish_compaction(record, operation, status, context):
                         return
-                    del metadata["moegal_compact_pending"]
-                    metadata["moegal_compact_status"] = status
-                    await db.execute("UPDATE moegal_conv_records SET metadata=$2 WHERE conversation_id=$1", key, json.dumps(metadata))
-                    if status == "completed":
-                        await self.store.write_checkpoint(db, key, record.head_id, context)
-                saved = status == "completed"
+                    saved = status == "completed"
             finally:
                 context.settle(saved)
             self._notify(key)
@@ -586,8 +572,7 @@ class Sessions:
             record = await self.store.owned_record(key, owner)
             if not record:
                 raise UnknownSession
-            previous = await self.jobs.pool.fetchrow("""SELECT id,outcome FROM moegal_chat_stops
-                WHERE session_id=$1 AND (id=$2 OR $2=ANY(aliases))""", key, operation)
+            previous = await stop_receipt(self.jobs.pool, key, operation)
             if previous:
                 return StopReceipt(**previous)
             selecting = [tid for session, tid in self._selecting if session == key]
@@ -597,8 +582,7 @@ class Sessions:
                 metadata = dict(record.metadata)
                 cleared = clear_waiting(metadata, selecting)
                 async with self.jobs.pool.acquire() as db, db.transaction():
-                    await db.execute("""UPDATE moegal_chat_stops SET aliases=array_append(aliases,$3),cleared=cleared OR $4
-                        WHERE session_id=$1 AND id=$2""", key, active.id, operation, cleared)
+                    await add_stop_alias(db, key, active.id, operation, cleared)
                     if cleared:
                         await write_stop(db, key, metadata, active)
                 self._notify(key)
@@ -621,7 +605,7 @@ class Sessions:
             return receipt
 
     async def reconcile_stops(self):
-        rows = await self.jobs.pool.fetch("SELECT * FROM moegal_chat_stops WHERE outcome='stopping'")
+        rows = await pending_stops(self.jobs.pool)
         for row in rows:
             key = row["session_id"]
             if any(session == key and not task.done() for task, (session, _, _) in self._workers.items()):
@@ -705,7 +689,7 @@ class Sessions:
                 if files:
                     if wake_job and files.execution_environment != environment:
                         # 升级前的任务可能曾在另一端执行。保留回执，不在新位置自动续答。
-                        await self.jobs.pool.execute("UPDATE moegal_jobs SET suppress_wake=true WHERE id=$1", wake_job)
+                        await task_records.suppress_wake(self.jobs.pool, wake_job)
                         return None
                     # 项目创建后固定位置；修改默认值只影响普通聊天和后续新建的项目。
                     environment = files.execution_environment
@@ -1183,12 +1167,7 @@ class Sessions:
         await self.jobs.poll()
         if not agent or not catalog:
             return
-        rows = await self.jobs.pool.fetch("""SELECT * FROM moegal_jobs WHERE NOT discarded AND NOT suppress_wake AND
-            ((delivered<2 AND wake_failed<2 AND state = ANY($1::text[])) OR
-             (delivered=0 AND wake_failed=0 AND NOT cancel_requested AND (confirm_later OR snapshot->>'queued'='true')
-              AND snapshot->>'admitted' IS NOT NULL))
-            ORDER BY created""",
-                                          list(TERMINAL))
+        rows = await task_records.wake_candidates(self.jobs.pool, list(TERMINAL))
         for row in rows:
             key, owner, model_id = row["session_id"], row["owner"], row["model"]
             if self._lock_for(key).locked() or any(k == key for k, _ in self._live):
@@ -1210,8 +1189,7 @@ class Sessions:
                 existing = next((t for t in detail.turns if t.id == tid), None) if detail else None
                 if existing:
                     if existing.status == "failed":
-                        await self.jobs.pool.execute("UPDATE moegal_jobs SET wake_failed=GREATEST(wake_failed,$1) WHERE id=$2",
-                                                     stage, row["id"])
+                        await task_records.record_failed_wake(self.jobs.pool, row["id"], stage)
                     continue
                 origin_turn = next((t for t in detail.turns if t.id == row["turn_id"]), None) if detail else None
                 if origin_turn and origin_turn.status == "failed":
@@ -1222,8 +1200,7 @@ class Sessions:
                     model = catalog.model_override(choice)
                 except ModelNotFoundError:
                     # 原任务结果仍在，只停止无法路由的自动续答，不跨供应商 fallback。
-                    await self.jobs.pool.execute("UPDATE moegal_jobs SET wake_failed=GREATEST(wake_failed,$1) WHERE id=$2",
-                                                 stage, row["id"])
+                    await task_records.record_failed_wake(self.jobs.pool, row["id"], stage)
                     continue
                 async def resolve():
                     return choice, model

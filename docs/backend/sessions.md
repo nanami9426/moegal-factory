@@ -34,7 +34,7 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 ## 模型显示偏好
 
-登录、注册和 `GET /auth/me` 返回的 `hidden_model_ids` 是该账号取消勾选的模型 ID。新账号和没有偏好记录的旧账号返回空数组。Harness 启动时自动创建 PostgreSQL 表 `user_model_preferences`，每个账号最多一条记录。
+登录、注册和 `GET /auth/me` 返回的 `hidden_model_ids` 是该账号取消勾选的模型 ID。新账号和没有偏好记录的旧账号返回空数组。Harness 启动时自动创建业务表 `user_model_preferences`，每个账号最多一条记录。
 
 例如，要只隐藏 DeepSeek 下的一个模型，向 `PUT /auth/model-visibility` 提交完整隐藏名单，ID 取自 `GET /models`。
 
@@ -66,7 +66,7 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 {"model":"deepseek::deepseek-flash","reasoning_effort":"max"}
 ```
 
-传 `null` 清除该模型的偏好，传字符串 `"none"` 表示关闭思考。登录、注册和 `GET /auth/me` 返回按完整模型 ID 索引的 `model_efforts`，新账号为空对象。Harness 启动时自动创建 PostgreSQL 表 `user_model_efforts`，每个账号和模型组合只存一条选择。恢复模型显示设置不会清除思考强度。[账号接口](../../moegal_factory/auth/routes.py) · [偏好存储](../../moegal_factory/auth/store.py)
+传 `null` 清除该模型的偏好，传字符串 `"none"` 表示关闭思考。登录、注册和 `GET /auth/me` 返回按完整模型 ID 索引的 `model_efforts`，新账号为空对象。Harness 启动时自动创建业务表 `user_model_efforts`，每个账号和模型组合只存一条选择。恢复模型显示设置不会清除思考强度。[账号接口](../../moegal_factory/auth/routes.py) · [偏好存储](../../moegal_factory/auth/store.py)
 
 **提交聊天**　网页按偏好填入本次请求。直接调用 `POST /chat` 或 `PUT /sessions/{id}/turns/{turn_id}` 时，省略 `reasoning_effort` 或传 `null` 都让供应商决定强度，即使账号已保存偏好也一样。例如，同步请求可发送以下内容。
 
@@ -88,7 +88,7 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 | 查看 | `GET /auth/avatar` 返回 PNG。可用 `?v=版本号` 指定当前版本。未设置头像或版本已过期时返回 404。 |
 | 恢复默认 | `DELETE /auth/avatar` 删除自定义图片，返回 `avatar_version` 为 `null` 的账号信息。 |
 
-Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保留当前版本。服务端解码并重新编码图片，去除原有元数据。超出大小上限返回 413，媒体类型不符返回 415，图片损坏或尺寸不符返回 422，原头像保持不变。
+Harness 启动时自动创建业务表 `user_avatars`，每个账号只保留当前版本。服务端解码并重新编码图片，去除原有元数据。超出大小上限返回 413，媒体类型不符返回 415，图片损坏或尺寸不符返回 422，原头像保持不变。
 
 运行 `uv run --locked python -m unittest tests.test_auth` 验证替换、重新登录、账号隔离及恢复默认。[认证路由](../../moegal_factory/auth/routes.py) · [图片校验](../../moegal_factory/auth/avatar.py) · [头像存储](../../moegal_factory/auth/store.py) · [网页裁剪](../frontend/chat.md#更换头像)
 

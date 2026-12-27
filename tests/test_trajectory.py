@@ -17,7 +17,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from moegal_factory.app import app
 from moegal_factory.harness.trajectory import capture_images
-from tests.services import test_services
+from tests.services import sign_in, test_services
 
 
 class CaptureTests(unittest.TestCase):
@@ -41,9 +41,13 @@ class CaptureTests(unittest.TestCase):
 
 
 class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
+    local = False
+
     async def asyncSetUp(self):
         self.files_root = Path(self.enterContext(TemporaryDirectory()))
-        await self.enterAsyncContext(test_services(self.files_root))
+        settings = await self.enterAsyncContext(test_services(self.files_root, local=self.local))
+        if self.local:
+            self.files_root = settings.native.workspace_root / "projects"
         self.image_args = None
         self.failure_response = None
         self.bodies = []
@@ -57,12 +61,10 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.server = await self.enterAsyncContext(AsyncExitStack())
         await self.server.enter_async_context(app.router.lifespan_context(app))
         self.client, self.other = [await self.enterAsyncContext(httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test")) for _ in range(2)]
-        for name, client in [("Alice", self.client), ("Bob", self.other)]:
-            response = await client.post("/auth/register", json={"username": name, "password": "trace-password"})
-            response.raise_for_status()
-            if client is self.client:
-                self.owner = response.json()["id"]
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:5000")) for _ in range(2)]
+        self.owner = await sign_in(self.client, self.local, "Alice")
+        if not self.local:
+            await sign_in(self.other, False, "Bob")
 
     async def upstream(self, request):
         data = json.loads(request.content)
@@ -127,7 +129,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["usage"]["input_tokens"], 20)
         self.assertNotIn("test-secret", str(first))
         for route in (path, path + "/" + rows[1]["id"], path + "/events"):
-            self.assertEqual((await self.other.get(route)).status_code, 404)
+            self.assertEqual((await self.other.get(route)).status_code, 401 if self.local else 404)
         tail = (await self.client.get(path, params={"limit": 1})).json()
         prev = (await self.client.get(path, params={"before": tail["before"]})).json()
         self.assertNotIn(tail["items"][0]["id"], [r["id"] for r in prev["items"]])
@@ -136,9 +138,14 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(path + "/" + second["id"])).json()["body"], second["body"])
             pool = app.state.sessions.jobs.pool
             # 旧记录只有 SDK 输出和 HTTP 消息。按已记录的调用 ID 恢复跳转。
-            await pool.execute("""UPDATE moegal_trace_events SET header=header -
-                ARRAY['links_version','wire_version','executions','requested_by','consumed_by','output_calls']::text[]
-                WHERE session_id=$1""", sid)
+            if self.local:
+                await pool.execute("""UPDATE moegal_trace_events SET header=json_remove(header,
+                    '$.links_version','$.wire_version','$.executions','$.requested_by','$.consumed_by','$.output_calls')
+                    WHERE session_id=$1""", sid)
+            else:
+                await pool.execute("""UPDATE moegal_trace_events SET header=header -
+                    ARRAY['links_version','wire_version','executions','requested_by','consumed_by','output_calls']::text[]
+                    WHERE session_id=$1""", sid)
             for event, expected in ((first, {"executions": first["executions"]}),
                                     (tool, {"requested_by": first["id"], "consumed_by": second["id"]})):
                 legacy = (await self.client.get(path + "/" + event["id"])).raise_for_status().json()
@@ -182,7 +189,7 @@ class TrajectoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await pool.fetchval("SELECT count(*) FROM moegal_trace_images WHERE session_id=$1", session), 1)
         self.assertEqual((await self.client.get(path + "/images/0")).content, normalized)
         for suffix in ("/images/0", "/request.json"):
-            self.assertEqual((await self.other.get(path + suffix)).status_code, 404)
+            self.assertEqual((await self.other.get(path + suffix)).status_code, 401 if self.local else 404)
 
         # 另一个项目聊天先只有文字，模型主动读同一份上传，第二次请求才有像素。
         self.image_args = {"id": ids[0]}

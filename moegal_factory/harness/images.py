@@ -14,6 +14,7 @@ from pydantic_ai.tools import RunContext
 
 from filesystem_service.contracts import WorkspaceError
 from filesystem_service.images import MAX_REQUEST_BYTES, MAX_REQUEST_IMAGES, normalize_image
+from ..storage.sql import lock_resource
 from ..workspaces.uploads import UploadRef, UploadScope, Uploads
 
 PREFIX = "moegal-image://"
@@ -124,13 +125,13 @@ class ImageContext(AbstractCapability):
         data, mime, width, height = await asyncio.to_thread(normalize_image, data)
         digest = hashlib.sha256(data).hexdigest()
         async with self.uploads.pool.acquire() as db, db.transaction():
-            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,1))", self.session)
+            await lock_resource(db, self.session, "session")
             if await db.fetchval("SELECT 1 FROM moegal_deleted_sessions WHERE session_id=$1", self.session):
                 raise WorkspaceError(410, "聊天已删除。")
             item = await db.fetchval("""SELECT id FROM moegal_image_snapshots
                 WHERE session_id=$1 AND owner=$2 AND digest=$3""", self.session, self.scope.owner, digest)
             if not item:
-                used = await db.fetchval("""SELECT coalesce(sum(octet_length(data)),0) FROM moegal_image_snapshots
+                used = await db.fetchval("""SELECT coalesce(sum(length(data)),0) FROM moegal_image_snapshots
                     WHERE session_id=$1 AND owner=$2""", self.session, self.scope.owner)
                 if used + len(data) > SNAPSHOT_LIMIT:
                     raise WorkspaceError(413, "本会话的图片快照空间已满（64 MiB）。")

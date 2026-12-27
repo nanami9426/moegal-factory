@@ -7,6 +7,11 @@ frontend/.vite/
 frontend/test-results/
 frontend/playwright-report/
 data/*.sqlite3*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
 data/workspaces/
 
 /harness.toml

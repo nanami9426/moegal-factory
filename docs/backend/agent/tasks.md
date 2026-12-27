@@ -10,7 +10,7 @@ Agent 把耗时命令或 MCP 工具调用交给后台后，可以继续处理当
 | `mcp_<服务名>__<工具名>` | 调用列入 `background_tools` 的工具 | [工具分发](../../../moegal_factory/mcp/toolsets.py)登记任务并返回编号，实际调用由独立的 [MCP 执行器](../../../moegal_factory/jobs/mcp.py)完成。 |
 | `list_tasks` | 用户问「还在跑吗」 | 查询本会话的活动任务，运行中的任务可附最近输出。 |
 | `cancel_task` | 停止不再需要的后台任务 | 按任务编号请求原执行器取消，返回当前状态和已有结果。 |
-| `search_tasks` | 按描述、状态或日期找历史任务 | Harness 在 PostgreSQL 中按会话筛选候选。 |
+| `search_tasks` | 按描述、状态或日期找历史任务 | Harness 在所属实例的业务库中按会话筛选候选。 |
 | `get_task_result` | 已知编号，核对退出码、警告或输出，也可等待任务结束 | 默认读取已保存的结果快照。传 `wait: true` 可等待任务结束，指定日志游标可取一页日志。 |
 
 ## 取消单个后台任务
@@ -29,7 +29,7 @@ Agent 把耗时命令或 MCP 工具调用交给后台后，可以继续处理当
 | `state: "cancelled"` | 已确认取消。`ended_by` 为 `agent` 表示由 Agent 结束，`user` 表示用户手动结束。 |
 | `completed`、`failed`、`timed_out` 或 `interrupted` | 任务已经结束，保留实际状态和结果。 |
 
-取消请求和发起人一起存入 PostgreSQL。等待确认时，`moegal_jobs.snapshot` 中的 `cancel_requested_by` 在重启后仍有效。确认取消后，快照记录 `ended_by`。模型已从取消回执读到最终结果时，Harness 不再重复通知。可在[对话轨迹](trajectory.md)里从 `cancel_task` 打开对应任务，核对状态和原始输出。
+取消请求和发起人一起存入所属实例的业务库。等待确认时，`moegal_jobs.snapshot` 中的 `cancel_requested_by` 在重启后仍有效。确认取消后，快照记录 `ended_by`。模型已从取消回执读到最终结果时，Harness 不再重复通知。可在[对话轨迹](trajectory.md)里从 `cancel_task` 打开对应任务，核对状态和原始输出。
 
 **执行时限从任务获准运行后计算。** [云端沙箱](../../../sandbox_service/README.md)的 `background_seconds` 默认 3600 秒，[本机 PowerShell](../../../moegal_factory/config.py) 的 `native.timeout_seconds` 默认 600 秒。每个 [MCP 服务](../../../moegal_factory/mcp/config.py)独立设置 `timeout_seconds` 和 `max_concurrency`，默认每次调用最多 600 秒，同一服务同时执行一个后台任务。超出执行时限时状态为 `timed_out`。下文的[等待超时](#等待耗时任务)只影响本次查询。
 
@@ -111,7 +111,7 @@ MCP 文件任务使用 `outputs`，不会创建固定的 `artifacts` 文件夹�
 
 ## 从提交到自动续答
 
-1. Harness 先把提交记录写入 PostgreSQL，再用稳定的任务编号联系执行器。PowerShell 和 MCP 后台调用都在运行状态写入数据库后启动。云端命令由沙箱节点接收，提交回执丢失后，Harness 用同一编号重试，节点可识别重复请求。排队任务拿到名额后，原会话可收到一次「已提交」通知。[提交与状态同步](../../../moegal_factory/jobs/queue.py) · [沙箱命令协议](../../../moegal_factory/jobs/sandbox.py) · [节点队列](../../../sandbox_service/jobs.py)
+1. Harness 先把提交记录写入所属实例的业务库，再用稳定的任务编号联系执行器。PowerShell 和 MCP 后台调用都在运行状态写入数据库后启动。云端命令由沙箱节点接收，提交回执丢失后，Harness 用同一编号重试，节点可识别重复请求。排队任务拿到名额后，原会话可收到一次「已提交」通知。[提交与状态同步](../../../moegal_factory/jobs/queue.py) · [沙箱命令协议](../../../moegal_factory/jobs/sandbox.py) · [节点队列](../../../sandbox_service/jobs.py)
 2. Harness 轮询执行器并保存结果快照。模型正在工作时，`RunJobs.before_model_request` 在下一次请求前注入终态通知，内容包括任务编号、执行环境、状态、结果和原始提问。会话空闲时，Harness 可以唤醒原会话，在原任务的执行环境中处理结果。[通知投递](../../../moegal_factory/chat/jobs.py) · [会话调度](../../../moegal_factory/chat/service.py) · [旧通知如何压缩](context.md#哪些内容会缩短)
 3. 网页通过会话快照显示任务。Harness 的 `GET /sessions/{id}/tasks/{job}/logs` 按游标取日志，`DELETE /sessions/{id}/tasks/{job}` 请求取消单个任务。删除已结束任务的 `/list-entry` 只隐藏列表条目，历史结果仍可按 ID 查询。[任务接口](../../../moegal_factory/chat/routes.py)
 

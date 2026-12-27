@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
+from ..storage.tasks import search_sql
+
 
 JobState = Literal["submitting", "queued", "starting", "running", "completed", "failed", "interrupted", "timed_out", "cancelled"]
 
@@ -50,23 +52,10 @@ async def search_tasks(pool, owner, session, zone: ZoneInfo, keywords=None, stat
     if filters.created_from and filters.created_before and filters.created_from >= filters.created_before:
         return {"error": "起始时间须早于结束时间。"}
 
-    rows = await pool.fetch("""
-        SELECT j.id, j.description, j.created, j.state, hits.score
-        FROM moegal_jobs AS j
-        CROSS JOIN LATERAL (
-            SELECT count(*) FILTER (WHERE in_task) AS score,
-                   count(*) FILTER (WHERE NOT in_task AND strpos(lower(j.prompt), term) = 0) AS missing
-            FROM (SELECT term, strpos(lower(j.description), term) > 0 OR strpos(lower(j.command), term) > 0 AS in_task
-                  FROM unnest($3::text[]) AS terms(term)) AS matches
-        ) AS hits
-        WHERE j.owner=$1 AND j.session_id=$2 AND NOT j.discarded AND hits.missing=0
-          AND ($4::text IS NULL OR j.state=$4)
-          AND ($5::timestamptz IS NULL OR j.created >= $5)
-          AND ($6::timestamptz IS NULL OR j.created < $6)
-          AND ($7::bigint IS NULL OR (hits.score, j.created, j.id) < ($7, $8::timestamptz, $9::text))
-        ORDER BY hits.score DESC, j.created DESC, j.id DESC
-        LIMIT 6""", owner, session, filters.keywords, filters.state, filters.created_from, filters.created_before,
-        after.score if after else None, after.created if after else None, str(after.id) if after else None)
+    rows = await pool.fetch(
+        search_sql(pool), owner, session, filters.keywords, filters.state, filters.created_from, filters.created_before,
+        after.score if after else None, after.created if after else None, str(after.id) if after else None,
+    )
     items = [{"id": row["id"], "description": row["description"], "created": row["created"].astimezone(zone).isoformat(),
               "state": row["state"]} for row in rows[:5]]
     next_cursor = None

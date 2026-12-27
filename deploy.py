@@ -45,14 +45,15 @@ def executable(name):
 def initialize(role: str, mode: str | None = None) -> None:
     path = config_file(role, mode)
     private_paths = [path]
-    if role == "harness":
+    local = path.name == "harness.local.toml"
+    if role == "harness" and not local:
         ssh_dir = LOCAL / "ssh"
         ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         private_paths.append(ssh_dir)
         if (ssh_dir / "id_ed25519").exists():
             private_paths.append(ssh_dir / "id_ed25519")
     example = path.with_suffix(".example.toml")
-    if path.name == "harness.local.toml":
+    if local:
         example = ROOT / "harness.example.toml"
     template = example.read_text(encoding="utf-8")
     try:
@@ -69,7 +70,8 @@ def initialize(role: str, mode: str | None = None) -> None:
             run("icacls", private, "/inheritance:r", "/grant:r", f"*{sid}:{inherit}F",
                 f"*S-1-5-18:{inherit}F", stdout=subprocess.DEVNULL)
     print(f"配置文件 {path}")
-    for name in (["uv", "node", "npm", "ssh"] if role == "harness" else ["uv"]):
+    dependencies = ["uv", "node", "npm"] if local else ["uv", "ssh"] if role == "harness" else ["uv"]
+    for name in dependencies:
         found = shutil.which(name) or "未找到"
         print(f"{name}: {found}")
 
@@ -93,7 +95,14 @@ def read_config(role: str, mode: str | None = None) -> dict:
             raise ValueError(f"{path} 的 runtime.mode 应为 local 或 cloud")
         if expected and (not runtime or runtime.get("mode") != expected):
             raise ValueError(f"{path} 的 runtime.mode 应为 {expected}")
-        if "CHANGE_ME" in config["database"]["dsn"]:
+        database = config.get("database", {})
+        if runtime and runtime["mode"] == "local":
+            from moegal_factory.profiles import local_database_path
+
+            if database.get("dsn") or database.get("test_dsn"):
+                raise ValueError(f"{path} 的本机模式使用 SQLite，请将 dsn 和 test_dsn 换成 path。")
+            local_database_path(database.get("path", ""))
+        elif database.get("path") or not database.get("dsn") or "CHANGE_ME" in database["dsn"]:
             raise ValueError(f"请在 {path} 填入真实数据库连接串")
     return config
 
@@ -213,6 +222,28 @@ def local_health(role, config):
     return http_status(host, server["port"], "/openapi.json")
 
 
+def sqlite_status(config: dict) -> bool:
+    """只读核对本机配置对应的 SQLite 文件及实例标记，查询状态不会创建主库。"""
+    import sqlite3
+    from contextlib import closing
+    from moegal_factory.profiles import local_database_path
+
+    path = local_database_path(config.get("database", {}).get("path", "")).resolve()
+    print("本机 SQLite", path)
+    if not path.is_file():
+        print("数据库文件不存在，首次启动本机服务时会自动创建")
+        return False
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            if db.execute("SELECT mode FROM moegal_runtime").fetchall() == [("local",)]:
+                print("SQLite 归属已确认，日志模式", db.execute("PRAGMA journal_mode").fetchone()[0])
+                return True
+    except sqlite3.Error:
+        pass
+    print("无法确认本机数据库，请检查文件路径和访问权限")
+    return False
+
+
 def status(role: str, config: dict, mode: str | None = None) -> int:
     server = config["server"]
     print(f"配置 {config_file(role, mode)}\n服务 {server['host']}:{server['port']}")
@@ -227,8 +258,12 @@ def status(role: str, config: dict, mode: str | None = None) -> int:
         print("服务未连通")
         good = False
     if role == "harness":
-        db = urlsplit(config["database"]["dsn"])
         runtime = config.get("runtime", {})
+        if runtime.get("mode") == "local":
+            print("运行模式 local")
+            print("云端入口", runtime.get("cloud_url") or "未配置")
+            return 0 if sqlite_status(config) and good else 1
+        db = urlsplit(config["database"]["dsn"])
         print("运行模式", runtime.get("mode", "legacy"), "数据库", db.path.lstrip("/"))
         try:
             with socket.create_connection((db.hostname, db.port or 5432), timeout=3):
@@ -237,9 +272,7 @@ def status(role: str, config: dict, mode: str | None = None) -> int:
             print("PostgreSQL 未连通")
             good = False
         filesystem = config.get("filesystem", {})
-        if runtime.get("mode") == "local":
-            print("云端入口", runtime.get("cloud_url") or "未配置")
-        elif filesystem.get("token", "") in ("", "CHANGE_ME"):
+        if filesystem.get("token", "") in ("", "CHANGE_ME"):
             print("云端 Filesystem 未配置")
         else:
             fs = urlsplit(filesystem.get("url", "http://127.0.0.1:5001"))

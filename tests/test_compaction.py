@@ -25,7 +25,7 @@ from moegal_factory.harness.compaction import ContextCompaction, ContextWindowFu
 from moegal_factory.harness.task_history import TaskOverview
 from moegal_factory.harness.trajectory import RunTrace
 from moegal_factory.models.catalog import ModelOption
-from tests.services import test_services
+from tests.services import sign_in, test_services
 
 
 def parts(messages, kind):
@@ -285,15 +285,17 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
+    local = False
+
     async def asyncSetUp(self):
-        await self.enterAsyncContext(test_services())
+        await self.enterAsyncContext(test_services(local=self.local))
         self.enterContext(patch("moegal_factory.app.create_provider"))
         self.enterContext(patch("moegal_factory.app.create_title_agent", return_value=Agent(FunctionModel(
             lambda m, i: ModelResponse(parts=[TextPart("测试")])))))
-        self.client = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test"))
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:5000"))
 
     async def first_chat(self):
-        (await self.client.post("/auth/register", json={"username": "tester", "password": "test-password"})).raise_for_status()
+        await sign_in(self.client, self.local)
         response = await self.client.post("/chat", json={"message": "第一问"})
         response.raise_for_status()
         return response.json()["session_id"]
@@ -351,14 +353,17 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
             lambda request: self.fail(f"Unexpected sandbox action: {request.method}"))))
         async with app.router.lifespan_context(app):
             sid = await self.first_chat()
-            app.state.sessions.sandbox = sandbox
+            if not self.local:
+                app.state.sessions.sandbox = sandbox
             pool = app.state.sessions.jobs.pool
-            owner = await pool.fetchval("SELECT scope FROM moegal_conv_records WHERE conversation_id=$1", sid)
+            owner = (await self.client.get("/auth/me")).raise_for_status().json()["id"]
+            route = ("native", "windows.shell", "windows") if self.local else ("sandbox", "shell", "sandbox")
             await pool.executemany("""INSERT INTO moegal_jobs(id,owner,session_id,turn_id,model,description,command,prompt,
-                created,state,snapshot,delivered) VALUES($1,$2,$3,'old','test',$4,'render','导出',$5,'completed',$6,0)""",
+                created,state,snapshot,delivered,backend,kind,execution_environment)
+                VALUES($1,$2,$3,'old','test',$4,'render','导出',$5,'completed',$6,0,$7,$8,$9)""",
                 [(job, owner, sid, "导出女主待机动作" if i < 2 else "导出场景",
                   tuesday if i == 0 else tuesday + timedelta(days=2),
-                  json.dumps({"result": {"exit_code": 0, "stderr": warning if i == 0 else ""}}))
+                  json.dumps({"result": {"exit_code": 0, "stderr": warning if i == 0 else ""}}), *route)
                  for i, job in enumerate(jobs)])
             (await self.client.post("/chat", json={"session_id": sid, "message": "继续"})).raise_for_status()
             self.assertEqual(await pool.fetchval("SELECT count(*) FROM moegal_jobs WHERE session_id=$1 AND delivered=2", sid), 200)
@@ -371,7 +376,8 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(.05)
                 self.assertIn(status, ("completed", "unchanged") if attempt else ("completed",))
         async with app.router.lifespan_context(app):
-            app.state.sessions.sandbox = sandbox
+            if not self.local:
+                app.state.sessions.sandbox = sandbox
             answer = await self.client.post("/chat", json={"session_id": sid, "message": question, "timezone": zone.key})
             answer.raise_for_status()
             self.assertEqual(answer.json()["reply"], tuesday.isoformat() + " " + warning)

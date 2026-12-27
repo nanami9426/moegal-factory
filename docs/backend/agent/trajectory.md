@@ -9,10 +9,10 @@
 - 来源为「上游」的模型调用带有 `protocol`。OpenAI 的 `responses` 记录 `/responses` 请求，其他供应商的 `chat_completions` 记录 `/chat/completions` 请求。两者都保存有序工具声明的 `tool_schema_hash`、实际响应和已收到的流式事件。来源为「SDK」时，只有适配器调用前的记录可用，发送前被拒绝的请求可能只有错误摘要。[请求与响应采集](../../../moegal_factory/harness/trajectory.py)
 - Responses 按 `input` 中的 `function_call.call_id` 和 `function_call_output.call_id` 关联工具。图片位置 `message` 对应原始 `input` 下标，`part` 对应用户消息的 `content` 或工具结果的 `output` 下标。下载请求时保留原始结构，去除密钥和加密推理内容。[请求示例](context.md#openai-的工具续答)
 - Harness 在上游 HTTP 请求中逐个记录图片块的位置、格式、尺寸、长度和 SHA-256，并将有序指纹与 SDK 展开的图片来源核对。列表和 SSE 只返回摘要。详情能按当时的顺序查看图片；下载请求 JSON 时，服务用当时发出的字节还原 Data URL，并沿用轨迹的凭证脱敏规则。仅有 SDK 记录或旧版图片摘要时，页面会标出可用的信息。
-- PostgreSQL 在同一会话内按指纹保存一份图片字节，分别登记每个来源 ID。删除附件时，与该附件关联的预览和完整请求导出在同一个数据库事务中撤销，覆盖引用它的所有项目会话。相同内容的其他附件可以继续查看。最后一个来源撤销时清除对应字节，删除会话会清除它的全部轨迹图片。
+- 业务库在同一会话内按指纹保存一份图片字节，分别登记每个来源 ID。删除附件时，与该附件关联的预览和完整请求导出在同一个数据库事务中撤销，覆盖引用它的所有项目会话。相同内容的其他附件可以继续查看。最后一个来源撤销时清除对应字节，删除会话会清除它的全部轨迹图片。
 - 压缩事件包含触发方式、前后用量估算及摘要，保存状态说明检查点是否已提交。[上下文与检查点](context.md#保存恢复与用量)
 - [MCP 工具](mcp.md)按模型看到的名称记录，例如 `mcp_demo__work`。后台工具的提交回执带有任务编号，轨迹将它记为 `job`。排查时从工具事件打开[后台任务](tasks.md)，核对最终状态和输出文件。工具事件显示提交成功时，任务仍可能在排队。普通前台工具返回的业务字段 `id` 不会触发任务关联。[工具调用采集](../../../moegal_factory/harness/trajectory.py)
-- 轨迹自启用采集起随会话存入 PostgreSQL。Harness 在读取和订阅前校验登录账号拥有该会话。[轨迹存储](../../../moegal_factory/chat/trajectory.py) · [读取与订阅接口](../../../moegal_factory/chat/routes.py)
+- 轨迹自启用采集起随会话存入业务库。Harness 在读取和订阅前校验登录账号拥有该会话。[轨迹存储](../../../moegal_factory/chat/trajectory.py) · [读取与订阅接口](../../../moegal_factory/chat/routes.py)
 
 | 接口 | 用途 |
 | --- | --- |

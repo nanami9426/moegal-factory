@@ -6,13 +6,14 @@ from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
-import asyncpg
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai_harness import StepPersistence
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, InMemoryStepStore, StepEvent, ToolEffectRecord, is_provider_valid
 
+from ..storage import Connection, Pool
+from ..storage.sessions import prepare_checkpoint, save_effect
 from ..harness.policy import ExecutionPaused, turn_suffix
 from .store import SessionDeleted
 
@@ -33,7 +34,7 @@ class RecoveryStore(InMemoryStepStore):
     """保存同一轮次的最新完整边界、执行前沿以及工具回执。
 
     Args:
-        pool: Harness 的 PostgreSQL 连接池。
+        pool: 当前 Harness 的数据库连接池。
         session: 已接纳并鉴权的会话 ID。
         turn: 不随 SDK 物理执行尝试变化的网页轮次 ID。
         attempt: 当前用户选择的尝试次数。
@@ -41,7 +42,7 @@ class RecoveryStore(InMemoryStepStore):
 
     def __init__(
         self,
-        pool: asyncpg.Pool,
+        pool: Pool,
         session: str,
         turn: str,
         attempt: int,
@@ -59,11 +60,8 @@ class RecoveryStore(InMemoryStepStore):
         # 详细的步骤事件已有 RunTrace 持久化；这里仅保存实际恢复所需的边界和回执。
         pass
 
-    async def _ensure(self, db: asyncpg.Connection) -> None:
-        await db.execute("""INSERT INTO moegal_run_checkpoints(session_id,turn_id,attempt)
-            SELECT conversation_id,$2,$3 FROM moegal_conv_records
-            WHERE conversation_id=$1 AND (metadata::jsonb->'moegal_turns'->$2->>'attempt')::integer=$3
-            ON CONFLICT DO NOTHING""", self.session, self.turn, self.attempt)
+    async def _ensure(self, db: Connection) -> None:
+        await prepare_checkpoint(db, self.session, self.turn, self.attempt)
         if not await db.fetchval("""SELECT 1 FROM moegal_run_checkpoints
             WHERE session_id=$1 AND turn_id=$2 AND attempt=$3""", self.session, self.turn, self.attempt):
             raise SessionDeleted(self.session)
@@ -82,15 +80,12 @@ class RecoveryStore(InMemoryStepStore):
                 self.session, self.turn, self.attempt, payload, snapshot.state == "complete")
             await db.execute("""DELETE FROM moegal_run_checkpoints
                 WHERE session_id=$1 AND turn_id=$2 AND attempt<$3""", self.session, self.turn, self.attempt)
-        # 快照只保存在 PostgreSQL；进程内基类仅供 SDK 查询本次工具 effect 状态。
+        # 快照只保存在业务库；进程内基类仅供 SDK 查询本次工具 effect 状态。
 
     async def _effect(self, call_id: str, value: dict[str, Any]) -> None:
         async with self.pool.acquire() as db, db.transaction():
             await self._ensure(db)
-            await db.execute("""UPDATE moegal_run_checkpoints SET effects=jsonb_set(effects,ARRAY[$4],
-                COALESCE(effects->$4,'{}'::jsonb)||$5::jsonb)
-                WHERE session_id=$1 AND turn_id=$2 AND attempt=$3""",
-                self.session, self.turn, self.attempt, call_id, json.dumps(value, ensure_ascii=False))
+            await save_effect(db, self.session, self.turn, self.attempt, call_id, value)
 
     async def record_tool_effect(self, record: ToolEffectRecord) -> None:
         value = {"status": record.status, "tool": record.tool_name}

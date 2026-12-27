@@ -6,7 +6,7 @@ import { test as base } from "@playwright/test"
 import { createServer } from "vite"
 import { apiProxy } from "../proxy"
 
-export function liveTest(backend: "streaming_backend" | "dual_backend") {
+export function liveTest(backend: "streaming_backend" | "dual_backend" | "local_backend") {
   return base.extend<{ live: { ui: string; api: string } }>({
     live: async ({ page }, use) => {
       const child = spawn("uv", ["run", "--locked", "python", "-u", "-m", "frontend.tests." + backend], {
