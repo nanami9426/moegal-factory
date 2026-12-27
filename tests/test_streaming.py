@@ -2,6 +2,7 @@ import asyncio
 import json
 import socket
 import unittest
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from unittest.mock import patch
 from uuid import uuid4
@@ -10,8 +11,8 @@ import httpx
 import uvicorn
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
-from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, DeltaThinkingPart, DeltaToolCall, FunctionModel
 
 from moegal_factory.models.selection import select_model
 from moegal_factory.chat.stops import UserStopEvent
@@ -183,6 +184,40 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [[self.question]])
         conflict = await self.client.put(self.submit, json={**self.body, "message": "不同内容"})
         self.assertEqual(conflict.status_code, 409)
+
+    async def test_thinking_survives_tool_calls_and_reload(self) -> None:
+        """完成快照和重读历史都应保留工具前的思考，即使末次调用只有正文。"""
+        async def stream(
+            messages: list[ModelMessage],
+            _info: AgentInfo,
+        ) -> AsyncIterator[str | dict[int, DeltaThinkingPart] | dict[int, DeltaToolCall]]:
+            part = messages[-1].parts[-1]
+            if isinstance(part, UserPromptPart):
+                yield {0: DeltaThinkingPart(content="先检查附件。", signature="private signature")}
+                yield {1: DeltaToolCall(name="list_uploads", json_args="{}", tool_call_id=str(uuid4()))}
+                return
+            self.assertIsInstance(part, ToolReturnPart)
+            if final_thought:
+                yield {0: DeltaThinkingPart(content=final_thought)}
+            yield "检查完毕。"
+
+        self.release_title.set()
+        self.enterContext(patch.object(app.state, "agent", Agent(FunctionModel(stream_function=stream))))
+        for final_thought, expected in (("核对结果。", "先检查附件。\n\n核对结果。"), ("", "先检查附件。")):
+            with self.subTest(final_thought=final_thought):
+                self.session = f"/sessions/{uuid4()}"
+                (await self.client.put(f"{self.session}/turns/{uuid4()}", json=self.body)).raise_for_status()
+                async with self.events() as event:
+                    while True:
+                        update = await event()
+                        if update["type"] == "snapshot":
+                            turn, = update["session"]["turns"]
+                            if turn["status"] != "streaming":
+                                break
+                self.assertEqual((turn["status"], turn["assistant"]), ("completed", "检查完毕。"))
+                self.assertEqual(turn["thinking"], expected)
+                saved, = (await self.client.get(self.session)).raise_for_status().json()["turns"]
+                self.assertEqual(saved["thinking"], expected)
 
     async def test_stop_preserves_partial_reply_and_delivers_notice_only_on_next_user_turn(self):
         self.first_chunk.set()

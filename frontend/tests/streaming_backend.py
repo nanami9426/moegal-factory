@@ -46,7 +46,7 @@ class Reply(httpx.AsyncByteStream):
         yield b"data: [DONE]\n\n"
 
 
-async def upstream(request: httpx.Request):
+async def upstream(request: httpx.Request) -> httpx.Response:
     global calls
     if request.url.path == "/models":
         return httpx.Response(200, json={"object": "list", "data": [
@@ -62,11 +62,16 @@ async def upstream(request: httpx.Request):
     if save_file and body.get("stream"):
         assert any(tool.get("function", {}).get("name") == "write_file" for tool in body.get("tools", []))
         if body["messages"][-1]["role"] == "tool":
-            delta, finish = {"content": "已保存角色设定"}, "stop"
+            delta, finish = {"reasoning_content": "核对写入结果。", "content": "已保存角色设定"}, "stop"
         else:
             args = {"path": "角色/主角.md", "content": "小夏是一名动画师。", "expected_version": None}
-            delta = {"tool_calls": [{"index": 0, "id": "write1", "type": "function",
-                                     "function": {"name": "write_file", "arguments": json.dumps(args)}}]}
+            delta = {
+                "reasoning_content": "先整理角色设定。",
+                "tool_calls": [{
+                    "index": 0, "id": "write1", "type": "function",
+                    "function": {"name": "write_file", "arguments": json.dumps(args)},
+                }],
+            }
             finish = "tool_calls"
         chunk = {"id": "project", "object": "chat.completion.chunk", "created": 1, "model": TEST_UPSTREAM_MODEL_ID,
                  "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}

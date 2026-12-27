@@ -90,8 +90,20 @@ def delivered_task_notices(entries: Sequence[ConversationEntry], turns: Mapping[
     return notices
 
 
-def session_detail(record: ConversationRecord, entries: Sequence[ConversationEntry], summary: SessionSummary,
-                   live_turns: Mapping[tuple[str, str], Turn]) -> SessionDetail:
+def session_detail(
+    record: ConversationRecord,
+    entries: Sequence[ConversationEntry],
+    summary: SessionSummary,
+    live_turns: Mapping[tuple[str, str], Turn],
+) -> SessionDetail:
+    """按轮次合并已提交的模型消息与尚未完成的回复。
+
+    Args:
+        record: 包含待处理轮次和队列的会话记录。
+        entries: 按对话顺序读取的历史消息。
+        summary: 当前会话的标题、归属和更新时间等信息。
+        live_turns: 以会话 ID 和轮次 ID 为键的实时回复。
+    """
     prompts: dict[str, str] = {}
     started: dict[str, datetime] = {}
     responses: dict[str, list[ModelResponse]] = {}
@@ -121,12 +133,16 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
             if model is None:
                 responses.setdefault(tid, []).append(message)
             else:
+                steps = responses.pop(tid, [])
+                # 工具调用前后是不同的模型响应，按流式显示的顺序保留整轮思考。
+                thinking = "\n\n".join(text for step in (*steps, message) if (text := step.thinking))
                 turn = turns[tid] = Turn(
                     execution_environment=metadata.get("moegal_execution_environment", "sandbox"),
                     id=tid, user=prompts.pop(tid), attachments=metadata.get("moegal_uploads", []), task_update=metadata.get("moegal_task_update", False),
                     waiting_for_tasks=metadata.get("moegal_waiting_for_tasks", False),
                     waiting_task_ids=metadata.get("moegal_waiting_task_ids", []),
-                    assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""), thinking=message.thinking or "",
+                    assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""),
+                    thinking=thinking,
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     web_cards=metadata.get("moegal_web_cards", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
@@ -138,7 +154,6 @@ def session_detail(record: ConversationRecord, entries: Sequence[ConversationEnt
                 if not turn.task_update:
                     turn.switched_from = switched_from(last_user_model, turn.model)
                     last_user_model = turn.model
-                steps = responses.pop(tid, [])
                 ids = task_ids.pop(tid, {})
                 if not turn.activity:
                     turn.activity = history_activity(turn, steps, ids)
