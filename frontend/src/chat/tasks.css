@@ -104,3 +104,8 @@
   .task-panel-header .rail-icon, .task-rows button, .task-finished { min-height: 2.75rem; }
   .task-row-action { min-width: 2.75rem; }
 }
+
+.task-switch { padding: .3rem .5rem; font-size: .78rem; color: var(--plum); border-radius: .5rem; }
+.task-switch:hover { background: #f5f1f5; }
+.task-index-status { display: block; color: #746d77; font-size: .76rem; }
+.task-row-open > .task-location:first-child { margin-left: 0; }

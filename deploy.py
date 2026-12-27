@@ -24,7 +24,10 @@ PROJECTS = {"harness": ROOT, "filesystem": FS, "sandbox": ROOT / "sandbox_servic
 ACCOUNTS = {"harness": "moegal-harness", "filesystem": "moegal-files"}
 
 
-def config_file(role):
+def config_file(role: str, mode: str | None = None) -> Path:
+    if role == "harness":
+        from moegal_factory.profiles import profile_path
+        return profile_path(mode)
     return PROJECTS[role] / f"{role}.toml"
 
 
@@ -39,8 +42,8 @@ def executable(name):
     return path
 
 
-def initialize(role):
-    path = config_file(role)
+def initialize(role: str, mode: str | None = None) -> None:
+    path = config_file(role, mode)
     private_paths = [path]
     if role == "harness":
         ssh_dir = LOCAL / "ssh"
@@ -48,7 +51,10 @@ def initialize(role):
         private_paths.append(ssh_dir)
         if (ssh_dir / "id_ed25519").exists():
             private_paths.append(ssh_dir / "id_ed25519")
-    template = path.with_suffix(".example.toml").read_text(encoding="utf-8")
+    example = path.with_suffix(".example.toml")
+    if path.name == "harness.local.toml":
+        example = ROOT / "harness.example.toml"
+    template = example.read_text(encoding="utf-8")
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -68,8 +74,8 @@ def initialize(role):
         print(f"{name}: {found}")
 
 
-def read_config(role):
-    path = config_file(role)
+def read_config(role: str, mode: str | None = None) -> dict:
+    path = config_file(role, mode)
     if not path.is_file():
         raise ValueError(f"请先运行 python deploy.py {role} init，填写 {path}")
     with path.open("rb") as stream:
@@ -80,8 +86,15 @@ def read_config(role):
     elif role == "sandbox":
         from sandbox_service.config import Settings
         Settings.load()
-    elif "CHANGE_ME" in config["database"]["dsn"]:
-        raise ValueError(f"请在 {path} 填入真实数据库连接串")
+    else:
+        expected = mode or {"harness.local.toml": "local", "harness.cloud.toml": "cloud"}.get(path.name)
+        runtime = config.get("runtime")
+        if runtime is not None and (not isinstance(runtime, dict) or runtime.get("mode") not in ("local", "cloud")):
+            raise ValueError(f"{path} 的 runtime.mode 应为 local 或 cloud")
+        if expected and (not runtime or runtime.get("mode") != expected):
+            raise ValueError(f"{path} 的 runtime.mode 应为 {expected}")
+        if "CHANGE_ME" in config["database"]["dsn"]:
+            raise ValueError(f"请在 {path} 填入真实数据库连接串")
     return config
 
 
@@ -108,16 +121,37 @@ def build_web():
         built.write_text(digest.hexdigest())
 
 
-def prepare(role, system_service=False):
+def prepare(
+    role: str,
+    system_service: bool = False,
+    *,
+    mode: str | None = None,
+    web: bool = True,
+) -> Path:
+    """按平台准备依赖，防止 WSL 和 Windows 共用 Python 环境。
+
+    Args:
+        role: Harness、Filesystem 或 Sandbox。
+        system_service: 为 Linux 常驻服务安装。
+        mode: Harness 配置的运行模式。
+        web: 是否需要构建 WebUI。
+    """
     directory = PROJECTS[role]
-    env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(directory / ".venv"))
+    venv = directory / ".venv"
+    if role == "harness" and mode:
+        if sys.platform == "linux" and str(directory).startswith("/mnt/") and not system_service:
+            venv = Path.home() / ".local/share/moegal-factory" / f"{mode}-venv"
+        elif mode == "cloud":
+            venv = LOCAL / f"cloud-{sys.platform}-venv"
+    env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv))
     if system_service:
         env["UV_PYTHON_INSTALL_DIR"] = str(directory / ".local/python")
     version = sys.executable if (3, 11) <= sys.version_info[:2] <= (3, 14) else "3.14"
-    run(executable("uv"), "sync", "--locked", "--project", directory, "--python", version, env=env)
-    if role == "harness":
+    extra = ["--no-dev"] if mode == "cloud" else []
+    run(executable("uv"), "sync", "--locked", "--project", directory, "--python", version, *extra, env=env)
+    if role == "harness" and web:
         build_web()
-    return directory / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 def http_status(
@@ -166,12 +200,22 @@ def local_health(role, config):
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(server["host"], server["host"])
     if role in {"sandbox", "filesystem"}:
         return http_status(host, server["port"], "/health", config[role]["token"], service=role)
+    if runtime := config.get("runtime"):
+        connection = http.client.HTTPConnection(host, server["port"], timeout=3)
+        try:
+            connection.request("GET", "/auth/runtime")
+            response = connection.getresponse()
+            if response.status == 200 and json.load(response).get("mode") != runtime["mode"]:
+                raise ValueError("端口上的 Harness 模式与本次配置不一致。")
+            return response.status
+        finally:
+            connection.close()
     return http_status(host, server["port"], "/openapi.json")
 
 
-def status(role, config):
+def status(role: str, config: dict, mode: str | None = None) -> int:
     server = config["server"]
-    print(f"配置 {config_file(role)}\n服务 {server['host']}:{server['port']}")
+    print(f"配置 {config_file(role, mode)}\n服务 {server['host']}:{server['port']}")
     if role == "filesystem":
         print("工作区", config["filesystem"]["workspace_root"])
     good = True
@@ -184,6 +228,8 @@ def status(role, config):
         good = False
     if role == "harness":
         db = urlsplit(config["database"]["dsn"])
+        runtime = config.get("runtime", {})
+        print("运行模式", runtime.get("mode", "legacy"), "数据库", db.path.lstrip("/"))
         try:
             with socket.create_connection((db.hostname, db.port or 5432), timeout=3):
                 print(f"PostgreSQL {db.hostname}:{db.port or 5432} TCP 已连接")
@@ -191,7 +237,9 @@ def status(role, config):
             print("PostgreSQL 未连通")
             good = False
         filesystem = config.get("filesystem", {})
-        if filesystem.get("token", "") in ("", "CHANGE_ME"):
+        if runtime.get("mode") == "local":
+            print("云端入口", runtime.get("cloud_url") or "未配置")
+        elif filesystem.get("token", "") in ("", "CHANGE_ME"):
             print("云端 Filesystem 未配置")
         else:
             fs = urlsplit(filesystem.get("url", "http://127.0.0.1:5001"))
@@ -216,7 +264,14 @@ def status(role, config):
     return 0 if good else 1
 
 
-def install(role, config, python, module):
+def install(
+    role: str,
+    config: dict,
+    python: Path,
+    module: str,
+    mode: str | None = None,
+    api_only: bool = False,
+) -> None:
     import pwd
 
     account = ACCOUNTS[role]
@@ -226,7 +281,7 @@ def install(role, config, python, module):
         run("useradd", "--system", "--user-group", "--no-create-home", "--shell", executable("nologin"), account)
         user = pwd.getpwnam(account)
 
-    path = config_file(role)
+    path = config_file(role, mode)
     os.chown(path, 0, user.pw_gid)
     path.chmod(0o640)
     writable = ""
@@ -245,12 +300,14 @@ def install(role, config, python, module):
         writable = f'ReadWritePaths="{unit_path(workspace)}"'
     elif config.get("ssh", {}).get("enabled"):
         ssh_dir = LOCAL / "ssh"
-        for item, mode in [(ssh_dir, 0o750), (ssh_dir / "id_ed25519", 0o640), (ssh_dir / "known_hosts", 0o640)]:
+        for item, permissions in [(ssh_dir, 0o750), (ssh_dir / "id_ed25519", 0o640), (ssh_dir / "known_hosts", 0o640)]:
             os.chown(item, 0, user.pw_gid)
-            item.chmod(mode)
+            item.chmod(permissions)
 
     # Verify that the installed interpreter and private config are accessible to the service account.
-    run("runuser", "-u", account, "--", python, "-c", f"from {module}.config import Settings; Settings.load()")
+    load = f"Settings.load({mode!r})" if mode else "Settings.load()"
+    run("runuser", "-u", account, "--", python, "-c", f"from {module}.config import Settings; {load}")
+    options = (f" --mode {mode}" if mode else "") + (" --api-only" if api_only else "")
     name = f"moegal-{role}.service"
     unit = Path("/etc/systemd/system") / name
     content = f"""[Unit]
@@ -264,7 +321,7 @@ User={account}
 Group={account}
 WorkingDirectory={unit_path(ROOT)}
 Environment="HOME={unit_path(PROJECTS[role] / '.local')}"
-ExecStart="{unit_path(python)}" -m {module}
+ExecStart="{unit_path(python)}" -m {module}{options}
 Restart=on-failure
 RestartSec=3
 ProtectHome=true
@@ -309,17 +366,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=PROJECTS)
     parser.add_argument("action", choices=["init", "start", "install", "status"])
+    parser.add_argument("--mode", choices=["local", "cloud"], help="选择独立的 Harness 配置")
+    parser.add_argument("--api-only", action="store_true", help="跳过前端构建和静态网页托管")
     args = parser.parse_args()
     role, action = args.role, args.action
+    if role != "harness" and (args.mode or args.api_only):
+        parser.error("--mode 和 --api-only 仅适用于 harness")
+    if args.api_only and action not in {"start", "install"}:
+        parser.error("--api-only 仅用于启动或安装")
     if action == "init":
-        initialize(role)
+        initialize(role, args.mode)
         return 0
-    config = read_config(role)
+    config = read_config(role, args.mode)
+    runtime = config.get("runtime", {}) if role == "harness" else {}
+    # 自动选中的配置也要传给子进程，避免同时存在两套配置时启动另一实例。
+    mode = args.mode
+    if role == "harness" and not mode and config_file(role).name != "harness.toml":
+        mode = runtime["mode"]
+    if args.api_only and not runtime:
+        parser.error("--api-only 需要含 runtime.mode 的独立配置")
     if action == "status":
-        return status(role, config)
+        return status(role, config, args.mode)
     if action == "install" and (sys.platform != "linux" or os.getuid() != 0):
         raise ValueError("install 需要在 Linux systemd 主机上以 root 运行")
-    python = prepare(role, system_service=action == "install")
+    python = prepare(role, system_service=action == "install", mode=runtime.get("mode"),
+                     web=runtime.get("web", True) and not args.api_only)
     module = "moegal_factory" if role == "harness" else role + "_service"
     if role == "sandbox" and action == "install":
         from sandbox_service.install import install as install_sandbox
@@ -333,13 +404,17 @@ def main():
             time.sleep(.5)
         raise ValueError("Sandbox 未就绪，运行 journalctl -u moegal-sandbox -n 50")
     if action == "install":
-        install(role, config, python, module)
+        install(role, config, python, module, mode, args.api_only)
         return 0
     os.chdir(ROOT)
-    args = [str(python), "-m", module]
+    command = [str(python), "-m", module]
+    if mode:
+        command.extend(["--mode", mode])
+    if args.api_only:
+        command.append("--api-only")
     if os.name != "nt":
-        os.execv(python, args)
-    child = subprocess.Popen(args)
+        os.execv(python, command)
+    child = subprocess.Popen(command)
     try:
         return child.wait()
     except KeyboardInterrupt:

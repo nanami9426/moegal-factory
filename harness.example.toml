@@ -1,3 +1,9 @@
+[runtime]
+mode = "local"
+# 可选。留空时只使用本机，WSL 联调填 http://127.0.0.1:5100。
+cloud_url = ""
+web = true
+
 [server]
 host = "127.0.0.1"
 port = 5000
@@ -5,13 +11,8 @@ public_origin = ""
 secure_cookie = false
 
 [database]
-dsn = "postgresql://moegal:CHANGE_ME@127.0.0.1:5432/moegal_app"
+dsn = "postgresql://moegal_local:CHANGE_ME@127.0.0.1:5432/moegal_local"
 test_dsn = ""
-
-[filesystem]
-# 只有云端项目和云端上传需要文件服务。仅使用本机工作区时保留空令牌即可。
-url = "http://127.0.0.1:5001"
-token = ""
 
 [model]
 default_model = ""
@@ -25,23 +26,9 @@ api_key = ""
 base_url = "https://api.openai.com/v1"
 api_key = ""
 
-[ssh]
-enabled = false
-host = ""
-user = "moegal-forward"
-port = 22
-database_port = 5432
-filesystem_port = 5001
-sandbox_port = 5002
-
-[sandbox]
-enabled = false
-url = "http://127.0.0.1:5002"
-token = ""
-
-# 在「设置 → 执行环境」选择。Windows 命令使用 Harness 系统账号直接运行，无沙箱隔离。
+# 本机命令使用 Harness 系统账号直接运行，无沙箱隔离。
 [native]
-workspace_root = ".local/windows"
+workspace_root = ".local/local-workspaces"
 timeout_seconds = 600
 max_concurrency = 1
 
@@ -60,11 +47,3 @@ max_concurrency = 1
 # [mcp.servers.demo.workspace_tools]
 # work = { inputs = "inputs", output_directory = "output_directory" }
 # copy = { inputs = "inputs", output_directory = "output_directory" }
-
-# 仅填写已在沙箱内运行的可信服务地址。HTTP 连接本身不提供隔离或目录挂载。
-# [mcp.servers.cloud]
-# enabled = false
-# transport = "streamable_http"
-# environment = "sandbox"
-# url = "https://example.com/mcp"
-# token = ""

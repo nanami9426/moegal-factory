@@ -312,6 +312,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete(self.session)).status_code, 204)
         await asyncio.wait_for(self.title_cancelled.wait(), 3)
         self.assertEqual((await self.client.delete(self.session)).status_code, 204)
+        await self.harness.aclose()
         async with app.router.lifespan_context(app):
             self.assertEqual((await self.client.get("/sessions")).json()["sessions"], [])
             self.assertEqual((await self.client.put(self.submit, json=self.body)).status_code, 410)
@@ -426,7 +427,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await event())["type"], "thinking_delta")
             self.start_answer.set()
             self.assertEqual((await event())["text"], "第一段")
-        await app.state.sessions.close()
+        await self.harness.aclose()
         async with app.router.lifespan_context(app):
             detail = (await self.client.put(self.submit, json=self.body)).json()
             interrupted, = detail["turns"]

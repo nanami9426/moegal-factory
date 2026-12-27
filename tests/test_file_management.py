@@ -13,7 +13,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from filesystem_service.uploads import MAX_UPLOAD
 from moegal_factory.app import app, filesystem_client
-from moegal_factory.config import Settings
+from tests.services import live_cloud_settings
 from tests.test_images import png
 from tests.test_workspaces import WorkspaceFixture
 
@@ -42,7 +42,7 @@ def manage(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
 
 class FileManagementTests(WorkspaceFixture):
     async def asyncSetUp(self) -> None:
-        live = Settings.load() if os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1" else None
+        live = live_cloud_settings() if os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1" else None
         await super().asyncSetUp()
         if live:
             # 只在真实服务上使用一次性项目和会话。账号、会话与附件仍在独立测试库中。

@@ -15,7 +15,7 @@ function normalizeProject(project: Project): Project {
 }
 
 export function useProjects() {
-  const { request, user } = useAccount()
+  const { request, scope } = useAccount()
   const [items, setItems] = useState<Project[]>([])
   const [filter, setFilter] = useState<ProjectFilter>("all")
   const [loaded, setLoaded] = useState(false)
@@ -53,11 +53,11 @@ export function useProjects() {
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
-    const channel = new BroadcastChannel("moegal.removed-projects." + user.id)
+    const channel = new BroadcastChannel("moegal.removed-projects." + scope)
     removals.current = channel
     channel.onmessage = event => { if (typeof event.data === "string") forget(event.data) }
     return () => { channel.close(); removals.current = null }
-  }, [forget, user.id])
+  }, [forget, scope])
 
   async function remove(id: string) {
     const response = await request("/workspaces/" + encodeURIComponent(id), { method: "DELETE" })
@@ -85,7 +85,5 @@ export function useProjects() {
     void load()
     return item.id
   }
-  // 筛选仅改变侧栏项目树，当前会话和输入框的项目选择器始终使用完整列表。
-  const visible = filter === "all" ? items : items.filter(project => project.execution_environment === filter)
-  return { items, visible, filter, setFilter, create, remove, load, loaded, removed, error }
+  return { items, filter, setFilter, create, remove, load, loaded, removed, error }
 }

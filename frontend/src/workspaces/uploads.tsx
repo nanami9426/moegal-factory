@@ -33,7 +33,7 @@ type Destination = { workspaceId?: string | null; environment?: ExecutionEnviron
  */
 export function useTransfers(endpoint: string, destination: Destination) {
   const { workspaceId, environment, directory } = destination
-  const { user } = useAccount()
+  const { api } = useAccount()
   const [transfers, setTransfers] = useState<Transfer[]>([])
   const requests = useRef(new Map<string, XMLHttpRequest>())
   const picker = useRef<HTMLInputElement>(null)
@@ -68,8 +68,6 @@ export function useTransfers(endpoint: string, destination: Destination) {
       update({ error: "云端单文件上限为 32 MiB。" })
       return
     }
-    const req = new XMLHttpRequest()
-    requests.current.set(key, req)
     const query = new URLSearchParams({ size: String(file.size) })
     // 上传期间切换目录不改变目标，重试也写回选择文件时的目录。
     if (folder != null) query.set("path", joinPath(folder, file.name))
@@ -77,9 +75,8 @@ export function useTransfers(endpoint: string, destination: Destination) {
     if (workspaceId) query.set("workspace_id", workspaceId)
     // 让服务端在写入前核对位置，避免另一个标签页切换偏好后误传到另一端。
     query.set("execution_environment", environment)
-    req.open("POST", endpoint + "?" + query)
-    req.setRequestHeader("X-Moegal-User", user.id)
-    req.setRequestHeader("Idempotency-Key", key)
+    const req = api.upload(endpoint + "?" + query, key)
+    requests.current.set(key, req)
     req.responseType = "json"
     req.upload.onprogress = e => { if (e.lengthComputable) update({ progress: Math.round(e.loaded * 100 / e.total) }) }
     req.onerror = () => { requests.current.delete(key); update({ error: "上传中断。" }) }
@@ -205,7 +202,7 @@ export function UploadManager({ base, revision, environment, onDragOver, onDrop,
   onDrop: (event: DragEvent) => void
   onCopy: (file: UploadRef) => void
 }) {
-  const { request } = useAccount()
+  const { request, api } = useAccount()
   const [items, setItems] = useState<UploadRef[] | null>(null)
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
@@ -239,7 +236,7 @@ export function UploadManager({ base, revision, environment, onDragOver, onDrop,
       <FilePreview file={item} endpoint={base + "/" + item.id}>
         <span>{item.name}<small>{fileSize(item.size)} · 原件</small></span>
       </FilePreview>
-      <a className="rail-icon" href={base + "/" + item.id} download={item.name}
+      <a className="rail-icon" href={api.link(base + "/" + item.id)} download={item.name}
         aria-label={"下载 " + item.name} title="下载原件"><Download size={16} /></a>
       {deleting !== item.id && <button className="rail-icon" type="button" aria-label={"复制 " + item.name}
         title="复制到工作区" onClick={() => onCopy(item)}><Copy size={16} /></button>}

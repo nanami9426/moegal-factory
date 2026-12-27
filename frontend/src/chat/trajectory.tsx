@@ -145,7 +145,7 @@ function Inspector({ path, entry, onTask, onNavigate, navigation }: {
 export function Trajectory({ sessionId, turns, onClose, onTask }: {
   sessionId: string; turns: Turn[]; onClose: () => void; onTask: (id: string) => void
 }) {
-  const { request } = useAccount()
+  const { request, api } = useAccount()
   const path = sessionPath(sessionId) + "/trajectory"
   const [rows, setRows] = useState<Entry[]>([])
   const [before, setBefore] = useState<string | null>(null)
@@ -196,7 +196,7 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
         const page: Page = await response.json()
         if (ctl.signal.aborted) return
         setRows(page.items); setBefore(page.before); setError(""); setLoading(false)
-        source = new EventSource(path + "/events?after=" + page.cursor)
+        source = api.events(path + "/events?after=" + page.cursor)
         source.onopen = () => setError("")
         source.onmessage = event => {
           if (ctl.signal.aborted) return
@@ -211,7 +211,7 @@ export function Trajectory({ sessionId, turns, onClose, onTask }: {
     }
     void open()
     return () => { ctl.abort(); source?.close(); pageController.current?.abort() }
-  }, [path, request, retry])
+  }, [api, path, request, retry])
 
   useLayoutEffect(() => {
     const el = scroll.current

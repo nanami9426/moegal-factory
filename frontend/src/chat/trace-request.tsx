@@ -42,7 +42,7 @@ export function Payload({ label, value, open = false }: { label: string; value: 
 function RequestJSON({ endpoint, summary, available, redacted }: {
   endpoint: string; summary: unknown; available: boolean; redacted: boolean
 }) {
-  const { request } = useAccount()
+  const { request, api } = useAccount()
   const [expanded, setExpanded] = useState(false)
   const [text, setText] = useState("")
   const [error, setError] = useState("")
@@ -64,7 +64,7 @@ function RequestJSON({ endpoint, summary, available, redacted }: {
       <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? "收起完整 JSON" : "展开完整 JSON（含图片数据）"}
       </button>
-      <a href={endpoint} download="model-request.json">下载请求 JSON</a>
+      <a href={api.link(endpoint)} download="model-request.json">下载请求 JSON</a>
     </div>}
     {redacted && <p>请求中的敏感字段已脱敏。</p>}
     {expanded && available

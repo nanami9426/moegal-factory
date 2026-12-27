@@ -1,4 +1,80 @@
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+
 import asyncpg
+
+from .profiles import Mode
+
+
+@asynccontextmanager
+async def claim_database(dsn: str, mode: Mode | None) -> AsyncIterator[asyncpg.Connection]:
+    """在业务表初始化和任务恢复前核对库归属，确保同一套表只有一个调度进程。
+
+    Args:
+        dsn: 本实例的 PostgreSQL 连接串。测试环境可通过 search_path 隔离表。
+        mode: 运行模式。无 runtime 的旧部署只能打开旧库或空库。
+    """
+    # 必须使用独立的长连接。池连接归还时会释放会话级咨询锁。
+    connection = await asyncpg.connect(dsn, timeout=5, command_timeout=10)
+    try:
+        locked = await connection.fetchval(
+            "SELECT pg_try_advisory_lock(hashtext('moegal.harness'), hashtext(current_schema()))"
+        )
+        if not locked:
+            raise ValueError("当前数据库已有 Harness 正在调度，请检查端口和数据库配置。")
+        expected = mode or "legacy"
+        async with connection.transaction():
+            await connection.execute("""
+                CREATE TABLE IF NOT EXISTS moegal_runtime (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    mode text NOT NULL CHECK (mode IN ('local', 'cloud', 'legacy'))
+                )
+            """)
+            owner = await connection.fetchval("SELECT mode FROM moegal_runtime WHERE singleton")
+            if owner is None:
+                existing = await connection.fetchval("""
+                    SELECT to_regclass('users') IS NOT NULL OR to_regclass('moegal_conv_records') IS NOT NULL
+                        OR to_regclass('moegal_jobs') IS NOT NULL OR to_regclass('workspaces') IS NOT NULL
+                """)
+                if mode and existing:
+                    raise ValueError("检测到未标记归属的旧业务库，请为新实例配置独立空库。")
+                await connection.execute("INSERT INTO moegal_runtime(mode) VALUES ($1)", expected)
+            elif owner != expected:
+                raise ValueError(f"数据库属于 {owner}，当前模式是 {expected}，已拒绝启动。")
+        yield connection
+    finally:
+        await connection.close()
+
+
+@asynccontextmanager
+async def harness_pool(dsn: str, mode: Mode | None) -> AsyncIterator[asyncpg.Pool]:
+    """让业务连接池的生命周期受调度锁约束。
+
+    Args:
+        dsn: 当前实例的业务库。
+        mode: 本机、云端或未指定模式的旧部署。
+    """
+    async with AsyncExitStack() as claims:
+        lease = await claims.enter_async_context(claim_database(dsn, mode))
+        reconnect = asyncio.Lock()
+
+        async def check_owner(_connection: asyncpg.Connection) -> None:
+            nonlocal lease
+            if not lease.is_closed():
+                return
+            # PostgreSQL 重启时会释放会话锁。连接池可自动重连，调度权也必须先重新确认。
+            async with reconnect:
+                if lease.is_closed():
+                    try:
+                        lease = await claims.enter_async_context(claim_database(dsn, mode))
+                    except ValueError as exc:
+                        raise ConnectionError("当前实例无法重新取得数据库调度权。") from exc
+
+        async with asyncpg.create_pool(
+            dsn, min_size=1, max_size=5, timeout=5, command_timeout=10, setup=check_owner,
+        ) as pool:
+            yield pool
 
 
 async def initialize(pool: asyncpg.Pool):

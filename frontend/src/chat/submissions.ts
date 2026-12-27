@@ -1,7 +1,10 @@
+import type { ExecutionEnvironment } from "@/auth/session"
 import { isModelOption, type ModelOption } from "@/models/use-model-catalog"
 import { isDetail, sessionPath, type SessionDetail, type UploadRef, isUpload } from "./session"
 
 export interface Submission {
+  scope?: string
+  environment?: ExecutionEnvironment
   attachments?: UploadRef[]
   id: string
   user: string
@@ -47,7 +50,7 @@ type SubmissionReceipt =
 export async function submitTurn(request: typeof fetch, id: string, submission: Submission, signal: AbortSignal): Promise<SubmissionReceipt> {
   const response = await request(sessionPath(id) + "/turns/" + encodeURIComponent(submission.id), {
     method: "PUT", headers: { "Content-Type": "application/json" }, signal,
-    body: JSON.stringify({ message: submission.user, attachment_ids: submission.attachments?.length ? submission.attachments.map(f => f.id) : undefined,
+    body: JSON.stringify({ execution_environment: submission.environment, message: submission.user, attachment_ids: submission.attachments?.length ? submission.attachments.map(f => f.id) : undefined,
       model: submission.model.id, reasoning_effort: submission.model.reasoning_effort, timezone: submission.timezone,
       create_session: submission.create, workspace_id: submission.create ? submission.workspaceId ?? undefined : undefined,
       attempt: submission.attempt }),

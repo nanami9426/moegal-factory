@@ -13,7 +13,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolRetu
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from moegal_factory.app import app, filesystem_client
-from moegal_factory.config import Settings
+from tests.services import live_cloud_settings
 from moegal_factory.harness.run import ChatRun
 from moegal_factory.harness.shell import Execution, ShellTurn
 from moegal_factory.harness.tools import prepare_tools
@@ -219,7 +219,7 @@ class SandboxChatTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(requests[1].url.path, requests[0].url.path.split("/commands/")[0])
 
     async def test_authenticated_chat_and_stream_history(self):
-        live = Settings.load() if os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1" else None
+        live = live_cloud_settings() if os.environ.get("MOEGAL_TEST_LIVE_SANDBOX") == "1" else None
         requests = []
         def responder(request):
             requests.append(request)

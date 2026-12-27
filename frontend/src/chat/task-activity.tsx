@@ -5,7 +5,7 @@ import { executionNames, useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask } from "./session"
 import { TaskResult } from "./task-result"
 
-const labels = {
+export const labels = {
   submitting: "等待确认", queued: "正在排队", starting: "已提交", running: "运行中",
   completed: "已完成", failed: "执行失败", timed_out: "已超时", interrupted: "已中断", cancelled: "已取消",
 }
@@ -15,7 +15,7 @@ const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-dig
 
 type TaskProps = { task: BackgroundTask; sessionId: string }
 
-export function isActiveTask(task: BackgroundTask) {
+export function isActiveTask(task: Pick<BackgroundTask, "state">) {
   return ["submitting", "queued", "starting", "running"].includes(task.state)
 }
 

@@ -4,8 +4,9 @@ import { useLocation, useNavigate, useParams } from "react-router"
 import { NotFound } from "@/not-found"
 import { ProfilePage } from "@/auth/ProfilePage"
 import { ExecutionNotice, ExecutionSettings } from "@/auth/ExecutionSettings"
-import { useExecutionEnvironment } from "@/auth/use-execution-environment"
-import { useAccount } from "@/auth/session"
+import { pagePath, fixedLocation, type Source } from "@/api/client"
+import { ChatLibraries, useLibraries } from "./libraries"
+import { useAccount, useConnections } from "@/auth/session"
 
 import { ChatComposer, MessageQueue } from "@/chat/chat-composer"
 import { ContextUsageIndicator } from "@/chat/context-usage"
@@ -22,9 +23,7 @@ import { ModelSelector } from "@/models/model-selector"
 import { ModelSettings } from "@/models/model-settings"
 import { ChatModelLabel, supportsImages } from "@/models/use-model-catalog"
 import { Monogram } from "@/components/monogram"
-import { useChat } from "@/chat/use-chat"
 import { ProjectPicker } from "@/workspaces/projects"
-import { useProjects } from "@/workspaces/use-projects"
 
 type SettingsTab = "profile" | "models" | "execution"
 
@@ -33,8 +32,10 @@ export function ChatPage({ settings }: { settings?: SettingsTab }) {
   if (sessionId && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessionId)) {
     return <NotFound message="找不到这段聊天" />
   }
-  return <ChatView workspaceId={workspaceId?.toLowerCase() ?? null} sessionId={sessionId?.toLowerCase() ?? null}
-    settings={settings} />
+  const page = { workspaceId: workspaceId?.toLowerCase() ?? null, sessionId: sessionId?.toLowerCase() ?? null }
+  return <ChatLibraries page={{ ...page, settings: !!settings }}>
+    <ChatView {...page} settings={settings} />
+  </ChatLibraries>
 }
 
 /**
@@ -48,12 +49,11 @@ function ChatView({ workspaceId, sessionId, settings }: {
   sessionId: string | null
   settings?: SettingsTab
 }) {
-  const { user } = useAccount()
-  const environment = useExecutionEnvironment()
+  const { scope, source } = useAccount()
+  const { defaultSource } = useConnections()
+  const { libraries, current: { environment, projects, chat } } = useLibraries()
   const location = useLocation()
   const navigate = useNavigate()
-  const projects = useProjects()
-  const chat = useChat(projects, workspaceId, sessionId, !!settings)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const taskTrigger = useRef<HTMLButtonElement>(null)
   const traceTrigger = useRef<HTMLButtonElement>(null)
@@ -96,8 +96,13 @@ function ChatView({ workspaceId, sessionId, settings }: {
   const missingModel = catalog !== null && !chat.selectedModel && !emptyCatalog && !allHidden
   const pickerDisabled = chat.submitting || chat.lastStop?.outcome === "stopping" || chat.detailStatus !== "ready"
 
-  function startOver(workspaceId: string | null) {
-    chat.newChat(workspaceId, { keepDraft: workspaceId === null && chat.sessionId !== null })
+  function startOver(workspaceId: string | null, target: Source = workspaceId ? source : defaultSource) {
+    const destination = libraries.find(item => item.account.source === target)
+    if (!destination) { void navigate(pagePath(target)); return }
+    destination.chat.newChat(workspaceId, {
+      keepDraft: target !== source || (workspaceId === null && chat.sessionId !== null)
+        || (source !== "legacy" && (workspaceId !== chat.workspaceId || !!chat.sessionId)),
+    })
     inputRef.current?.focus()
   }
 
@@ -107,34 +112,41 @@ function ChatView({ workspaceId, sessionId, settings }: {
   }
 
   function openSettings(tab: SettingsTab = "profile"): void {
-    if (!settings) void navigate(`/settings/${tab}`, { state: { settingsFromAccount: user.id } })
+    if (!settings) void navigate(pagePath(source, `/settings/${tab}`), { state: { settingsFromAccount: scope } })
   }
 
   function returnToChat(): void {
     // 子页之间替换历史记录，确保返回原聊天。直接访问设置或换号后回首页。
-    if (location.state?.settingsFromAccount === user.id) void navigate(-1)
-    else void navigate("/", { replace: true })
+    if (location.state?.settingsFromAccount === scope) void navigate(-1)
+    else void navigate(pagePath(source), { replace: true })
   }
 
-  function projectCreated(id: string) {
-    if (showWelcome) chat.selectWorkspace(id)
-    else chat.newChat(id)
+  function projectCreated(id: string, target: Source) {
+    if (showWelcome && target === source) chat.selectWorkspace(id)
+    else startOver(id, target)
   }
 
   const lastTurn = chat.turns.at(-1)
   const tasks = [...chat.turns.flatMap(turn => turn.tasks ?? []), ...chat.unattachedTasks]
+  const targetTask = location.state?.taskScope === scope ? location.state.taskId : undefined
+  const readyTask = targetTask && tasks.some(task => task.id === targetTask)
+  useEffect(() => {
+    if (!readyTask) return
+    showTask(targetTask)
+    void navigate(location.pathname, { replace: true, state: null })
+  }, [readyTask, targetTask, navigate, location.pathname])
   const selected = tasks.find(t => t.id === selectedId)
   const actionTask = tasks.find(t => t.id === action?.id)
   const taskStates = tasks.map(task => task.id + task.state)
   const project = projects.items.find(item => item.id === chat.workspaceId)
-  const defaultEnvironment = environment.saving || environment.error ? undefined : environment.status?.environment
+  const defaultEnvironment = fixedLocation[source] ?? (environment.saving || environment.error ? undefined : environment.status?.environment)
   const activeEnvironment = chat.workspaceId ? project?.execution_environment : defaultEnvironment
   const fileRevision = [chat.sessionId, activeEnvironment, lastTurn?.id, lastTurn?.attempt, lastTurn?.status, ...taskStates].join("/")
   const shellProps = {
     workspaceId: !chat.sessionId || chat.verified ? chat.workspaceId : null, projects, composerRef: inputRef,
     defaultEnvironment,
     onCreated: projectCreated, fileRevision, history: chat.history, activeId: chat.sessionId, onHome: returnHome,
-    onNew: startOver, onDelete: chat.deleteSession, onSettings: () => openSettings(),
+    onNew: startOver, onSettings: () => openSettings(),
   }
 
   if (settings) return (
@@ -147,7 +159,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
   if (chat.detailStatus === "missing") return <NotFound message="找不到这段聊天" />
   if (chat.detailStatus === "deleted") return <NotFound message="这段聊天已删除" />
   if (chat.correctPath) {
-    const message = chat.correctPath.startsWith("/c/") ? "这段聊天是普通聊天"
+    const message = chat.correctPath.startsWith(pagePath(source, "/c/")) ? "这段聊天是普通聊天"
       : workspaceId ? "链接中的项目 ID 与聊天不匹配" : "链接缺少聊天所属的项目 ID"
     return <NotFound message={message} correctPath={chat.correctPath} />
   }
@@ -159,12 +171,13 @@ function ChatView({ workspaceId, sessionId, settings }: {
 
   return (
     <ChatShell {...shellProps}
-      executionNotice={<ExecutionNotice preferences={environment} project={!!chat.workspaceId}
+      executionNotice={<ExecutionNotice preferences={environment} project={!!chat.workspaceId} session={!!chat.sessionId}
         environment={activeEnvironment} open={() => openSettings("execution")} />}
       traceButton={chat.sessionId && chat.verified && <button type="button" className="rail-icon" ref={traceTrigger}
         aria-label="对话轨迹" title="对话轨迹" aria-expanded={traceSession === chat.sessionId}
         onClick={() => { setSelectedId(null); setTraceSession(traceSession === chat.sessionId ? null : chat.sessionId) }}><ListTree /></button>}
-      taskPanel={chat.sessionId && chat.verified && <TaskPanel key={chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
+      taskPanel={(chat.sessionId ? chat.verified : source !== "legacy") &&
+        <TaskPanel key={chat.sessionId} hasSession={!!chat.sessionId} trigger={taskTrigger} tasks={tasks} loaded={chat.tasksLoaded}
         onSelect={showTask} onAction={setAction} confirming={!!actionTask} />}>
       <ChatModelLabel value={chatLabel}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
@@ -223,7 +236,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
             unchanged: "当前没有可进一步压缩的历史。", failed: "上下文压缩失败，可用 /compact 重试。",
             completed: "上下文已压缩。",
           }[chat.compactionStatus]}</p>}
-          <ChatComposer key={"composer-" + chat.sessionId}
+          <ChatComposer key={"composer-" + (chat.sessionId ?? (source === "legacy" ? "" : chat.workspaceId))}
             draft={chat.draft} attachments={chat.attachments} setAttachments={chat.setAttachments} busy={chat.busy} submitting={chat.submitting}
             canCompact={!!chat.sessionId && !chat.compactPending && chat.turns.some(t => t.status !== "failed")}
             onCompact={chat.compactContext}
@@ -237,7 +250,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
             contextUsage={chat.sessionId && <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage}
               lastCompaction={chat.lastCompaction} selectedModelId={chat.selectedModel?.id} />}
           >
-            {showWelcome && <ProjectPicker projects={projects} selected={chat.workspaceId} onSelect={chat.selectWorkspace} />}
+            {showWelcome && <ProjectPicker selected={chat.workspaceId} />}
             <ModelSelector
               selected={chat.selectedModel} models={visibleModels} loading={loading}
               disabled={pickerDisabled} savingEffort={chat.savingEffort}

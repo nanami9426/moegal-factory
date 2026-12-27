@@ -119,6 +119,22 @@ class JobQueue:
         return await self.pool.fetch("""SELECT * FROM moegal_jobs WHERE owner=$1 AND session_id=$2 AND NOT discarded
                                         AND (NOT $3 OR delivered < 2) ORDER BY created,id""", owner, key, pending_only)
 
+    async def recent(self, owner: str) -> list[asyncpg.Record]:
+        """按账号查询最多 50 个可见任务，进行中的排在前面。
+
+        Args:
+            owner: 已通过当前 Harness 身份验证的用户。
+        """
+        return await self.pool.fetch(
+            """SELECT j.id,j.session_id,j.project AS workspace_id,j.description,j.state,j.created,
+                      j.snapshot->>'progress' AS progress,j.cancel_requested
+               FROM moegal_jobs j JOIN moegal_conv_records c
+                 ON c.conversation_id=j.session_id AND c.scope=j.owner
+               WHERE j.owner=$1 AND NOT j.discarded AND NOT j.list_hidden
+               ORDER BY (j.state=ANY($2::text[])) DESC,j.created DESC,j.id LIMIT 50""",
+            owner, list(ACTIVE),
+        )
+
     async def refresh_pending(self, owner: str, key: str) -> list[asyncpg.Record]:
         rows = await self.rows(owner, key, pending_only=True)
         async def refresh(row: asyncpg.Record) -> asyncpg.Record | None:

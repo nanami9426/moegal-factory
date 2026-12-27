@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from filesystem_service.contracts import FileOperation, Kind, WorkspaceError
 from filesystem_service.uploads import MAX_UPLOAD, SCOPE_LIMIT, upload_name
 from filesystem_service.images import MAX_SOURCE_BYTES, MAX_TURN_IMAGES, inspect_image
-from ..environment import ExecutionEnvironment, selected_environment
+from ..environment import ExecutionEnvironment
 from .client import WorkspaceFiles, workspace_client
 from .local import LocalClient
 from .store import Workspaces, register_session_directory
@@ -165,7 +165,8 @@ class Uploads:
         if scope is not None:
             environment = scope.execution_environment
         if environment is None:
-            environment = await selected_environment(self.pool, owner)
+            environment = await self.workspaces.environment(owner)
+        self.workspaces.check_environment(environment)
         if expected_environment is not None and expected_environment != environment:
             raise WorkspaceError(409, "上传位置已改变，请确认执行环境后重新上传。")
         cloud = environment == "sandbox"

@@ -38,6 +38,7 @@ class History {
 
 export const test = base.extend<{ history: History }>({
   history: [async ({ context }, use) => {
+    await context.route("**/auth/runtime", route => route.fulfill({ json: { mode: "legacy", cloud_configured: false } }))
     await context.route("**/auth/me", route => route.fulfill({ json: { id: "tester", username: "Tester" } }))
     await context.route("**/auth/execution-environment", route => route.fulfill({ json: {
       environment: "sandbox", windows_available: false, sandbox_available: true,

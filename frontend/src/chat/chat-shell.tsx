@@ -4,7 +4,9 @@ import { ChevronRight, Cloud, Monitor, PanelLeft, PanelLeftClose, SquarePen, X }
 import type { SessionSummary } from "./session"
 import type { useSessions } from "./use-sessions"
 import { AccountMenu } from "@/auth/account-menu"
-import { executionNames, type ExecutionEnvironment } from "@/auth/session"
+import { fixedLocation, sourceNames, type Source } from "@/api/client"
+import { useLibraries, type Library } from "./libraries"
+import { executionNames, useConnections, type ExecutionEnvironment } from "@/auth/session"
 import { SettingsPage } from "@/auth/SettingsPage"
 import { CreateProjectDialog, LocationFilterMenu } from "@/workspaces/projects"
 import type { ProjectFilter, useProjects } from "@/workspaces/use-projects"
@@ -21,9 +23,8 @@ interface ShellProps {
   history: History
   activeId: string | null
   onHome: () => void
-  onNew: (workspaceId: string | null) => void
-  onCreated: (id: string) => void
-  onDelete: (id: string) => Promise<void>
+  onNew: (workspaceId: string | null, target?: Source) => void
+  onCreated: (id: string, target: Source) => void
   onSettings: () => void
   onReturnToChat?: () => void
   workspaceId: string | null
@@ -53,6 +54,7 @@ function HomeLink({ onHome }: { onHome: () => void }) {
 interface SidebarProps extends Omit<ShellProps,
   "children" | "workspaceId" | "fileRevision" | "executionNotice" | "taskPanel" | "traceButton" | "onReturnToChat"
 > {
+  onDelete: (id: string, owner: Library) => Promise<void>
   chatFilter: ProjectFilter
   setChatFilter: (filter: ProjectFilter) => void
   onCloseDrawer?: () => void
@@ -60,26 +62,43 @@ interface SidebarProps extends Omit<ShellProps,
   onToggleProject: (id: string) => void
 }
 
+interface HistoryItem {
+  session: SessionSummary
+  owner: Library
+}
+
 function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects, expanded,
   onToggleProject, onCreated, composerRef, defaultEnvironment, chatFilter, setChatFilter }: SidebarProps) {
   const navId = useId()
-  const groups = new Map<string | null, SessionSummary[]>()
-  for (const session of history.sessions) {
-    const key = session.workspace_id ?? null
-    if (!key && chatFilter !== "all") {
-      // 新对话在服务端确认前暂用当前偏好。早期会话没有环境字段，默认归入云端。
-      const location = history.savedIds.has(session.session_id)
-        ? session.last_execution_environment ?? "sandbox" : defaultEnvironment
-      if (location !== chatFilter) continue
+  const { defaultSource } = useConnections()
+  const { libraries, current } = useLibraries()
+  const groups = new Map<string | null, HistoryItem[]>()
+  for (const owner of libraries) {
+    const list = owner.chat.history
+    for (const session of list.sessions) {
+      const key = session.workspace_id ? owner.account.scope + ":" + session.workspace_id : null
+      if (!key && chatFilter !== "all") {
+        const location = fixedLocation[owner.account.source] ?? (list.savedIds.has(session.session_id)
+          ? session.last_execution_environment ?? "sandbox" : defaultEnvironment)
+        if (location !== chatFilter) continue
+      }
+      const group = groups.get(key)
+      if (group) group.push({ session, owner })
+      else groups.set(key, [{ session, owner }])
     }
-    const group = groups.get(key)
-    if (group) group.push(session)
-    else groups.set(key, [session])
   }
-  function historyRows(rows: SessionSummary[] | undefined) {
-    return rows?.map(session => <HistoryRow key={session.session_id} session={session}
-      onRename={history.savedIds.has(session.session_id) ? history.rename : undefined}
-      active={session.session_id === activeId} onSelect={onCloseDrawer} onDelete={onDelete} />)
+  groups.get(null)?.sort((a, b) => Date.parse(b.session.updated_at) - Date.parse(a.session.updated_at))
+  const visible = libraries.flatMap(owner => owner.projects.items
+    .filter(p => projects.filter === "all" || p.execution_environment === projects.filter)
+    .map(project => ({ project, owner })))
+  function historyRows(rows?: HistoryItem[]) {
+    return rows?.map(({ session, owner }) => {
+      const list = owner.chat.history
+      return <HistoryRow key={owner.account.scope + ":" + session.session_id} session={session} source={owner.account.source}
+        onRename={list.savedIds.has(session.session_id) ? list.rename : undefined}
+        active={owner === current && session.session_id === activeId} onSelect={onCloseDrawer}
+        onDelete={id => onDelete(id, owner)} />
+    })
   }
   return (
     <nav className="sidebar-content" aria-label="聊天导航">
@@ -90,41 +109,47 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
       </div>
       <button type="button" className="sidebar-new new-chat" aria-label="新对话" title="新对话" onClick={() => onNew(null)}>
         <SquarePen />新对话
+        {defaultSource !== "legacy" && <span className="new-location">{sourceNames[defaultSource]}</span>}
       </button>
       <div className="history-scroll">
-        {history.error && <div className="history-status" role="status">历史加载失败
-          <button type="button" onClick={history.refresh}>重试</button>
-        </div>}
+        {libraries.map(({ account, chat }) => chat.history.error &&
+          <div key={account.scope} className="history-status" role="status">
+            {account.source !== "legacy" && sourceNames[account.source]}历史加载失败
+            <button type="button" onClick={chat.history.refresh}>重试</button>
+          </div>)}
         <section aria-labelledby={navId + "-projects"}>
           <div className="project-heading">
             <h2 className="history-heading" id={navId + "-projects"}>项目</h2>
             <LocationFilterMenu target="项目" filter={projects.filter} setFilter={projects.setFilter} />
-            <CreateProjectDialog create={projects.create} onCreated={onCreated} composerRef={composerRef}
-              defaultEnvironment={projects.filter === "all" ? defaultEnvironment : projects.filter} />
+            <CreateProjectDialog onCreated={onCreated} composerRef={composerRef}
+              defaultEnvironment={projects.filter === "all" ? fixedLocation[defaultSource] ?? defaultEnvironment : projects.filter} />
           </div>
-          {projects.error && <div className="history-status" role="status">项目加载失败
-            <button type="button" onClick={projects.load}>重试</button>
-          </div>}
-          {projects.filter !== "all" && projects.loaded && !projects.error && !projects.visible.length &&
+          {libraries.map(({ account, projects: list }) => list.error &&
+            <div key={account.scope} className="history-status" role="status">
+              {account.source !== "legacy" && sourceNames[account.source]}项目加载失败
+              <button type="button" onClick={list.load}>重试</button>
+            </div>)}
+          {projects.filter !== "all" && projects.loaded && !projects.error && !visible.length &&
             <p className="history-status">暂无{projects.filter === "windows" ? "本机" : "云端"}项目</p>}
-          {projects.visible.map(project => {
-            const open = expanded.has(project.id)
-            const listId = navId + project.id
-            const rows = groups.get(project.id)
+          {visible.map(({ project, owner }) => {
+            const key = owner.account.scope + ":" + project.id
+            const open = expanded.has(key)
+            const listId = navId + key
+            const rows = groups.get(key)
             const location = executionNames[project.execution_environment]
-            return <div key={project.id} className="project-branch">
+            return <div key={key} className="project-branch">
               <div className="project-row">
                 <button type="button" className="project-disclosure" aria-expanded={open} aria-controls={listId}
-                  title={project.name + " · " + location} aria-description={location} onClick={() => onToggleProject(project.id)}>
+                  title={project.name + " · " + location} aria-description={location} onClick={() => onToggleProject(key)}>
                   <ChevronRight className="disclosure-arrow" aria-hidden="true" />
                   {project.execution_environment === "windows" ? <Monitor aria-hidden="true" /> : <Cloud aria-hidden="true" />}
                   <span>{project.name}</span>
                 </button>
-                <ProjectActions name={project.name} onNew={() => onNew(project.id)} onRemove={() => projects.remove(project.id)} />
+                <ProjectActions name={project.name} onNew={() => onNew(project.id, owner.account.source)} onRemove={() => owner.projects.remove(project.id)} />
               </div>
               <div id={listId} className="project-chats" hidden={!open}>
-                {open && (rows?.length ? historyRows(rows) : !history.error && <p className="history-status">
-                  {history.loading ? "正在读取…" : "暂无聊天"}</p>)}
+                {open && (rows?.length ? historyRows(rows) : !owner.chat.history.error && <p className="history-status">
+                  {owner.chat.history.loading ? "正在读取…" : "暂无聊天"}</p>)}
               </div>
             </div>
           })}
@@ -147,9 +172,10 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
 }
 
 export function ChatShell({
-  history, activeId, onHome, onNew, onDelete, onSettings, onReturnToChat, children,
+  history, activeId, onHome, onNew, onSettings, onReturnToChat, children,
   workspaceId, projects, defaultEnvironment, composerRef, onCreated, fileRevision, executionNotice, taskPanel, traceButton,
 }: ShellProps) {
+  const { current, libraries } = useLibraries()
   const settings = !!onReturnToChat
   const project = projects.items.find(p => p.id === workspaceId)
   const [collapsed, setCollapsed] = useState(false)
@@ -172,8 +198,10 @@ export function ChatShell({
   }
 
   useEffect(() => {
-    if (workspaceId) setExpanded(previous => previous.has(workspaceId) ? previous : new Set(previous).add(workspaceId))
-  }, [workspaceId])
+    if (!workspaceId) return
+    const key = current.account.scope + ":" + workspaceId
+    setExpanded(previous => previous.has(key) ? previous : new Set(previous).add(key))
+  }, [workspaceId, current.account.scope])
 
   function toggleProject(id: string) {
     setExpanded(previous => {
@@ -188,23 +216,22 @@ export function ChatShell({
     if (!settings && !activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
   }, [settings, activeId, workspaceId, drawerOpen, composerRef])
 
-  function startChat(id: string | null) {
-    if (id) setExpanded(previous => new Set(previous).add(id))
+  function startChat(id: string | null, target?: Source) {
     focusComposer.current = true
     setDrawerOpen(false)
-    onNew(id)
+    onNew(id, target)
   }
 
-  function projectCreated(id: string) {
+  function projectCreated(id: string, target: Source) {
     focusComposer.current = true
     setDrawerOpen(false)
-    onCreated(id)
+    onCreated(id, target)
   }
 
-  async function deleteSession(id: string) {
-    await onDelete(id)
-    setDeletedId(id)
-    if (id === activeId) setDrawerOpen(false)
+  async function deleteSession(id: string, owner: Library) {
+    await owner.chat.deleteSession(id)
+    setDeletedId(owner.account.scope + ":" + id)
+    if (owner === current && id === activeId) setDrawerOpen(false)
   }
 
   useEffect(() => {
@@ -233,7 +260,7 @@ export function ChatShell({
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {
       setDrawerOpen(open)
-      if (open) { focusComposer.current = false; void history.refresh() }
+      if (open) { focusComposer.current = false; for (const item of libraries) void item.chat.history.refresh() }
     }}>
       <div className="chat-shell">
         <div className="sidebar-rail">

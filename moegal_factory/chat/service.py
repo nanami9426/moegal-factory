@@ -23,7 +23,7 @@ from pydantic_ai.messages import (
 from pydantic_ai_harness.detect_loops import LoopDetectedError
 
 from filesystem_service.contracts import WorkspaceError
-from ..environment import ExecutionEnvironment, job_environment, selected_environment
+from ..environment import ExecutionEnvironment, job_environment
 from ..harness.compaction import ContextWindowFull
 from ..harness.images import ImageContext
 from ..harness.run import ChatRun
@@ -146,7 +146,7 @@ class Sessions:
         if project := bound_workspace(record):
             files = await self.workspaces.open(owner, project)
         else:
-            environment = await selected_environment(self.workspaces.pool, owner)
+            environment = await self.workspaces.environment(owner)
             files = self.workspaces.session_files(owner, key, environment)
         if expected_environment and files.execution_environment != expected_environment:
             raise WorkspaceError(409, "工作区位置已改变，请刷新文件面板。")
@@ -363,7 +363,7 @@ class Sessions:
                     raise HTTPException(409, "会话正在中止。")
                 if operation := (record.metadata or {}).get("moegal_compact_pending"):
                     self._start_compaction(record, operation, agent, catalog)
-            environment = await selected_environment(self.jobs.pool, owner)
+            environment = await self.workspaces.environment(owner)
             pending = self._generate_reply(key, owner, body, agent, resolve_model, datetime.now(UTC), environment)
             worker = self._start_reply(key, pending, owner, body.workspace_id if body.session_id is None else None)
         try:
@@ -668,7 +668,7 @@ class Sessions:
                      resolve_model: ModelResolver, *, wake_job: str | None = None, stage: int = 2) -> SessionDetail | None:
         sent_at = datetime.now(UTC)
         # 在等待模型解析或排队前固定选择，避免用户切换环境后将同一轮命令发到另一台机器。
-        environment = await selected_environment(self.jobs.pool, owner)
+        environment = await self.workspaces.environment(owner)
         edit = self._edits.setdefault(key, asyncio.Lock())
         selection = None
         admission = (key, tid)
@@ -696,6 +696,7 @@ class Sessions:
                 if wake_job:
                     job = await self.jobs.scoped(owner, key, wake_job)
                     environment = job_environment(job)
+                    self.workspaces.check_environment(environment)
                     if (job["suppress_wake"] or job["delivered"] >= stage or job["wake_failed"] >= stage or queue
                             or metadata.get("moegal_compact_pending") or self._busy(key) or is_stopping(record)):
                         return None
@@ -828,6 +829,7 @@ class Sessions:
             await persist_activity()
 
         environment = turn.execution_environment
+        self.workspaces.check_environment(environment)
         files = files or self.workspaces.session_files(owner, key, environment)
         project = str(files.project_id) if files.project_id else None
         jobs = None

@@ -2,42 +2,80 @@
 
 [项目 Wiki](../README.md)
 
-第一次部署先准备 PostgreSQL，再启动 Harness。云端工作区需要 Filesystem。在 Windows 上可直接执行本机 PowerShell 命令。需要在云端或 WSL 执行命令时，接入 Sandbox。Harness 可以前台运行，Linux 常驻服务使用 systemd。
+同一份 Python 源码可以启动两个独立的 Harness。只用本机时无需部署云端。需要云端持续执行任务时，云端也要有自己的数据库、模型和调度进程。[系统架构](../architecture.md) · [部署入口](../../deploy.py)
 
 ## 本地启动
 
-需要 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。使用 SSH 转发时还需要 OpenSSH 客户端。部署工具按锁文件安装依赖，优先复用启动脚本的 Python 3.11–3.14，其他版本使用 uv 提供的 3.14。单独安装 Filesystem 需要 Git、Python 3.11+ 和 uv。[部署脚本](../../deploy.py) · [Filesystem 部署](../../filesystem_service/README.md)
+准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。在仓库根目录操作。部署脚本按锁文件安装依赖，优先使用当前 Python 3.11–3.14，其他版本使用 uv 提供的 3.14。
 
-```sh
-git clone https://github.com/nanami9426/moegal-factory.git
-cd moegal-factory
-python deploy.py harness init
+```powershell
+python deploy.py harness init --mode local
 ```
 
-1. 编辑根目录生成的 `harness.toml`。填写已创建的 UTF-8 PostgreSQL 15+ 数据库连接串和[上游模型配置](#上游模型配置)。数据库账号需要能在目标库创建表。远程服务只监听回环地址时，先配置下文的 [SSH 转发](#ssh-转发)。
-2. 在根目录运行 `python deploy.py harness start`。首次启动会安装依赖并构建前端。打开[默认网页](http://127.0.0.1:5000/) 或 [FastAPI 接口文档](http://127.0.0.1:5000/docs)。Linux 可将命令里的 `python` 换成 `python3`。
-3. 在另一个终端运行 `python deploy.py harness status`。它检查后端 HTTP、PostgreSQL TCP 端口、已配置的 Filesystem 鉴权以及已启用的 Sandbox。要验证完整读写链路，可按[工作区验证示例](../backend/filesystem/README.md#面板和-agent-如何访问同一文件)跨轮读取云端文件。升级时同步更新 Harness、[Filesystem](../../filesystem_service/README.md) 和 [Sandbox](../../sandbox_service/README.md)，`status` 会核对两端服务是否都声明 `session_workspaces`，还会检查 Filesystem 是否支持 `workspace_files`、Sandbox 是否支持 `turn_files`。更新[容器内文件程序](../../sandbox_service/README.md#同一轮里交替执行命令和文件工具)时，需重新运行 Sandbox 安装命令构建镜像。旧服务即使返回 HTTP 200，也会提示需要更新。前台进程按 Ctrl+C 会连同它启动的 SSH 隧道一起关闭。
+编辑 `harness.local.toml`。为 `database.dsn` 填入已创建的 UTF-8 PostgreSQL 15+ 空库连接串，并填写[上游模型配置](#上游模型配置)。本机使用独立的 `native.workspace_root`，示例为 `.local/local-workspaces/`。不连接云端时将 `runtime.cloud_url` 留空。
+
+```powershell
+python deploy.py harness start --mode local
+```
+
+打开[本机工作台](http://127.0.0.1:5000/)。另开终端运行 `python deploy.py harness status --mode local`，核对端口上运行的模式和数据库名。用 `Ctrl+C` 关闭前台进程。关闭网页不会终止仍在运行的 Harness。
+
+## 双库与云端启动
+
+可在开发机的 WSL 中共用一个 PostgreSQL 实例。以下示例在空环境中由 PostgreSQL 管理员通过 `psql` 执行一次。密码由 `\password` 交互设置。
+
+```sql
+CREATE ROLE moegal_local LOGIN;
+\password moegal_local
+CREATE DATABASE moegal_local OWNER moegal_local ENCODING 'UTF8';
+CREATE ROLE moegal_cloud LOGIN;
+\password moegal_cloud
+CREATE DATABASE moegal_cloud OWNER moegal_cloud ENCODING 'UTF8';
+```
+
+| 配置文件 | 运行位置 | 连接串示例 | 默认端口 |
+| --- | --- | --- | --- |
+| `harness.local.toml` | Windows | `postgresql://moegal_local:密码@127.0.0.1:5432/moegal_local` | 5000 |
+| `harness.cloud.toml` | WSL 或 Linux | `postgresql://moegal_cloud:密码@127.0.0.1:5432/moegal_cloud` | 5100 |
+
+[启动校验](../../moegal_factory/database.py)在建业务表和恢复任务之前记录并检查 `moegal_runtime` 的归属。已有旧业务表的未标记库、归属不符的库或已有调度进程占用的库都会拒绝启动。每套表只运行一个 Harness worker。若持有调度锁的连接断开，业务连接池再次取用前会重新核对归属并申请锁。旧库和旧工作区可原样保留，独立实例不会同步或迁移它们。
+
+在 Linux 终端中运行以下命令。
+
+```sh
+python3 deploy.py harness init --mode cloud
+# 填写 harness.cloud.toml 后启动
+python3 deploy.py harness start --mode cloud
+```
+
+- 云端单独配置模型和默认模型。没有可用模型时能读取已有数据，无法调用 Agent 或自动续答。
+- 云端文件和上传需要 [Filesystem](../../filesystem_service/README.md)，Bash 命令另需 [Sandbox](../../sandbox_service/README.md)。仅云端配置持有节点令牌。另开终端执行 `python3 deploy.py harness status --mode cloud` 验证节点鉴权和能力。
+- 云端模板设置 `web = false`，仅启动 API，无需构建前端。要直接提供云端网页，安装 Node.js 和 npm，设置 `web = true` 后再启动。
+- 本机在 `[runtime]` 下填 `cloud_url = "http://127.0.0.1:5100"` 并重启。远程地址使用 HTTPS 站点根地址。客户端只访问云端 Harness，数据库及文件和沙箱节点不需要暴露给浏览器。
+- 在 WSL 的 `/mnt/` 目录启动时，脚本将 Python 环境放在 `~/.local/share/moegal-factory/cloud-venv`，与 Windows 的 `.venv` 分开。若两个业务库都在 WSL 内，停掉整个 WSL 会让本机库也离线。验证本机完全独立运行时，需把本机连接串指向 Windows 上的数据库。
 
 ## 选择执行环境
 
-登录后打开「设置 → 执行环境」。所有登录用户都能保存自己的选择，默认使用云端沙箱。普通聊天对新提问应用这一设置。新建项目可指定位置，项目中的聊天和任务始终使用项目位置。暂时不可用的环境也能选中，此时命令不可用，系统不会自动改用另一种环境。
+打开[聊天页](../frontend/chat.md#选择执行环境)，从头像菜单登录云端。使用空白普通聊天右上角的位置菜单，或创建项目时选位置。已创建的聊天按所属服务执行，任一端不可用时不会改派。
 
-| 环境 | 部署条件 | 怎么验证 |
-| --- | --- | --- |
-| 本机 Windows | 直接在 Windows 运行 Harness，确保其 `PATH` 能找到 `pwsh.exe` 或 `powershell.exe`。无需另启 Worker。 | 请 Agent 执行 `Get-Location`，对照命令卡片的环境和本机目录。 |
-| 云端沙箱 | 按[沙箱部署说明](../../sandbox_service/README.md)在 Linux 或 WSL 运行 Sandbox，配置 `[sandbox]` 后重启 Harness。 | 请 Agent 执行 `pwd`，确认命令在沙箱中使用 Bash。 |
+| 服务 | 验证方法 |
+| --- | --- |
+| 本机 | 请 Agent 运行 `Get-Location`，核对本机工作区。PowerShell 使用运行 Harness 的系统账号权限，工作目录不提供沙箱隔离。 |
+| 云端 | 请 Agent 运行 `pwd`，核对沙箱内的 `/workspace`。提交后台任务后关闭本机 Harness，保持云端运行，再次登录可查看结果和自动续答。 |
+| 断开云端 | 只停止云端 Harness，保留数据库。刷新本机网页，仍可打开本机项目、上传文件并运行本机命令。 |
 
-**本机 Windows 指运行 Harness 的电脑。** 使用浏览器访问 Linux 上的 Harness 时，无法由此调用浏览器所在电脑的 PowerShell。本机命令没有沙箱隔离，所有登录用户都能以 Harness 的 Windows 系统账号权限访问和修改本机文件、调用已安装的软件和硬件。请只向可信用户提供这台 Windows 上的服务。将云端沙箱设为默认值不会阻止用户选择本机。
+## 分开调试
 
-Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目编号共享目录，普通聊天按会话分目录。工作目录只决定命令的起始位置。本机普通聊天和项目的文件工具、上传和命令都共用各自的工作目录，上传原件位于 `user_upload/`。本机与云端需要分别备份，不自动同步。[本机与云端工作区](../backend/filesystem/README.md#本机与云端工作区) · [本机命令运行时](../../moegal_factory/runtime/powershell.py) · [偏好接口和可用性](../backend/sessions.md#执行环境偏好)
+开发时可在两个终端分别执行 `python deploy.py harness start --mode local --api-only` 与 `npm --prefix frontend run dev`。打开 `http://127.0.0.1:5173`，Vite 将 API 和事件流转发到 5000。Python 断点调试可用 `uv run --locked python -m moegal_factory --mode local --api-only`。同一实例只启动一次。用 `--config 文件路径` 可给 Python 模块入口指定独立配置。
 
 ## 配置位置
 
-`init` 按模板创建本机配置，重复执行会保留已有文件。配置和私钥位于当前克隆，Git 跟踪示例模板。各服务独立管理配置与虚拟环境。[Harness 配置模板](../../harness.example.toml)
+`init` 保留已存在的配置。省略 `--mode` 时，[配置入口](../../moegal_factory/profiles.py)依次检查 `harness.local.toml`、`harness.toml` 和 `harness.cloud.toml`。旧版无 `[runtime]` 的配置仍可使用原有登录、按账号切换环境和单库行为。新部署请明确选择模式。[本机模板](../../harness.example.toml) · [云端模板](../../harness.cloud.example.toml)
 
 | 位置 | 要填写的内容 |
 | --- | --- |
-| `harness.toml` 的 `[server]` | 网页与 API 的监听主机和端口、对外站点来源 `public_origin`、HTTPS Cookie 开关 `secure_cookie`。 |
+| `[runtime]` | `mode` 固定为 `local` 或 `cloud`。`web` 控制网页构建与托管。可选的 `cloud_url` 只用于本机。 |
+| `[server]` | 网页与 API 的监听主机和端口、对外站点来源 `public_origin`、HTTPS Cookie 开关 `secure_cookie`。 |
 | `[database]` | `dsn` 连接正式库，`test_dsn` 用于独立测试库。连接串中的密码按 URL 规则编码。 |
 | `[filesystem]` | 云端工作区和上传需要配置 `url` 及与网关一致的 `token`。只用 Windows 工作区时可省略整段或将令牌留空。此时启动、状态检查和 SSH 转发都会跳过云端文件服务。 |
 | `[model]` | 全局默认模型；每个 `[model.供应商名称]` 填 API 根地址和 Key。 |
@@ -48,7 +86,7 @@ Windows 命令默认从仓库的 `.local/windows/` 下启动，项目按项目�
 | `filesystem_service/filesystem.toml` | 文件网关的监听地址、令牌和外部工作区绝对路径。[部署与验收](../../filesystem_service/README.md) |
 | `sandbox_service/sandbox.toml` | OpenSandbox 协调器、认证、镜像、运行账号、项目卷和配额。[安装与运维](../../sandbox_service/README.md) |
 
-升级 Harness 时，[启动初始化](../../moegal_factory/database.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识、参数和执行环境列。历史本机任务回填为 Windows，其余旧任务回填为云端。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
+升级旧版单库 Harness 时，[启动初始化](../../moegal_factory/database.py) 会创建账号偏好表 `user_execution_preferences`，并给已有的 `moegal_jobs` 表补充任务类型、执行器标识、参数和执行环境列。历史本机任务回填为 Windows，其余旧任务回填为云端。旧项目和旧上传记录默认标为云端，原件不搬迁。升级前在 Windows 命令目录内单独生成的文件会保留在原路径，不自动导入项目。旧沙箱命令沿用原来的沙箱和任务编号。记录中的 `sandbox` 对应当前配置的节点地址。切换节点前应等在途任务结束，避免未确认的提交在另一份节点队列中重复执行。
 
 ## 上游模型配置
 
@@ -62,7 +100,7 @@ Harness 按配置表名称选择上游接口，名称不区分大小写。网页
 
 已有 OpenAI 配置会直接使用 Responses API，失败时不会回退到 Chat Completions。若 `[model.OpenAI]` 指向只提供 Chat Completions 的第三方网关，请为网关使用独立的供应商名称，并同步调整默认模型。已有会话中的供应商 ID 不会自动改写。
 
-在 `harness.toml` 为每个供应商写一个命名表，只填地址和 Key。默认模型用于缺省聊天和生成会话标题：
+在对应实例的配置文件中为每个供应商写一个命名表，只填地址和 Key。默认模型用于缺省聊天和生成会话标题：
 
 ```toml
 [model]
@@ -95,7 +133,7 @@ API 中每个模型都使用 `供应商名称的小写形式::模型ID`，调用
 
 ## SSH 转发
 
-Harness 运行在 ECS 宿主机或其他能够直连服务的主机时，可设置 `ssh.enabled = false` 并填写直接可达的地址。访问仅监听远端回环地址的服务时，可使用以下转发配置。
+SSH 转发仅用于云端或旧部署。本机实例不使用 SSH 隧道。Harness 运行在 ECS 宿主机或其他能够直连服务的主机时，可设置 `ssh.enabled = false` 并填写直接可达的地址。访问仅监听远端回环地址的服务时，可使用以下转发配置。
 
 | 字段 | 示例 |
 | --- | --- |
@@ -111,19 +149,19 @@ Harness 运行在 ECS 宿主机或其他能够直连服务的主机时，可设�
 
 ## Linux 常驻部署
 
-把仓库放在运行账号可以遍历的位置，例如 `/opt/moegal_factory`。用管理员账号初始化并填写 `harness.toml` 后执行以下命令。
+把仓库放在运行账号可以遍历的位置，例如 `/opt/moegal_factory`。用管理员账号初始化并填写 `harness.cloud.toml` 后执行以下命令。
 
 ```sh
-sudo python3 deploy.py harness install
-sudo python3 deploy.py harness status
+sudo python3 deploy.py harness install --mode cloud
+sudo python3 deploy.py harness status --mode cloud
 journalctl -u moegal-harness -n 50
 ```
 
-安装器创建 `moegal-harness` 运行账号、构建网页、安装并启用 systemd 单元。网页和 API 共用 `server.port`。提供 HTTPS 时，反向代理应把站点流量（含 SSE 流）转给该端口，`server.public_origin` 填浏览器访问的完整来源（协议、主机及可选端口，末尾无斜杠），并启用 `server.secure_cookie`。修改配置后执行 `sudo systemctl restart moegal-harness`。更新代码可执行 `git pull --ff-only` 后重新运行 `install`。
+安装器创建 `moegal-harness` 运行账号、按 `runtime.web` 决定是否构建网页、安装并启用 systemd 单元。网页和 API 共用 `server.port`。提供 HTTPS 时，反向代理应把站点流量（含 SSE 流）转给该端口，`server.public_origin` 填浏览器访问的完整来源（协议、主机及可选端口，末尾无斜杠），并启用 `server.secure_cookie`。修改配置后执行 `sudo systemctl restart moegal-harness`。更新代码可执行 `git pull --ff-only` 后重新运行 `install`。
 
 ## 开发验证
 
-在 `harness.toml` 的 `database.test_dsn` 填写一个**独立于正式库**的测试数据库，测试账号需要建 schema 权限。后端测试和连接真实后端的浏览器用例会在该数据库创建并清理各自的 schema。依赖 SSH 时先保持 Harness 运行，以提供转发端口。[测试服务夹具](../../tests/services.py) · [浏览器后端夹具](../../frontend/tests/streaming_backend.py)
+在默认选中的配置文件（双端开发时为 `harness.local.toml`）的 `database.test_dsn` 填写一个**独立于正式库**的测试数据库，测试账号需要建 schema 权限。后端测试和连接真实后端的浏览器用例会在该数据库创建并清理各自的 schema。依赖 SSH 时先保持 Harness 运行，以提供转发端口。[测试服务夹具](../../tests/services.py) · [浏览器后端夹具](../../frontend/tests/streaming_backend.py)
 
 在仓库根目录执行下列检查。前端依赖由首次启动安装，也可先执行 `npm --prefix frontend ci`。首次运行浏览器用例时，如本机缺少 Playwright 的 Chromium，在 `frontend/` 内执行 `npx playwright install chromium`。
 
@@ -132,6 +170,8 @@ uv run --locked python -m unittest discover -s tests
 npm --prefix frontend run build
 npm --prefix frontend run test:e2e
 ```
+
+验证双端可单独执行 `uv run --locked python -m unittest tests.test_dual_runtime` 和 `npm --prefix frontend run test:e2e -- dual-runtime.spec.ts`。可选设 `MOEGAL_TEST_LARGE_MCP=1` 验证 501 MiB 文件上传、复制和分段下载，需约 1 GiB 临时空间。[双端后台测试](../../tests/test_dual_runtime.py)和[浏览器测试](../../frontend/tests/dual-runtime.spec.ts)使用独立的临时表和模拟模型。后者通过[两个真实 HTTP 端口](../../frontend/tests/dual_backend.py)验证登录、附件、跨端重试和流式回复。真实节点联调从 `harness.cloud.toml` 读取节点配置。
 
 验证「运行命令后保存项目记忆」时，可在已配置可用沙箱和文件网关的环境中运行[同轮写入测试](../../tests/test_file_management.py)。测试使用模拟模型、独立测试库和真实执行节点，创建一次性项目，结束后移除。以下命令在 PowerShell 中运行。
 

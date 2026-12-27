@@ -151,6 +151,8 @@ uv run --locked python -m unittest tests.test_job_executors tests.test_backgroun
 uv run --locked python -m unittest tests.test_mcp_flow tests.test_mcp_assets tests.test_mcp_http
 ```
 
+[双实例测试](../../../tests/test_dual_runtime.py)在本机 Harness 完整关闭后核对云端任务的终态与自动续答。各端通过[任务目录](../sessions.md#跨会话任务目录)独立提供当前账号的摘要。
+
 [沙箱路由测试](../../../tests/test_background_jobs.py) 让模型切换环境后取消旧预览，核对新预览能拿到名额，旧预览的结果只送达一次。[执行器测试](../../../tests/test_job_executors.py) 覆盖跨账号或跨会话拒绝、取消时恰好完成、执行器离线和重启恢复。[执行环境测试](../../../tests/test_execution_environment.py) 在 Windows 上用真实 PowerShell 和模拟沙箱验证命令分发、前后台共享目录、任务卡片和排队后的环境选择。
 
 [stdio 测试](../../../tests/test_mcp_flow.py)验证跨工具排队、子进程清理、进度日志和旧任务回查。[HTTP 测试](../../../tests/test_mcp_http.py)在回环地址验证认证、工具发现和独立的后台连接。

@@ -20,7 +20,8 @@ class WebRoutes(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                          headers={"Accept": "text/html"}) as client:
                 for path in ("/", "/profile", "/settings", "/settings/profile", "/settings/models",
-                             "/settings/execution", "/c/chat", "/g/project", "/g/project/c/chat"):
+                             "/settings/execution", "/c/chat", "/g/project", "/g/project/c/chat",
+                             "/local", "/local/c/chat", "/cloud/g/project/c/chat", "/cloud/settings/models"):
                     with self.subTest(path=path):
                         response = await client.get(path)
                         self.assertEqual(response.status_code, 200)
@@ -33,6 +34,7 @@ class WebRoutes(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(unknown.text, "<main>Moegal</main>")
                 self.assertEqual((await client.get("/assets/app.js")).text, "export {}")
                 for path in ("/sessions/missing", "/auth/missing", "/models/missing", "/workspaces/missing",
+                             "/api/local/sessions/missing", "/api/cloud/tasks", "/tasks/missing",
                              "/assets/missing", "/fonts/missing.woff2", "/missing.svg"):
                     with self.subTest(path=path):
                         response = await client.get(path)

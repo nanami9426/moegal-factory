@@ -184,8 +184,9 @@ function Browser({ base, project, environment, revision, target }: {
 }
 
 export function DownloadLink({ entry, url }: { entry: FileEntry; url: WorkspaceUrl }) {
+  const { api } = useAccount()
   return <a className="rail-icon" aria-label={"下载 " + entry.name} title="下载"
-    download={entry.name} href={url("download", { path: entry.path })}><Download /></a>
+    download={entry.name} href={api.link(url("download", { path: entry.path }))}><Download /></a>
 }
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {

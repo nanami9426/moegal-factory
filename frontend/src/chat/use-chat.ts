@@ -7,7 +7,8 @@ import { numberedAttachments } from "@/workspaces/uploads"
 import type { useProjects } from "@/workspaces/use-projects"
 import { byActivity, isDetail, isStopReceipt, sessionPath, type SessionDetail, type UploadRef, type StopReceipt, type Turn } from "./session"
 import { includesSubmission, submitTurn, type Submission } from "./submissions"
-import { homeDraftKey, useTabState } from "./tab-state"
+import { fixedLocation } from "@/api/client"
+import { useTabState } from "./tab-state"
 import { useSessionStream } from "./use-session-stream"
 import { useSessions } from "./use-sessions"
 import { chatPath } from "./chat-path"
@@ -33,10 +34,15 @@ export function useChat(
   id: string | null,
   settings: boolean,
 ) {
-  const { user, request: accountFetch, updateModelEffort } = useAccount()
+  const { user, request: accountFetch, updateModelEffort, source, scope } = useAccount()
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortError, setEffortError] = useState<string | null>(null)
-  const { tab, current, save, storageUnavailable } = useTabState(user.id)
+  const environment = fixedLocation[source]
+  const { tab, current, save, storageUnavailable } = useTabState(scope, environment)
+  // 新建会话还没有 ID。普通聊天和各项目保留各自的输入和附件。
+  const draftKey = useCallback((project?: string | null) =>
+    environment && project ? "project." + project : "home", [environment])
+  const homeDraftKey = draftKey(workspaceId)
   const navigate = useNavigate()
   // 异步回执和跨标签页事件需要读取此刻的地址，不能使用发起请求时的路由。
   const route = useRef({ id, workspaceId, settings, navigate })
@@ -46,8 +52,8 @@ export function useChat(
     // 设置页和普通聊天首页的两个 ID 都为 null，但仍须离开设置页。
     if (!from.settings && from.id === session && from.workspaceId === project) return
     route.current = { ...from, id: session, workspaceId: project, settings: false }
-    void from.navigate(chatPath(project, session), { replace })
-  }, [])
+    void from.navigate(chatPath(project, session, source), { replace })
+  }, [source])
   const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [read, setRead] = useState<{ id: string; status: DetailStatus } | null>(null)
   const detailStatus = id ? (read?.id === id ? read.status : "loading") : "ready"
@@ -59,7 +65,7 @@ export function useChat(
   const selected = detail?.session_id === id ? detail : null
   // 同一聊天可以被拼进错误的项目地址。先比较服务端的实际归属，再展示正文或订阅事件。
   const correctPath = selected && (selected.workspace_id ?? null) !== workspaceId
-    ? chatPath(selected.workspace_id ?? null, selected.session_id) : null
+    ? chatPath(selected.workspace_id ?? null, selected.session_id, source) : null
   const visible = correctPath ? null : selected
   const compactPending = visible?.compaction_status === "queued" || visible?.compaction_status === "running"
   const needsStream = !!visible && detailStatus === "ready"
@@ -100,6 +106,16 @@ export function useChat(
     // 收到删除通知时退出当前项目；之后用「后退」重访旧链接时应显示 404。
     const active = route.current.workspaceId
     if (active && projects.removed.has(active) && !handledRemovals.current.has(active)) goTo(null, null, true)
+    if (environment && handledRemovals.current !== projects.removed) {
+      const state = current.current
+      const drafts = { ...state.drafts }
+      const attachments = { ...state.attachments }
+      for (const project of projects.removed) {
+        delete drafts[draftKey(project)]
+        delete attachments[draftKey(project)]
+      }
+      save({ ...state, drafts, attachments })
+    }
     handledRemovals.current = projects.removed
     for (const session of history.sessions) {
       if (session.workspace_id && projects.removed.has(session.workspace_id)) forgetSession(session.session_id)
@@ -107,18 +123,18 @@ export function useChat(
     for (const [id, pending] of Object.entries(current.current.outbox)) {
       if (pending.workspaceId && projects.removed.has(pending.workspaceId)) forgetSession(id)
     }
-  }, [projects.removed, history.sessions, forgetSession, goTo])
+  }, [projects.removed, history.sessions, forgetSession, goTo, draftKey, environment, save])
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
-    const channel = new BroadcastChannel("moegal.deleted-sessions." + user.id)
+    const channel = new BroadcastChannel("moegal.deleted-sessions." + scope)
     deletions.current = channel
     channel.onmessage = event => { if (typeof event.data === "string") forgetSession(event.data) }
     return () => {
       deletions.current = null
       channel.close()
     }
-  }, [forgetSession, user.id])
+  }, [forgetSession, scope])
 
   async function deleteSession(id: string) {
     const response = await accountFetch(sessionPath(id), { method: "DELETE" })
@@ -221,9 +237,10 @@ export function useChat(
         delete outbox[id]
         const rejectedNew = submission.create && status !== 409
         const active = route.current.id === id && route.current.workspaceId === (submission.workspaceId ?? null)
-        const rollback = rejectedNew && active && !state.drafts[homeDraftKey]
+        const original = draftKey(submission.workspaceId)
+        const rollback = rejectedNew && active && !state.drafts[original]
         if (rejectedNew && !rollback) outbox[id] = submission
-        const target = rollback ? homeDraftKey : id
+        const target = rollback ? original : id
         save({ ...state, outbox, attachments: { ...state.attachments, [target]: state.attachments?.[target]?.length ? state.attachments[target] : submission.attachments ?? [] }, drafts: { ...state.drafts, [target]: state.drafts[target] || submission.user },
           modelSessionId: rollback ? null : state.modelSessionId,
           modelId: unavailable && active ? null : state.modelId })
@@ -258,7 +275,7 @@ export function useChat(
     } finally {
       if (sends.current.get(id) === controller) sends.current.delete(id)
     }
-  }, [accountFetch, applyDetail, forgetSession, goTo, loadDetail, refreshHistory, refreshModels, save])
+  }, [accountFetch, applyDetail, draftKey, forgetSession, goTo, loadDetail, refreshHistory, refreshModels, save])
 
   useEffect(() => {
     save(current.current)
@@ -352,11 +369,11 @@ export function useChat(
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
-    const channel = new BroadcastChannel("moegal.compaction." + user.id)
+    const channel = new BroadcastChannel("moegal.compaction." + scope)
     compactChanges.current = channel
     channel.onmessage = event => { if (event.data === route.current.id) void loadDetail(event.data) }
     return () => { compactChanges.current = null; channel.close() }
-  }, [user.id, loadDetail])
+  }, [scope, loadDetail])
 
   async function compactContext() {
     if (!id || !selectedModel) return
@@ -414,7 +431,7 @@ export function useChat(
 
   function setDraft(value: string) {
     const state = current.current
-    const key = route.current.id ?? homeDraftKey
+    const key = route.current.id ?? draftKey(route.current.workspaceId)
     const outbox = state.outbox[key]?.uncertain === "restored-draft"
       ? { ...state.outbox, [key]: { ...state.outbox[key], uncertain: "keep-draft" as const } } : state.outbox
     save({ ...state, outbox, drafts: { ...state.drafts, [key]: value } })
@@ -424,16 +441,17 @@ export function useChat(
   function selectWorkspace(workspaceId: string | null) {
     if (route.current.id) return
     goTo(workspaceId, null)
-    setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
+    setErrors(previous => ({ ...previous, [draftKey(workspaceId)]: "" }))
   }
 
   function newChat(workspaceId: string | null, { keepDraft = false } = {}) {
     const state = current.current
     const drafts = { ...state.drafts }
-    if (!keepDraft) drafts[homeDraftKey] = ""
-    save({ ...state, drafts, attachments: { ...state.attachments, [homeDraftKey]: keepDraft ? state.attachments?.[homeDraftKey] ?? [] : [] }, modelSessionId: null, modelId: chosen, modelPreview: false })
+    const target = draftKey(workspaceId)
+    if (!keepDraft) drafts[target] = ""
+    save({ ...state, drafts, attachments: { ...state.attachments, [target]: keepDraft ? state.attachments?.[target] ?? [] : [] }, modelSessionId: null, modelId: chosen, modelPreview: false })
     goTo(workspaceId, null)
-    setErrors(previous => ({ ...previous, [homeDraftKey]: "" }))
+    setErrors(previous => ({ ...previous, [draftKey(workspaceId)]: "" }))
   }
 
   function send(retry?: Turn) {
@@ -453,6 +471,7 @@ export function useChat(
       return
     }
     const submission: Submission = {
+      scope: environment ? scope : undefined, environment,
       id: retry?.id ?? saved?.id ?? crypto.randomUUID(), user, attachments: retry ? attachments : numberedAttachments(attachments),
       model: effort ? { ...selectedModel, reasoning_effort: effort } : selectedModel,
       switched_from: lastReply && lastReply.id !== selectedModel.id ? lastReply : null,

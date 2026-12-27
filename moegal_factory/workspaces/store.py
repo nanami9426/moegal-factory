@@ -47,6 +47,7 @@ class Workspaces:
         pool: 保存项目位置和生命周期的 Harness 数据库。
         client: 云端文件服务。
         local_client: 本机文件协议适配器，非 Windows 部署可不提供。
+        fixed_environment: 独立实例的固定执行位置。旧部署按账号偏好选择。
     """
 
     def __init__(
@@ -55,10 +56,21 @@ class Workspaces:
         client: httpx.AsyncClient | None,
         *,
         local_client: httpx.AsyncClient | None = None,
+        fixed_environment: ExecutionEnvironment | None = None,
     ) -> None:
         self.pool = pool
         self.client = client
         self.local_client = local_client
+        self.fixed_environment = fixed_environment
+
+    def check_environment(self, environment: ExecutionEnvironment) -> None:
+        """拒绝与当前实例不匹配的客户端请求或历史快照。"""
+        if self.fixed_environment and environment != self.fixed_environment:
+            raise WorkspaceError(409, "位置与当前服务不一致，请在对应位置新建聊天或项目。")
+
+    async def environment(self, owner: str) -> ExecutionEnvironment:
+        """独立实例不读取账号的旧版环境偏好。"""
+        return self.fixed_environment or await selected_environment(self.pool, owner)
 
     async def list(self, owner: str) -> list[Workspace]:
         rows = await self.pool.fetch("""SELECT id,name,created_at,execution_environment FROM workspaces
@@ -82,7 +94,8 @@ class Workspaces:
             execution_environment: 创建时选择的位置，省略时采用账号偏好。
         """
         key = str(uuid5(UUID(owner), str(request_id)) if request_id else uuid4())
-        environment = execution_environment or await selected_environment(self.pool, owner)
+        environment = execution_environment or await self.environment(owner)
+        self.check_environment(environment)
         async with self.pool.acquire() as db, db.transaction():
             await db.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 2))", key)
             if await db.fetchval("SELECT 1 FROM moegal_deleted_workspaces WHERE id=$1", key):
@@ -204,6 +217,7 @@ class Workspaces:
             session: 普通聊天 ID，不能用来创建项目绑定。
             environment: 提交时的执行环境，恢复旧任务时沿用原选择。
         """
+        self.check_environment(environment)
         client = self.local_client if environment == "windows" else self.client
         return WorkspaceFiles(
             client, owner, UUID(session), environment, kind="session",
@@ -290,5 +304,6 @@ class Workspaces:
         )
         if not environment:
             raise WorkspaceError(404, "项目不存在。")
+        self.check_environment(environment)
         client = workspace_client(environment, self.client, self.local_client)
         return WorkspaceFiles(client, owner, workspace_id, environment)

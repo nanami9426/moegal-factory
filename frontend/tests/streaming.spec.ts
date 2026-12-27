@@ -1,11 +1,7 @@
-import { spawn } from "node:child_process"
-import { once } from "node:events"
 import { readFile } from "node:fs/promises"
-import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
-import { expect, test as base, type Page } from "@playwright/test"
-import { createServer } from "vite"
-import { apiProxy } from "../proxy"
+import { expect, type Page } from "@playwright/test"
+import { liveTest } from "./live-fixture"
 
 async function clipboard(page: Page) {
   return page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))
@@ -56,36 +52,7 @@ async function checkCodeScrolling(page: Page, release: (name: string) => Promise
   await expect.poll(() => blocks.last().evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
 }
 
-const test = base.extend<{ live: { ui: string; api: string } }>({
-  live: async ({ page }, use) => {
-    const child = spawn("uv", ["run", "--locked", "python", "-u", "-m", "frontend.tests.streaming_backend"], {
-      cwd: fileURLToPath(new URL("../../", import.meta.url)), stdio: ["pipe", "pipe", "inherit"],
-      env: { ...process.env, PYDANTIC_AI_NO_BANNER: "1" },
-    })
-    const exited = once(child, "exit")
-    const lines = createInterface({ input: child.stdout })
-    let uiServer: Awaited<ReturnType<typeof createServer>> | undefined
-    try {
-      const api = await Promise.race([
-        once(lines, "line").then(([line]) => String(line)),
-        exited.then(([code]) => { throw new Error("Test API exited during startup: " + code) }),
-      ])
-      uiServer = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)), cacheDir: "node_modules/.vite-streaming-test",
-        logLevel: "error", server: { port: 0, hmr: false, proxy: apiProxy(api) },
-      })
-      await uiServer.listen()
-      const ui = new URL(uiServer.resolvedUrls!.local[0]).origin
-      await use({ ui, api })
-    } finally {
-      await page.close()
-      await uiServer?.close()
-      child.stdin.end()
-      await exited
-      lines.close()
-    }
-  },
-})
+const test = liveTest("streaming_backend")
 
 test("syncs effort changes across tabs and independent logins while preserving drafts", async ({
   page, browser, live: { ui },

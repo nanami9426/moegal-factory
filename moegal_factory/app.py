@@ -19,9 +19,10 @@ from .auth.store import AuthStore
 from .chat.routes import router as chat_router
 from .chat.service import Sessions
 from .chat.store import ChatStore
-from .config import ROOT, Settings, Upstream
+from .config import ROOT, Filesystem, Sandbox, Settings, Upstream
 from .tunnel import open_tunnel
-from .database import initialize
+from .database import harness_pool, initialize
+from .gateway import router as gateway_router
 from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
 from .harness.web import open_web
@@ -40,12 +41,14 @@ from .workspaces.store import Workspaces
 from .web import WebUI
 
 
-def filesystem_client(settings):
-    return httpx.AsyncClient(base_url=settings.url, trust_env=False, timeout=5,
-                             headers={"Authorization": "Bearer " + settings.token.get_secret_value()})
+def filesystem_client(settings: Filesystem | Sandbox) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=settings.url, trust_env=False, timeout=5,
+        headers={"Authorization": "Bearer " + settings.token.get_secret_value()},
+    )
 
 
-async def reconcile(sessions):
+async def reconcile(sessions: Sessions) -> None:
     projects = sessions.workspaces
     while True:
         try:
@@ -65,7 +68,7 @@ async def reconcile(sessions):
         await asyncio.sleep(30)
 
 
-async def monitor_jobs(app):
+async def monitor_jobs(app: FastAPI) -> None:
     sessions = app.state.sessions
     while True:
         try:
@@ -75,7 +78,7 @@ async def monitor_jobs(app):
         await asyncio.sleep(1)
 
 
-async def monitor_stops(sessions):
+async def monitor_stops(sessions: Sessions) -> None:
     while True:
         sessions.stop_changed.clear()
         try:
@@ -89,7 +92,7 @@ async def monitor_stops(sessions):
             pass
 
 
-async def dispatch_messages(app):
+async def dispatch_messages(app: FastAPI) -> None:
     sessions = app.state.sessions
     while True:
         sessions.queue_changed.clear()
@@ -105,27 +108,42 @@ async def dispatch_messages(app):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    settings = Settings.load()
+    """接管本实例的数据库，装配对应服务，并在关闭时停止调度器和执行器。
+
+    Args:
+        app: 由应用工厂创建的实例。配置和每个运行时对象都保存在该实例上。
+    """
+    settings: Settings = app.state.settings or Settings.load()
+    runtime = settings.runtime
+    app.state.runtime = runtime
     app.state.server = settings.server
     web = ROOT / "frontend" / "dist"
-    if (web / "index.html").is_file() and not getattr(app.state, "web_mounted", False):
+    if ((runtime is None or runtime.web) and (web / "index.html").is_file()
+            and not getattr(app.state, "web_mounted", False)):
         app.mount("/", WebUI(web), name="web")
         app.state.web_mounted = True
     async with AsyncExitStack() as stack:
         if settings.ssh.enabled:
             await stack.enter_async_context(open_tunnel(settings))
-        pool = await stack.enter_async_context(asyncpg.create_pool(
-            settings.database.dsn.get_secret_value(), min_size=1, max_size=5, timeout=5, command_timeout=10))
+        pool = await stack.enter_async_context(harness_pool(
+            settings.database.dsn.get_secret_value(), runtime.mode if runtime else None,
+        ))
         await initialize(pool)
         client = None
-        if settings.filesystem.enabled:
+        if (runtime is None or runtime.mode == "cloud") and settings.filesystem.enabled:
             client = await stack.enter_async_context(filesystem_client(settings.filesystem))
         app.state.auth = AuthStore(pool)
-        shell_path = get_shell_path()
+        enable_local = runtime is None or runtime.mode == "local"
+        if runtime and runtime.cloud_url:
+            app.state.cloud_transport = await stack.enter_async_context(httpx.AsyncHTTPTransport(trust_env=False))
+        shell_path = get_shell_path() if enable_local else None
         local = None
-        if sys.platform == "win32" or shell_path:
+        if enable_local and (runtime is not None or sys.platform == "win32" or shell_path):
             local = await stack.enter_async_context(local_client(settings.native.workspace_root))
-        app.state.workspaces = Workspaces(pool, client, local_client=local)
+        app.state.workspaces = Workspaces(
+            pool, client, local_client=local, fixed_environment=runtime.environment if runtime else None,
+        )
+
         async def connect_upstream(name: str, config: Upstream) -> Provider[AsyncOpenAI] | None:
             if not config.enabled:
                 return None
@@ -146,7 +164,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             title_agent = await stack.enter_async_context(create_title_agent(app.state.catalog))
         store = ChatStore(pool)
         await store.install_guard()
-        sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox)) if settings.sandbox.enabled else None
+        sandbox = None
+        if (runtime is None or runtime.mode == "cloud") and settings.sandbox.enabled:
+            sandbox = await stack.enter_async_context(filesystem_client(settings.sandbox))
         web_client = await stack.enter_async_context(open_web(settings.model))
         secrets = (*(item.api_key for item in settings.model.providers.values()),
                    settings.filesystem.token, settings.sandbox.token, settings.database.dsn,
@@ -161,7 +181,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         history = await pool.fetch(
             "SELECT DISTINCT kind FROM moegal_jobs WHERE backend='native' AND kind <> 'shell'"
         )
-        if windows or history:
+        if enable_local and (windows or history):
             native = NativeExecutor(settings.native, windows=windows)
             sessions.jobs.executors.register(
                 "native", native, kinds=native.kinds, allows=native.allows, committed=native.committed,
@@ -169,7 +189,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
             stack.push_async_callback(native.close)
         for name, server in settings.mcp.servers.items():
-            if not server.enabled or not server.background_tools:
+            if (not server.enabled or not server.background_tools
+                    or (runtime and server.environment != runtime.environment)):
                 continue
             executor = MCPExecutor(name, server, sessions.uploads)
             sessions.jobs.executors.register(
@@ -194,12 +215,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await sessions.close()
 
 
-app = FastAPI(title="Moegal Factory Agent", lifespan=lifespan)
-install_auth(app)
-install_http_handlers(app)
-app.include_router(auth_router)
-app.include_router(workspace_router)
-app.include_router(file_router)
-app.include_router(model_router)
-app.include_router(chat_router)
-app.include_router(upload_router)
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """创建有独立连接池、执行器和会话调度器的 Harness。
+
+    Args:
+        settings: 当前进程的配置。省略时兼容 ASGI 工具，在启动时读取默认配置。
+    """
+    instance = FastAPI(title="Moegal Factory Agent", lifespan=lifespan)
+    instance.state.settings = settings
+    install_auth(instance)
+    install_http_handlers(instance)
+    for router in (auth_router, workspace_router, file_router, model_router, chat_router, upload_router, gateway_router):
+        instance.include_router(router)
+    return instance
+
+
+app = create_app()

@@ -6,8 +6,42 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from .mcp.config import MCPConfig
+from .environment import ExecutionEnvironment
+from .profiles import ROOT, Mode, profile_path
 
-ROOT = Path(__file__).resolve().parents[1]
+
+class Runtime(BaseModel):
+    """每个进程固定的能力和数据归属。
+
+    Args:
+        mode: local 仅处理本机工作区，cloud 仅处理云端工作区。
+        cloud_url: 本机入口允许访问的唯一云端 Harness，可留空。
+        web: 是否托管已经构建的网页。
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    mode: Mode
+    cloud_url: str = ""
+    web: bool = True
+
+    @property
+    def environment(self) -> ExecutionEnvironment:
+        return "windows" if self.mode == "local" else "sandbox"
+
+    @model_validator(mode="after")
+    def validate_cloud(self) -> "Runtime":
+        if self.cloud_url:
+            url = urlsplit(self.cloud_url)
+            if (self.mode != "local" or not url.hostname or url.username is not None
+                    or url.path not in ("", "/") or url.query or url.fragment
+                    or any(c.isspace() or c == "\\" for c in self.cloud_url)
+                    or not (url.scheme == "https" or (
+                        url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
+                    ))):
+                raise ValueError("仅本机模式可配置 cloud_url，请填写 HTTPS 站点或回环 HTTP 地址。")
+            _ = url.port
+            self.cloud_url = self.cloud_url.rstrip("/")
+        return self
 
 
 class Database(BaseModel):
@@ -142,6 +176,8 @@ class Native(BaseModel):
 
 class Settings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
+    # 仅旧版 harness.toml 没有 runtime，保留其独立的账号偏好和工作区。
+    runtime: Runtime | None = None
     database: Database
     filesystem: Filesystem = Filesystem()
     server: Server = Server()
@@ -151,13 +187,35 @@ class Settings(BaseModel):
     native: Native = Native()
     mcp: MCPConfig = MCPConfig()
 
+    @model_validator(mode="after")
+    def validate_runtime(self) -> "Settings":
+        if self.runtime and self.runtime.mode == "local":
+            if self.server.host not in {"127.0.0.1", "::1", "localhost"}:
+                raise ValueError("本机 Harness 只能监听回环地址。")
+            if self.filesystem.enabled or self.sandbox.enabled or self.ssh.enabled:
+                raise ValueError("本机模式不连接远程文件、沙箱或 SSH 隧道，请配置 runtime.cloud_url。")
+            if self.runtime.cloud_url:
+                url = urlsplit(self.runtime.cloud_url)
+                if (url.hostname in {"127.0.0.1", "localhost", "::1"}
+                        and (url.port or (443 if url.scheme == "https" else 80)) == self.server.port):
+                    raise ValueError("cloud_url 不能指向本机 Harness 本身。")
+        if self.runtime and any(
+            config.enabled and config.environment != self.runtime.environment
+            for config in self.mcp.servers.values()
+        ):
+            raise ValueError("启用的 MCP 服务与当前 Harness 的模式不一致。")
+        return self
+
     @classmethod
-    def load(cls):
-        path = ROOT / "harness.toml"
+    def load(cls, mode: Mode | None = None, *, path: Path | None = None) -> "Settings":
+        path = path or profile_path(mode)
         if not path.is_file():
             raise FileNotFoundError(f"请先运行 python deploy.py harness init，配置 {path}")
         with path.open("rb") as stream:
             settings = cls.model_validate(tomllib.load(stream))
+        expected = mode or {"harness.local.toml": "local", "harness.cloud.toml": "cloud"}.get(path.name)
+        if expected and (settings.runtime is None or settings.runtime.mode != expected):
+            raise ValueError(f"{path.name} 应设置 runtime.mode = {expected!r}。")
         if settings.sandbox.enabled and not settings.sandbox.token.get_secret_value():
-            raise ValueError("请在 harness.toml 配置 Sandbox 令牌")
+            raise ValueError(f"请在 {path.name} 配置 Sandbox 令牌")
         return settings

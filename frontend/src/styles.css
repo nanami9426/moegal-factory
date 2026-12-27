@@ -375,3 +375,8 @@ button.send-button svg { width: 1rem; height: 1rem; stroke-width: 1.8; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* 来源标记只出现在跨端导航，工作区树内的会话沿用项目图标。 */
+.history-row .history-source { width: .94rem; height: .94rem; flex: none; align-self: center; color: #74677e; }
+.new-location { margin-left: auto; font-size: .73rem; font-weight: 400; color: var(--color-muted-foreground); }
+.project-environment label:has(input:disabled), .environment-choice:has(input:disabled) { cursor: default; opacity: .65; }

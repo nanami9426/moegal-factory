@@ -2,7 +2,30 @@
 
 [项目 Wiki](README.md)
 
-用户在项目里发送「把角色设定保存到文件」时，浏览器负责提交和展示，Harness 负责选择模型、校验权限和执行工具，文件最终写入项目工作区。刷新页面后，浏览器可以从会话快照接回同一轮回复。
+## 本机与云端怎样协作
+
+本机入口把两个独立服务展示在同一个界面。每个服务各有一套数据库、用户、模型配置、任务调度和工作区。项目、普通聊天和任务按所属实例读写，本机不直连云端数据库。两个服务使用同一份 Python 源码。[部署与验证](operations/deployment.md#双库与云端启动)
+
+```mermaid
+flowchart LR
+    UI["React 工作台"] --> Client["按来源和账号创建的 API 客户端"]
+    Client -->|"/api/local"| Local["本机 Harness"]
+    Client -->|"/api/cloud"| Proxy["本机同源代理"]
+    Proxy -->|"HTTP 与事件流"| Cloud["云端 Harness"]
+    Local --> LDB[("本机 PostgreSQL")]
+    Local --> Windows["工作目录、PowerShell、本机 MCP"]
+    Cloud --> CDB[("云端 PostgreSQL")]
+    Cloud --> Linux["Filesystem、Sandbox、云端 MCP"]
+```
+
+1. [入口配置](../moegal_factory/profiles.py)确定运行模式。[应用工厂](../moegal_factory/app.py)在恢复任务前[验证数据库归属](../moegal_factory/database.py)。同一套业务表只允许一个调度进程。
+2. [身份管理](../frontend/src/auth/AuthGate.tsx)先恢复本机身份，云端登录独立进行。[客户端](../frontend/src/api/client.ts)为请求、SSE、上传和下载选择相同的来源。[云端代理](../moegal_factory/gateway.py)只向固定站点转发云端业务请求，分别处理两端的登录 Cookie。
+3. [聊天状态](../frontend/src/chat/libraries.tsx)按来源和账号分开保存。侧栏按项目归组，合并两边的普通聊天并按活动时间排序。[任务总览](../frontend/src/chat/task-index.tsx)按归属跳回原会话。云端退出、断线或切换账号时，本机草稿和上传仍可继续。
+4. 云端调度、保存结果和自动续答由云端 Harness 持续执行。验证时关闭本机 Harness，等待云端任务结束，再登录检查是否只有一次终态续答。[双实例测试](../tests/test_dual_runtime.py) · [浏览器验证](../frontend/tests/dual-runtime.spec.ts)
+
+## 单个 Harness 的内部链路
+
+用户在项目里发送「把角色设定保存到文件」时，浏览器负责提交和展示，所属 Harness 选择模型、校验权限和执行工具。下图汇总代码支持的两种执行路径，独立实例只装配自己一侧的能力。下面列出的接口路径均相对于当前服务。
 
 ```mermaid
 flowchart LR
@@ -67,14 +90,14 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 
 ## 命令在哪里执行
 
-登录用户在[设置 → 执行环境](frontend/chat.md#选择执行环境)选择普通聊天和新建项目的默认位置。已有项目始终使用[创建时的位置](backend/filesystem/README.md#本机与云端工作区)。[会话服务](../moegal_factory/chat/service.py)在提交提问时核对项目绑定或[账号偏好](backend/sessions.md#执行环境偏好)，把选择写进轮次或排队记录。继续回答沿用原轮次的环境，后台任务自动续答沿用任务登记的执行器。[ChatRun](../moegal_factory/harness/run.py) 把环境写进模型指令，[工具装配](../moegal_factory/harness/tools.py)只接入对应的命令工具。不可用时不会改派。
+[设置 → 执行环境](frontend/chat.md#选择执行环境)只影响新建时的默认位置。[会话服务](../moegal_factory/chat/service.py)从当前实例取得位置，由[工作区管理器](../moegal_factory/workspaces/store.py)核对项目、附件和普通聊天的归属。排队、中止恢复和后台续答沿用原位置。[ChatRun](../moegal_factory/harness/run.py) 把环境写进模型指令，[工具装配](../moegal_factory/harness/tools.py)只接入对应的命令工具。不可用时不会改派。
 
 | 选择 | 前台 `run_command` | 后台 `submit_command` | 文件位置 |
 | --- | --- | --- | --- |
 | 云端沙箱 | `ShellTurn` 请求 Linux 沙箱执行 Bash | `shell` → Sandbox Executor | 会话或项目目录挂到 `/workspace`，原件只读 |
 | 本机 Windows | `WindowsTurn` 启动 PowerShell | `windows.shell` → Native Executor | 本机工作目录，上传原件在 `user_upload/`，文件工具可见命令生成的文件 |
 
-切换环境后让 Agent 连续两轮报告工作目录，核对指令、工具调用和卡片标注。自动验证见[执行环境测试](../tests/test_execution_environment.py)。
+分别新建本机和云端聊天，让 Agent 报告工作目录。改变默认位置后重开原聊天，核对指令、工具调用和卡片标注。自动验证见[双实例测试](../tests/test_dual_runtime.py)。
 
 ## 后台任务的分发与结果
 

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { byActivity, isSummary, sessionPath, type SessionSummary } from "./session"
 
 export function useSessions(subscribedId: string | null) {
-  const { request: accountFetch, user } = useAccount()
+  const { request: accountFetch, scope } = useAccount()
   const renames = useRef<BroadcastChannel | null>(null)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [loading, setLoading] = useState(true)
@@ -62,11 +62,11 @@ export function useSessions(subscribedId: string | null) {
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
-    const channel = new BroadcastChannel("moegal.renamed-sessions." + user.id)
+    const channel = new BroadcastChannel("moegal.renamed-sessions." + scope)
     renames.current = channel
     channel.onmessage = () => { void refresh() }
     return () => { channel.close(); renames.current = null }
-  }, [refresh, user.id])
+  }, [refresh, scope])
 
   async function rename(id: string, title: string): Promise<void> {
     const response = await accountFetch(sessionPath(id), {

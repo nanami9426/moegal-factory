@@ -6,23 +6,31 @@ Harness 以登录账号为边界管理会话。`Sessions` 保存提问，协调�
 
 ## 登录与会话归属
 
-向 `POST /auth/register` 或 `POST /auth/login` 发送 `{"username":"用户名","password":"示例密码12345678"}`。注册密码至少 8 个字符。成功后返回用户 ID 和用户名，后续请求携带返回的 Cookie。登录默认七天有效，`GET /auth/me` 查询当前用户，`POST /auth/logout` 撤销这次登录。模型、会话和项目接口都校验登录身份。[认证路由](../../moegal_factory/auth/routes.py) · [登录会话存储](../../moegal_factory/auth/store.py) · [认证测试](../../tests/test_auth.py)
+调用 `GET /auth/runtime` 识别入口。返回的 `mode` 是 `local`、`cloud` 或旧部署的 `legacy`，`cloud_configured` 表示本机是否配置了云端站点。
+
+| 访问方式 | 使用的 API 路径 | 登录方式 |
+| --- | --- | --- |
+| 本机工作台 | `/api/local/…` | 网页以同源 POST 请求访问 `/api/local/auth/local-session`，带 `X-Moegal-Local: 1`。多个窗口共用本机用户 ID。 |
+| 通过本机访问云端 | `/api/cloud/…` | 需要已登录的本机会话，云端另行注册或登录。 |
+| 直接访问单个实例 | `/auth/…`、`/sessions/…` 等 | 只访问当前实例，云端也接受 `/api/cloud/…`。 |
+
+例如本机网页向 `POST /api/cloud/auth/register` 或 `POST /api/cloud/auth/login` 发送 `{"username":"用户名","password":"示例密码12345678"}`。注册密码至少 8 个字符。成功后返回账号信息，后续请求携带 Cookie。会话默认七天有效，`GET /auth/me` 查询当前账号，`POST /auth/logout` 撤销当前会话。本机模式拒绝普通注册和密码登录，云端拒绝创建本机身份。
+
+[同源代理](../../moegal_factory/gateway.py)只访问配置中的站点，按路径和站点隔离云端登录 Cookie，支持上传、分段下载和 SSE。云端连接失败时返回 503，退出请求仍可清除本浏览器的云端 Cookie，远端令牌按原期限过期。网页通过 `X-Moegal-User` 校验发起操作的账号，下载或事件流使用 `as_user` 查询参数。两者都不能代替登录。账号不匹配时返回 401。
+
+[认证路由](../../moegal_factory/auth/routes.py) · [登录会话存储](../../moegal_factory/auth/store.py) · [认证测试](../../tests/test_auth.py) · [双实例测试](../../tests/test_dual_runtime.py)
 
 ## 执行环境偏好
 
-登录后调用 `GET /auth/execution-environment` 查看当前选择和服务端可用的执行环境。新账号和从未设置过的账号默认选择云端沙箱。示例返回值如下。
+登录后调用 `GET /auth/execution-environment` 查看实例的位置与命令可用性。以下是本机已找到 PowerShell 时的响应。
 
 ```json
-{"environment":"sandbox","windows_available":true,"sandbox_available":false}
+{"environment":"windows","windows_available":true,"sandbox_available":false}
 ```
 
-向 `PUT /auth/execution-environment` 发送 `{"environment":"windows"}` 选择本机 Windows，或发送 `{"environment":"sandbox"}` 切回云端沙箱。成功后返回与查询相同的三个字段。所有登录账号都能保存任一选择，各自的设置互不影响。选择本机时，命令直接在 **运行 Harness 的 Windows 主机** 上执行，具有该进程的系统权限，没有沙箱隔离。
+本机实例固定 `windows`，云端实例固定 `sandbox`。命令不可用时位置不变。工作台的默认位置只影响新建操作，保存在浏览器的 `moegal.default-source` 中。已有会话、排队消息和后台续答沿用所属实例。`turns[]`、`queued_messages[]`、`executions[]` 和 `tasks[]` 都记录执行位置。
 
-可用性与偏好分别返回。`windows_available` 表示本机能否调用 PowerShell，`sandbox_available` 表示 Harness 是否已配置沙箱客户端。即使对应环境暂不可用也能保存选择，服务端会保留该值，不自动改选其他环境。偏好保存在 PostgreSQL 表 `user_execution_preferences` 中，重新登录后仍生效。
-
-账号偏好决定普通聊天的新提问和创建项目时的默认值。[项目聊天](filesystem/README.md#本机与云端工作区)使用项目的固定位置。提交提问后，`GET /sessions/{id}` 返回的 `turns[]` 和 `queued_messages[]` 中，`execution_environment` 记录该次提问选定的环境。继续回答会沿用原值。`executions[]` 和 `tasks[]` 的同名字段标明命令和后台任务的实际执行位置。例如，切换到云端后，原有 Windows 任务的 `execution_environment` 仍为 `"windows"`，该任务唤起的自动回复也保留这个值。[轮次与任务测试](../../tests/test_execution_environment.py)
-
-运行 `uv run --locked python -m unittest tests.test_execution_preferences` 验证登录、同源写入、账号隔离及环境不可用时的选择。[账号接口](../../moegal_factory/auth/routes.py) · [偏好存储](../../moegal_factory/environment.py) · [测试用例](../../tests/test_execution_preferences.py)
+向本机 `PUT /auth/execution-environment` 提交 `{"environment":"sandbox"}` 或给云端聊天传入 `"execution_environment":"windows"` 会返回 409。发送消息、创建项目、上传与文件面板都能校验目标位置。仅旧部署按 `user_execution_preferences` 保存账号偏好。[位置校验](../../moegal_factory/workspaces/store.py) · [双实例验证](../../tests/test_dual_runtime.py)
 
 ## 模型显示偏好
 
@@ -89,9 +97,28 @@ Harness 启动时自动创建 PostgreSQL 表 `user_avatars`，每个账号只保
 - **流式回复**　客户端生成会话和轮次 UUID。首轮调用 `PUT /sessions/{id}/turns/{turn_id}`，传入 `message`、`create_session: true` 以及可选的 `model`、`workspace_id`。提问保存后返回 202 和会话详情。同一提交重送时沿用两个 ID 和原参数。明确重试失败轮次时，将 `attempt` 从上次值加一，初次为 1。存在执行检查点时，恢复已确认的工具结果，允许继续调用新工具。[附件提交](filesystem/uploads.md#上传与绑定示例) · [项目绑定](filesystem/README.md#会话绑定与项目删除)
 - **同步回复**　首轮向 `POST /chat` 发送 `{"message":"你好"}`，响应含 `session_id` 和 `reply`。后续请求带上 `session_id`，可指定 `model`；未指定时使用部署配置的默认模型。`GET /models` 列出上游可选模型和网页默认选择。排队消息保留提交时的选择。[Agent 的模型切换记录](agent/README.md#模型如何看到当前提问)
 - **会话列表**　`GET /sessions` 按最近活动返回会话，包含标题和标题生成状态。临时标题取首条提问开头最多 24 个字符，首轮成功回复后由配置的默认模型按问答生成中文标题并推送。命名失败时保留临时标题。
-- **普通聊天筛选**　列表、详情和改名回执的 `last_execution_environment` 表示最近一次已开始处理的用户提问的位置。排队中的提问和后台任务自动续答不改变归类，没有位置记录的旧轮次按 `sandbox` 处理。切换账号偏好后，先检查旧会话归类，再发一条新消息验证它随新轮次更新。[批量查询](../../moegal_factory/chat/store.py) · [执行环境测试](../../tests/test_execution_environment.py)
+- **普通聊天筛选**　独立实例按数据来源归类。`last_execution_environment` 仍记录最近一次已开始处理的用户提问的位置，排队消息和任务续答不会改变它。[侧栏](../../frontend/src/chat/chat-shell.tsx) · [会话列表](../../moegal_factory/chat/service.py)
 
 模型目录中的 `provider_id`、`provider_name` 用于[模型设置页](../frontend/chat.md#设置模型显示)的供应商分组。聊天页只显示模型短名称，同名模型用序号区分。所有模型都使用 `供应商ID::模型ID`；提交聊天时传目录返回的完整 `id`，不用自行拼接显示名称。部分目录获取失败时仍返回其他可用模型，并通过 `unavailable_providers` 提示失败的供应商。[多供应商配置](../operations/deployment.md#同时接入多个供应商)
+
+## 跨会话任务目录
+
+`GET /tasks` 只返回当前账号仍可见的任务。它读取已落库的状态，先列出未结束的任务，再按创建时间从新到旧排列，每个实例最多 50 条。示例响应如下。
+
+```json
+[{
+  "id": "fea00b50-686d-4370-a53a-1945c42b24f7",
+  "session_id": "c70f16c0-e0aa-4349-b36a-69ba7087da31",
+  "workspace_id": null,
+  "description": "渲染预览",
+  "state": "running",
+  "created": "2026-12-25T12:00:00Z",
+  "progress": 45,
+  "cancel_requested": false
+}]
+```
+
+[任务总览](../frontend/tasks.md#同时查看本机和云端任务)分别读取 `/api/local/tasks` 和 `/api/cloud/tasks`，每四秒刷新一次。客户端保留来源和账号，只在打开原聊天时读取命令、日志和产物。退出账号会移除对应的任务列表。[查询实现](../../moegal_factory/jobs/queue.py) · [账号隔离与自动续答验证](../../tests/test_dual_runtime.py)
 
 ## 重命名会话
 
@@ -118,6 +145,6 @@ SDK 或上游拒绝模型请求参数时，网页轮次返回 `status: "failed"`
 | 结束单个后台任务 | `DELETE /sessions/{id}/tasks/{job}` 返回任务快照。`cancel_requested: true` 表示等待确认。取消成功后，`ended_by` 区分用户手动结束（`user`）与 [Agent 结束](agent/tasks.md#取消单个后台任务)（`agent`）。旧字段 `ended_by_user` 只在用户手动结束时为真。 |
 | 中止当前工作 | `PUT /sessions/{id}/stops/{operation_id}` 停止确认时的回复、前台命令和后台任务，清空待发队列，保留已有输出。每次确认使用新的 UUID，重试沿用原 ID。实际中止后，下次提问会带上中止通知。 |
 | 确认中止结果 | 回执和快照的 `last_stop` 中，`stopping` 表示正在等待中止结果，`stopped` 表示确实中止了工作，`finished` 表示工作已自然结束，`queue_cleared` 表示只清除了队列。 |
-| 删除会话 | `DELETE /sessions/{id}` 清理聊天并取消进行中及排队的生成、标题和相关任务，重复删除返回 204。其他订阅方收到 `deleted`。之后读取详情返回 404，重发该会话的轮次返回 410。普通聊天清理两端工作区，项目聊天保留项目文件。[工作区生命周期](filesystem/README.md#会话绑定与项目删除) |
+| 删除会话 | `DELETE /sessions/{id}` 清理聊天并取消进行中及排队的生成、标题和相关任务，重复删除返回 204。其他订阅方收到 `deleted`。之后读取详情返回 404，重发该会话的轮次返回 410。普通聊天清理所属服务上的工作区，项目聊天保留项目文件。[工作区生命周期](filesystem/README.md#会话绑定与项目删除) |
 
 [中止协调](../../moegal_factory/chat/stops.py) · [聊天 API 测试](../../tests/test_chat.py)

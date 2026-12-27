@@ -11,7 +11,7 @@ from ..harness.policy import model_request_rejected
 from ..models.selection import chat_catalog, select_model, unavailable_model
 from .schemas import (
     ChatRequest, ChatResponse, CompactRequest, RenameSession, SessionDetail, SessionList, SessionSummary,
-    StopReceipt, TurnInput,
+    StopReceipt, TaskSummary, TurnInput,
 )
 from .service import Sessions
 
@@ -21,6 +21,8 @@ router = APIRouter()
 @router.post("/chat", summary="发送消息或继续对话")
 async def chat(body: ChatRequest, request: Request, user: CurrentUser) -> ChatResponse:
     sessions: Sessions = request.app.state.sessions
+    if body.execution_environment:
+        sessions.workspaces.check_environment(body.execution_environment)
     try:
         result = await sessions.reply(
             user.id, body, request.app.state.agent,
@@ -48,6 +50,13 @@ async def list_sessions(request: Request, user: CurrentUser) -> SessionList:
     return await sessions.list(user.id)
 
 
+@router.get("/tasks", summary="列出当前账号各会话的近期后台任务")
+async def recent_tasks(request: Request, user: CurrentUser) -> list[TaskSummary]:
+    """只读取当前实例已保存的状态，避免在打开浮窗时轮询每一个执行节点。"""
+    rows = await request.app.state.sessions.jobs.recent(user.id)
+    return [TaskSummary(**row) for row in rows]
+
+
 @router.get("/sessions/{session_id}", summary="读取会话中可展示的问答")
 async def session_detail(session_id: UUID, request: Request, user: CurrentUser) -> SessionDetail:
     sessions: Sessions = request.app.state.sessions
@@ -73,6 +82,8 @@ async def rename_session(
 @router.put("/sessions/{session_id}/turns/{turn_id}", status_code=202, summary="保存提问并开始生成回复")
 async def submit_turn(session_id: UUID, turn_id: UUID, body: TurnInput, request: Request, user: CurrentUser) -> SessionDetail:
     sessions: Sessions = request.app.state.sessions
+    if body.execution_environment:
+        sessions.workspaces.check_environment(body.execution_environment)
     detail = await sessions.submit(user.id, str(session_id), str(turn_id), body, request.app.state.agent,
                                    lambda: select_model(chat_catalog(request), body.model, body.reasoning_effort))
     if detail is None:

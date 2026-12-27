@@ -21,7 +21,7 @@ async function readStatus(response: Response): Promise<EnvironmentStatus> {
 
 /** 在聊天与设置间共用账号偏好。执行任务所用的环境仍由服务端随提问保存。 */
 export function useExecutionEnvironment() {
-  const { request, user } = useAccount()
+  const { request, scope } = useAccount()
   const [status, setStatus] = useState<EnvironmentStatus | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
@@ -49,7 +49,7 @@ export function useExecutionEnvironment() {
     const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("moegal.execution")
     channel.current = broadcast
     if (broadcast) broadcast.onmessage = event => {
-      if (event.data === user.id) void refresh()
+      if (event.data === scope) void refresh()
     }
     window.addEventListener("focus", refresh)
     void refresh()
@@ -59,7 +59,7 @@ export function useExecutionEnvironment() {
       channel.current = null
       window.removeEventListener("focus", refresh)
     }
-  }, [refresh, user.id])
+  }, [refresh, scope])
 
   async function select(environment: ExecutionEnvironment) {
     if (pending.current || environment === status?.environment) return
@@ -74,7 +74,7 @@ export function useExecutionEnvironment() {
       }))
       if (next.environment !== environment) throw new Error()
       setStatus(next)
-      channel.current?.postMessage(user.id)
+      channel.current?.postMessage(scope)
     } catch {
       setError("未能确认保存结果，请重新读取执行环境。")
     } finally {

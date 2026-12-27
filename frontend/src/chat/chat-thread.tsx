@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useContext, useEffect, useId, useState } from "react"
 import { ChevronRight, Download, FileText } from "lucide-react"
 
+import { useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask, type Turn, type UploadRef } from "./session"
 import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
 import { FilePreview } from "@/workspaces/file-preview"
@@ -131,6 +132,7 @@ function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
 }
 
 function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; sessionId: string | null; provisional: boolean }) {
+  const { api } = useAccount()
   const dot = file.name.lastIndexOf(".")
   const type = (dot > 0 && file.name.slice(dot + 1).toUpperCase()) || "文件"
   const details = <>
@@ -142,7 +144,7 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
   </>
   if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
   const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
-  const download = !provisional && <a className="attachment-download" href={endpoint} download={file.name}
+  const download = !provisional && <a className="attachment-download" href={api.link(endpoint)} download={file.name}
     title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={16} /></a>
   if (file.media_type) {
     const draft = "/uploads/drafts/" + encodeURIComponent(file.id) + "/preview"

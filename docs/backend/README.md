@@ -2,7 +2,7 @@
 
 [Wiki 首页](../README.md) · [系统架构](../architecture.md) · [前端专题](../frontend/README.md)
 
-浏览器和 API 客户端都访问 Harness。会话服务和 Agent 在同一个 Harness 进程内运行，文件网关和沙箱节点通过内部 HTTP 接口提供服务。[FastAPI 应用装配](../../moegal_factory/app.py) 项目聊天沿用创建位置，普通聊天按[执行环境偏好](sessions.md#执行环境偏好)选择本机或云端。
+本机和云端分别运行 [Harness](../../moegal_factory/app.py)，每个实例管理自己的账号、会话、模型、数据库和后台任务。云端实例通过内部 HTTP 接口使用文件网关和沙箱。本机通过进程内文件服务、PowerShell 和本机 MCP 工作。[双端架构](../architecture.md#本机与云端怎样协作) · [执行环境](sessions.md#执行环境偏好)
 
 | 模块 | 职责 | 调用关系 |
 | --- | --- | --- |

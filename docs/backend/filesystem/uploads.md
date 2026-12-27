@@ -4,11 +4,11 @@
 
 输入框先把原件暂存为账号草稿，发送时 Harness 再按会话绑定把它归入普通聊天或项目。直接向聊天或项目上传则归入指定上传区。每个原件在 PostgreSQL 的 `moegal_uploads` 中保存附件 ID、归属和 `execution_environment`。旧记录沿用云端位置。
 
-项目使用创建时选定的位置，同项目的聊天和文件面板共用上传区。普通聊天按[账号偏好](../sessions.md#执行环境偏好)选择位置。Windows 的草稿和原件都保存在本机，云端原件仍由 Filesystem 服务保管，切换环境不会复制文件。草稿和接收它的工作区位置不同，发送会返回 422，可切回原位置或重新上传。
+项目使用创建时选定的位置，同项目的聊天和文件面板共用上传区。普通聊天按[所属实例](../sessions.md#执行环境偏好)选择位置。Windows 的草稿和原件都保存在本机，云端原件仍由 Filesystem 服务保管，切换环境不会复制文件。草稿和接收它的工作区位置不同，发送会返回 422，可切回原位置或重新上传。
 
 | 上传位置 | 谁能使用 | 保留时间 |
 | --- | --- | --- |
-| 普通聊天 | 当前聊天，上传列表按环境分开 | 删除文件时清理对应原件，删除聊天时清理两端的会话目录 |
+| 普通聊天 | 仅所属服务的当前聊天 | 删除文件时清理对应原件，删除聊天时清理该会话目录 |
 | 项目聊天或项目文件面板 | 同一项目的所有聊天 | 删除文件或项目时清理，单独删除聊天会保留项目资料 |
 | 输入框中已上传、还没发送的文件 | 当前账号在该位置的草稿 | 最多 24 小时，发送时归入目标目录 |
 
@@ -37,13 +37,13 @@
 
 以下请求使用已登录账号的会话 Cookie，上传请求体为原始字节。重复同一次上传可复用 UUID 格式的 `Idempotency-Key` 请求头，服务端核对文件内容并返回原来的 ID。`name` 需要 URL 编码，`size` 是原始文件的字节数。
 
-上传草稿或直接上传文件都可以附加查询参数 `execution_environment=windows` 或 `execution_environment=sandbox`，表示页面当前显示的目标位置。服务端仍按项目归属或账号偏好确定目录。若两者不符，服务端返回 409，不会把文件转交给另一端。
+上传草稿或直接上传文件都可以附加查询参数 `execution_environment=windows` 或 `execution_environment=sandbox`，表示页面当前显示的目标位置。服务端仍按所属实例和项目归属确定目录。若两者不符，服务端返回 409，不会把文件转交给另一端。
 
 1. 普通聊天调用 `POST /uploads/drafts?name=brief.md&size=5`，项目聊天调用 `POST /uploads/drafts?workspace_id={项目 ID}&name=brief.md&size=5`。正文为 `hello`，响应含 `id`、`name`、`size` 以及 `execution_environment`（`windows` 或 `sandbox`）。同一上传请求在另一位置重试会返回 409。放弃草稿可调用 `DELETE /uploads/drafts/{id}`。
 2. 在现有的 `PUT /sessions/{id}/turns/{turn_id}` 或 `POST /chat` 请求中加入 `"attachment_ids": ["返回的 UUID"]`。如是首次通过 PUT 发消息，仍需传 `"create_session": true`。至少有一个附件时可省略文字。同一轮重发需保持附件 ID 和顺序一致。
 3. 在 `/sessions/{id}/uploads` 或 `/workspaces/{id}/uploads` 使用 GET 列表或 POST 直接上传。路径后加 `/{文件 ID}` 可 HEAD 查询、GET 下载或 DELETE 删除。下载支持[单段字节读取和续传](README.md#文件信息与大文件下载)。复制原件到普通目录时使用[文件操作接口](README.md#文件和目录操作)，需同时提供原件路径和附件 ID。项目聊天的会话入口返回其项目的上传区。
 
-消息入队与草稿绑定一起提交。未完成的发布和删除会在原位置重试。切换普通聊天的执行环境后，旧消息仍可按原件 ID 预览、下载或删除，历史图片也可按 ID 取回。[接口](../../../moegal_factory/workspaces/upload_routes.py) · [绑定与恢复](../../../moegal_factory/workspaces/uploads.py) · [本机文件接口](../../../moegal_factory/workspaces/local.py)
+消息入队与草稿绑定一起提交。未完成的发布和删除会在原位置重试。更改新建聊天的默认位置后，旧消息仍可按原件 ID 预览、下载或删除，历史图片也可按 ID 取回。[接口](../../../moegal_factory/workspaces/upload_routes.py) · [绑定与恢复](../../../moegal_factory/workspaces/uploads.py) · [本机文件接口](../../../moegal_factory/workspaces/local.py)
 
 ## 按 ID 读取原件
 
@@ -57,6 +57,6 @@
 
 验证项目清理时，可在临时项目上传 `brief.md`，让沙箱执行 `cat /workspace/user_upload/brief.md`，再删除项目。文件网关会一起清理项目目录、沙箱留下的空挂载点和上传原件。[项目删除实现](../../../filesystem_service/app.py) · [执行节点验收用例](../../../sandbox_service/smoke.py)
 
-在本机项目上传一份超过 32 MiB 的 `model.glb`，执行 PowerShell 命令 `Get-Item -LiteralPath .\user_upload\model.glb` 核对文件名和大小。切换账号偏好到云端，再打开这个项目检查原件仍在原处。将同一文件上传到云端项目时，服务端会返回 413。
+在本机项目上传一份超过 32 MiB 的 `model.glb`，执行 PowerShell 命令 `Get-Item -LiteralPath .\user_upload\model.glb` 核对文件名和大小。把工作台默认位置改为云端，再打开这个项目检查原件仍在原处。将同一文件上传到云端项目时，服务端会返回 413。
 
 在仓库根目录运行 `uv run --locked python -m unittest tests.test_uploads tests.test_location_uploads tests.test_mcp_assets` 验证归属、配额、分段读取、[跨环境恢复](../../../tests/test_location_uploads.py)和 [MCP 工具跨任务复用文件](../../../tests/test_mcp_assets.py)。测试库配置见[开发验证](../../operations/deployment.md#开发验证)，云端原件位置和备份见 [Filesystem 运维说明](../../../filesystem_service/README.md#上传原件与升级)。

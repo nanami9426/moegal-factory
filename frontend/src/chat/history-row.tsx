@@ -1,8 +1,9 @@
 import { useRef, useState } from "react"
 import { AlertDialog } from "@base-ui/react/alert-dialog"
-import { Ellipsis, Pencil, Trash2 } from "lucide-react"
+import { Cloud, Monitor, Ellipsis, Pencil, Trash2 } from "lucide-react"
 import { Link } from "react-router"
 
+import { sourceNames, type Source } from "@/api/client"
 import type { SessionSummary } from "./session"
 import { chatPath } from "./chat-path"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -11,6 +12,7 @@ const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "num
 const shortTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
 
 interface HistoryRowProps {
+  source: Source
   session: SessionSummary
   active: boolean
   onSelect?: () => void
@@ -18,7 +20,7 @@ interface HistoryRowProps {
   onDelete: (id: string) => Promise<void>
 }
 
-export function HistoryRow({ session, active, onSelect, onDelete, onRename }: HistoryRowProps) {
+export function HistoryRow({ session, source, active, onSelect, onDelete, onRename }: HistoryRowProps) {
   const [original, setOriginal] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -79,9 +81,12 @@ export function HistoryRow({ session, active, onSelect, onDelete, onRename }: Hi
 
   return (
     <div className="history-entry" role="group" aria-label={session.title}>
-      <Link to={chatPath(session.workspace_id ?? null, session.session_id)} className="history-row"
+      <Link to={chatPath(session.workspace_id ?? null, session.session_id, source)} className="history-row"
         title={session.title} aria-label={session.title} aria-current={active ? "page" : undefined}
+        aria-description={source !== "legacy" ? sourceNames[source] : undefined}
         onClick={event => { if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) onSelect?.() }}>
+        {source !== "legacy" && !session.workspace_id && (source === "local"
+          ? <Monitor className="history-source" aria-label="本机" /> : <Cloud className="history-source" aria-label="云端" />)}
         <span>{session.title}</span><time dateTime={session.updated_at}>{formatted}</time>
       </Link>
       <DropdownMenu onOpenChangeComplete={open => {
@@ -113,7 +118,7 @@ export function HistoryRow({ session, active, onSelect, onDelete, onRename }: Hi
               <AlertDialog.Description>
                 {session.workspace_id
                   ? `将永久删除「${session.title}」。项目文件、上传原件和项目记忆会保留。`
-                  : `将永久删除「${session.title}」及这段对话在本机和云端的文件，包括上传原件。`}
+                  : `将永久删除「${session.title}」及这段对话在${source === "legacy" ? "本机和云端" : sourceNames[source]}的文件，包括上传原件。`}
               </AlertDialog.Description>
               {phase === "error" && <p role="alert">删除失败，请重试。</p>}
               <div className="modal-actions">

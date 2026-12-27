@@ -17,16 +17,21 @@ createRoot(document.getElementById("root")!).render(
         <Route element={<AuthGate>
           <Suspense fallback={<main className="auth-page" role="status">正在加载页面…</main>}><Outlet /></Suspense>
         </AuthGate>}>
-          <Route index element={<ChatPage />} />
-          <Route path="c/:sessionId" element={<ChatPage />} />
-          <Route path="g/:workspaceId" element={<ChatPage />} />
-          <Route path="g/:workspaceId/c/:sessionId" element={<ChatPage />} />
-          <Route path="profile" element={<Navigate replace to="/settings/profile" />} />
-          {/* 与聊天保持相同的组件层级，进入设置时不卸载待确认提交和侧栏。 */}
-          <Route path="settings" element={<Navigate replace to="/settings/profile" />} />
-          <Route path="settings/profile" element={<ChatPage settings="profile" />} />
-          <Route path="settings/models" element={<ChatPage settings="models" />} />
-          <Route path="settings/execution" element={<ChatPage settings="execution" />} />
+          {/* 相同组件层级让跨来源切换和进入设置时保留两套独立的待发队列。 */}
+          {["", "local", "cloud"].map(source => {
+            const prefix = source ? source + "/" : ""
+            return <Route key={source}>
+              <Route path={source || "/"} element={<ChatPage />} />
+              <Route path={prefix + "c/:sessionId"} element={<ChatPage />} />
+              <Route path={prefix + "g/:workspaceId"} element={<ChatPage />} />
+              <Route path={prefix + "g/:workspaceId/c/:sessionId"} element={<ChatPage />} />
+              {["profile", "settings"].map(path =>
+                <Route key={path} path={prefix + path} element={<Navigate replace to={"/" + prefix + "settings/profile"} />} />)}
+              <Route path={prefix + "settings/profile"} element={<ChatPage settings="profile" />} />
+              <Route path={prefix + "settings/models"} element={<ChatPage settings="models" />} />
+              <Route path={prefix + "settings/execution"} element={<ChatPage settings="execution" />} />
+            </Route>
+          })}
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>

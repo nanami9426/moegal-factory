@@ -38,9 +38,9 @@
 
 [工具装配](../../../moegal_factory/harness/tools.py)按可用能力加入各组工具。[工作区测试](../../../tests/test_workspaces.py)和[联网测试](../../../tests/test_web_tools.py)检查同步、流式入口实际向模型声明的工具，[模型测试](../../../tests/test_models.py)检查切换提示和模型身份。
 
-[ChatRun](../../../moegal_factory/harness/run.py) 在每轮指令中写明用户选定的执行环境、可用性和目录规则。[工具装配](../../../moegal_factory/harness/tools.py) 按该位置选择命令工具和 MCP 服务。环境不可用时仍会告知模型用户选择了哪里。切换环境后可检查两轮指令和工具描述，或运行[执行环境测试](../../../tests/test_execution_environment.py)。
+[ChatRun](../../../moegal_factory/harness/run.py) 在每轮指令中写明用户选定的执行环境、可用性和目录规则。[工具装配](../../../moegal_factory/harness/tools.py) 按该位置选择命令工具和 MCP 服务。环境不可用时仍会告知模型用户选择了哪里。在两端分别提问后可检查各自的指令和工具描述，或运行[执行环境测试](../../../tests/test_execution_environment.py)。
 
-例如，把[测试服务](../../../tests/fixtures/mcp_server.py)登记为本机的 `demo`，将 `work` 配置为后台工具。选择本机后，模型可直接调用 `mcp_demo__peek` 获取工作目录名，也可调用 `mcp_demo__work` 提交任务。切换普通聊天到云端后，新一轮的工具列表中看不到这两个本机工具。发现服务失败时，其余工具仍可用。[工具发现与分发](../../../moegal_factory/mcp/toolsets.py)
+例如，把[测试服务](../../../tests/fixtures/mcp_server.py)登记为本机的 `demo`，将 `work` 配置为后台工具。选择本机后，模型可直接调用 `mcp_demo__peek` 获取工作目录名，也可调用 `mcp_demo__work` 提交任务。新建云端普通聊天后，该聊天的工具列表中看不到这两个本机工具。发现服务失败时，其余工具仍可用。[工具发现与分发](../../../moegal_factory/mcp/toolsets.py)
 
 在[对话轨迹](../../frontend/trajectory.md)里展开一次上游请求，可以对照 `tools` 和模型输入。Responses 的指令可见于 `instructions` 或 `input`，Chat Completions 的指令位于 `messages`。例如启用沙箱后台命令时，指令告诉模型把预计超过 60 秒的命令交给后台，`get_task_result` 的工具描述说明怎样传 `wait=true`。图片指令约定每条用户消息都从图1开始编号，只有占位符时需要取回图片才能判断视觉细节。
 

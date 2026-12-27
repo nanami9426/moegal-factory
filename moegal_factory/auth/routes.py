@@ -4,13 +4,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from ..environment import ExecutionEnvironment, selected_environment, set_environment
+from ..environment import ExecutionEnvironment, set_environment
 from ..models.capabilities import Effort
 from ..models.selection import available_models, chat_catalog, resolve_choice
 from .avatar import MAX_AVATAR_BYTES, normalize_avatar
 from .store import SESSION_SECONDS, Account, AuthStore, DuplicateUsername, TooManyAttempts, User
 
 COOKIE = "moegal_login"
+LOCAL_COOKIE = "moegal_local_login"
+CLOUD_COOKIE = "moegal_cloud_login"
 router = APIRouter(prefix="/auth", tags=["账号"])
 
 
@@ -44,14 +46,23 @@ class EnvironmentStatus(EnvironmentChoice):
     sandbox_available: bool
 
 
+def cookie_name(request: Request) -> str:
+    runtime = request.app.state.runtime
+    if runtime is None:
+        return COOKIE
+    return LOCAL_COOKIE if runtime.mode == "local" else CLOUD_COOKIE
+
+
 def current_token(request: Request) -> str:
-    return request.cookies.get(COOKIE, "")
+    return request.cookies.get(cookie_name(request), "")
 
 
 async def require_user(request: Request) -> User:
     token = current_token(request)
     user = await request.app.state.auth.resolve(token) if token else None
-    if user is None or request.headers.get("X-Moegal-User", user.id) != user.id:
+    # EventSource 和浏览器直接下载无法自定义请求头，使用相同的账号一致性检查。
+    if (user is None or request.headers.get("X-Moegal-User", user.id) != user.id
+            or request.query_params.get("as_user", user.id) != user.id):
         raise HTTPException(401, "请重新登录。")
     return user
 
@@ -63,12 +74,36 @@ async def set_login(request: Request, response: Response, token: str) -> None:
     old = current_token(request)
     if old:
         await request.app.state.auth.revoke(old)
-    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="lax",
+    response.set_cookie(cookie_name(request), token, max_age=SESSION_SECONDS, httponly=True, samesite="lax",
                         secure=request.url.scheme == "https" or request.app.state.server.secure_cookie)
+
+
+@router.get("/runtime", summary="查询本入口提供的服务")
+async def runtime_info(request: Request) -> dict[str, str | bool]:
+    runtime = request.app.state.runtime
+    return {"mode": runtime.mode if runtime else "legacy", "cloud_configured": bool(runtime and runtime.cloud_url)}
+
+
+@router.post("/local-session", summary="在本机入口创建或恢复本机身份")
+async def local_session(request: Request, response: Response) -> Account:
+    if cookie_name(request) != LOCAL_COOKIE:
+        raise HTTPException(404, "该服务不提供本机身份。")
+    # 只允许本机界面主动发起。普通表单、跨站脚本和无来源的请求不能自动登录。
+    if (request.headers.get("X-Moegal-Local") != "1"
+            or request.headers.get("origin") != str(request.base_url).rstrip("/")):
+        raise HTTPException(403, "请从本机工作台打开。")
+    store: AuthStore = request.app.state.auth
+    user = await store.resolve(current_token(request))
+    if user is None:
+        user, token = await store.local_session()
+        await set_login(request, response, token)
+    return await store.account(user)
 
 
 @router.post("/register", status_code=201)
 async def register(body: Registration, request: Request, response: Response) -> Account:
+    if cookie_name(request) == LOCAL_COOKIE:
+        raise HTTPException(403, "本机身份无需注册。")
     try:
         user, token = await request.app.state.auth.register(body.username, body.password)
     except DuplicateUsername:
@@ -79,6 +114,8 @@ async def register(body: Registration, request: Request, response: Response) -> 
 
 @router.post("/login")
 async def login(body: Credentials, request: Request, response: Response) -> Account:
+    if cookie_name(request) == LOCAL_COOKIE:
+        raise HTTPException(403, "请使用本机身份。")
     store: AuthStore = request.app.state.auth
     try:
         result = await store.login(body.username, body.password, request.client.host if request.client else "local")
@@ -108,26 +145,29 @@ def _environment_status(
     )
 
 
-@router.get("/execution-environment", summary="查询账号选择的执行环境和当前可用性")
+@router.get("/execution-environment", summary="查询工作区位置和命令可用性")
 async def get_execution_environment(request: Request, user: CurrentUser) -> EnvironmentStatus:
-    environment = await selected_environment(request.app.state.auth.pool, user.id)
+    environment = await request.app.state.workspaces.environment(user.id)
     return _environment_status(request, environment)
 
 
-@router.put("/execution-environment", summary="为后续提问选择执行环境")
+@router.put("/execution-environment", summary="核对实例位置或保存旧部署的环境偏好")
 async def put_execution_environment(
     body: EnvironmentChoice,
     request: Request,
     user: CurrentUser,
 ) -> EnvironmentStatus:
-    """保存登录账号的选择，即使对应环境暂时不可用。
+    """独立实例只允许确认其固定位置，旧版单库仍可保存账号偏好。
 
     Args:
         body: 用户选择的环境，不接受账号、执行路径或权限设置。
         request: 提供当前服务的执行能力和账号存储。
         user: 当前登录账号。
     """
-    await set_environment(request.app.state.auth.pool, user.id, body.environment)
+    workspaces = request.app.state.workspaces
+    workspaces.check_environment(body.environment)
+    if not workspaces.fixed_environment:
+        await set_environment(request.app.state.auth.pool, user.id, body.environment)
     return _environment_status(request, body.environment)
 
 
@@ -200,6 +240,6 @@ async def reset_avatar(request: Request, user: CurrentUser) -> Account:
 async def logout(request: Request, user: CurrentUser) -> Response:
     await request.app.state.auth.revoke(current_token(request))
     response = Response(status_code=204)
-    response.delete_cookie(COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https"
+    response.delete_cookie(cookie_name(request), httponly=True, samesite="lax", secure=request.url.scheme == "https"
                            or request.app.state.server.secure_cookie)
     return response

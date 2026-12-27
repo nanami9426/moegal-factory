@@ -10,12 +10,12 @@
 
 | 场景 | 工作目录 | 上传原件 |
 | --- | --- | --- |
-| Windows 项目 | `.local/windows/projects/<账号 ID>/<项目 ID>/` | 工作目录下的 `user_upload/` |
-| Windows 普通聊天 | `.local/windows/sessions/<账号 ID>/<会话 ID>/` | 工作目录下的 `user_upload/` |
+| Windows 项目 | `.local/local-workspaces/projects/<账号 ID>/<项目 ID>/` | 工作目录下的 `user_upload/` |
+| Windows 普通聊天 | `.local/local-workspaces/sessions/<账号 ID>/<会话 ID>/` | 工作目录下的 `user_upload/` |
 | 云端项目 | 网关根目录下的 `<账号 ID>/<项目 ID>/`，挂到沙箱的 `/workspace` | [独立上传区](uploads.md)只读挂到 `/workspace/user_upload/` |
 | 云端普通聊天 | 网关根目录下的 `.sessions/<账号 ID>/<会话 ID>/`，挂到沙箱的 `/workspace` | [独立上传区](uploads.md)只读挂到 `/workspace/user_upload/` |
 
-Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命令](../../../moegal_factory/jobs/windows.py)和[文件接口](../../../filesystem_service/local.py)使用相同的路径规则。文件工具禁止改写上传原件，未隔离的 PowerShell 进程仍能修改文件。普通聊天的面板跟随当前账号偏好。切换环境后，两端各有自己的目录和上传列表，切回来可继续使用原来的文件。已提交的提问和后台任务沿用提交时的位置。
+Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命令](../../../moegal_factory/jobs/windows.py)和[文件接口](../../../filesystem_service/local.py)使用相同的路径规则。文件工具禁止改写上传原件，未隔离的 PowerShell 进程仍能修改文件。普通聊天和项目的文件面板按所属实例访问目录，后台任务使用同一位置。每个实例独立执行恢复和清理。
 
 **验证**　创建本机项目，在文件面板的 `user_upload/` 中上传 `模型.glb`，请 Agent 执行 `Copy-Item -LiteralPath 'user_upload/模型.glb' -Destination '副本.glb'`。刷新面板后应能看到副本。切换默认环境后在同项目新开聊天，仍可读取它。另一云端项目不会出现该文件。参见[真实 PowerShell 测试](../../../tests/test_execution_environment.py)、[上传分流测试](../../../tests/test_location_uploads.py)和[旧数据升级测试](../../../tests/test_workspace_migration.py)。
 
@@ -35,7 +35,7 @@ Windows 的目录根路径可通过 `native.workspace_root` 修改。[本机命�
 
 ## 文件信息与大文件下载
 
-登录后，普通聊天用 `/sessions/{会话 ID}`，项目用 `/workspaces/{项目 ID}` 作为接口前缀。以下路径接在前缀之后。普通聊天可加 `execution_environment=sandbox` 或 `windows` 核对页面显示的位置，切换环境后旧请求返回 409。
+登录后，普通聊天用 `/sessions/{会话 ID}`，项目用 `/workspaces/{项目 ID}` 作为接口前缀。以下路径接在前缀之后。普通聊天可加 `execution_environment=sandbox` 或 `windows` 核对页面显示的位置，位置与实例不一致时返回 409。
 
 | 请求 | 结果 |
 | --- | --- |
@@ -92,14 +92,14 @@ Agent 可以用 `file_info` 查看元数据，用 `read_binary(path="角色/head
 
 | 操作 | 接口和语义 |
 | --- | --- |
-| 创建或列出 | `POST /workspaces` 接收 `{"name":"角色制作","execution_environment":"windows"}`。传 `"sandbox"` 创建云端项目，省略位置时采用账号偏好。重试使用相同的 `Idempotency-Key`，显式修改位置会返回 409。`GET /workspaces` 列出当前账号的项目及各自位置。 |
+| 创建或列出 | `POST /workspaces` 接收 `{"name":"角色制作","execution_environment":"windows"}`。在云端实例传 `"sandbox"` 创建云端项目，省略位置时采用该实例的固定位置。重试使用相同的 `Idempotency-Key`，显式修改位置会返回 409。`GET /workspaces` 列出当前账号的项目及各自位置。 |
 | 绑定聊天 | `POST /chat` 和首轮 `PUT /sessions/{id}/turns/{turn_id}` 接受 `workspace_id`。后续轮次恢复已绑定的项目，显式指定其他项目返回 409。会话摘要和详情都会返回该字段，普通聊天的值为 `null`。 |
 | 按聊天浏览 | `GET /sessions/{id}/files?path=角色` 列目录，`GET /sessions/{id}/file?path=角色/主角.md` 预览文本。可附带 `execution_environment=windows` 或 `sandbox` 校验页面显示的位置。若位置已变，返回 409。 |
-| 删除聊天 | `DELETE /sessions/{id}` 清理普通聊天在本机和云端的文件及原件。删除一段项目聊天保留项目目录、原件和记忆。 |
+| 删除聊天 | `DELETE /sessions/{id}` 仅清理所属实例上该普通聊天的文件和原件。删除一段项目聊天保留项目目录、原件和记忆。 |
 | 按项目浏览 | `GET /workspaces/{id}/files?path=角色` 列出直接子项，省略路径时打开项目根目录。`GET /workspaces/{id}/file?path=角色/主角.md` 返回 `path`、`content` 和 `version`。 |
 | 移除项目 | `DELETE /workspaces/{id}` 成功返回 204，永久清理项目、其聊天和工作区文件，停止相关生成任务。单独删除一段聊天时，项目文件保留。 |
 
-项目所有者、会话绑定和待完成的创建或删除状态保存在 PostgreSQL。上传、命令或文件工具用过的普通聊天位置都登记在 `moegal_session_upload_dirs`。删除时转入 `moegal_upload_cleanup`，即使没有上传过附件也能回收目录。若某端离线或卷仍被占用，另一端可以独立清理。跨服务的操作中断后，Harness 会在服务恢复可用时重试。[项目恢复流程](../../../moegal_factory/app.py) · [工作区后端测试](../../../tests/test_workspaces.py)
+项目所有者、会话绑定和待完成的创建或删除状态保存在 PostgreSQL。上传、命令或文件工具用过的普通聊天位置都登记在 `moegal_session_upload_dirs`。删除时转入 `moegal_upload_cleanup`，即使没有上传过附件也能回收目录。若云端文件网关暂时离线或卷仍被占用，本机项目的清理不受影响。跨服务的操作中断后，Harness 会在服务恢复可用时重试。[项目恢复流程](../../../moegal_factory/app.py) · [工作区后端测试](../../../tests/test_workspaces.py)
 
 工作区配置、备份、迁移和独立网关的读写验收见 [Filesystem 运维说明](../../../filesystem_service/README.md)。
 

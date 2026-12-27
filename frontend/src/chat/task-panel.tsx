@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react"
 import { Popover } from "@base-ui/react/popover"
 import { ChevronDown, ChevronRight, Cloud, ListChecks, Monitor, X } from "lucide-react"
 
-import { executionNames } from "@/auth/session"
+import { executionNames, useAccount } from "@/auth/session"
+import { TaskIndex } from "./task-index"
 import type { BackgroundTask } from "./session"
 import { isActiveTask, stageLabel, taskTone } from "./task-activity"
 import type { TaskAction } from "./task-action-dialog"
@@ -38,10 +39,14 @@ function TaskRows({ tasks, onSelect, onAction }: TaskListActions & { tasks: Back
   })}</ul>
 }
 
-export function TaskPanel({ tasks, loaded, onSelect, onAction, confirming, trigger }: TaskListActions & {
+export function TaskPanel({ tasks, loaded, onSelect, onAction, confirming, trigger, hasSession }: TaskListActions & {
+  hasSession: boolean
   tasks: BackgroundTask[]; loaded: boolean; confirming: boolean; trigger: RefObject<HTMLButtonElement | null>
 }) {
   const triggerId = useId()
+  const { source } = useAccount()
+  const [overview, setOverview] = useState(!hasSession)
+  const title = hasSession ? "当前聊天任务" : "全部聊天任务"
   const [open, setOpen] = useState(false)
   const [showFinished, setShowFinished] = useState(false)
   const seen = useRef<Set<string> | null>(null)
@@ -57,6 +62,7 @@ export function TaskPanel({ tasks, loaded, onSelect, onAction, confirming, trigg
     if (!loaded || (confirming && !open)) return
     const ids = tasks.filter(t => !t.list_hidden).map(t => t.id)
     if (seen.current && ids.some(id => !seen.current!.has(id)) && !open) {
+      setOverview(false)
       autoOpened.current = true
       openingDetails.current = false
       setOpen(true)
@@ -77,8 +83,8 @@ export function TaskPanel({ tasks, loaded, onSelect, onAction, confirming, trigg
     openingDetails.current = false
     setOpen(next)
   }}>
-    <Popover.Trigger ref={trigger} id={triggerId} className="rail-icon task-trigger" title="当前聊天任务"
-      aria-label={active.length ? `当前聊天任务，${active.length} 项未结束` : "当前聊天任务"}>
+    <Popover.Trigger ref={trigger} id={triggerId} className="rail-icon task-trigger" title={title}
+      aria-label={active.length ? `当前聊天任务，${active.length} 项未结束` : title}>
       <ListChecks aria-hidden="true" />
       {active.length > 0 && <span className="task-count" aria-hidden="true">{active.length}</span>}
     </Popover.Trigger>
@@ -87,9 +93,12 @@ export function TaskPanel({ tasks, loaded, onSelect, onAction, confirming, trigg
         <Popover.Popup className="task-panel" initialFocus={() => !autoOpened.current}
           finalFocus={() => !openingDetails.current} aria-describedby={undefined}>
           <header className="task-panel-header">
-            <Popover.Title>当前聊天任务</Popover.Title>
+            <Popover.Title>{overview ? "全部聊天任务" : title}</Popover.Title>
+            {source !== "legacy" && hasSession && <button type="button" className="task-switch"
+              onClick={() => setOverview(value => !value)}>{overview ? "当前聊天" : "全部聊天"}</button>}
             <Popover.Close className="rail-icon" aria-label="关闭任务浮窗"><X /></Popover.Close>
           </header>
+          {overview ? <TaskIndex close={() => { openingDetails.current = true; setOpen(false) }} /> :
           <div className="task-panel-body">
             {!active.length && !finished.length && <p className="task-empty">{loaded ? "当前聊天暂无后台任务" : "正在读取任务…"}</p>}
             {running.length > 0 && <section><h3>进行中 <span>{running.length}</span></h3>
@@ -102,7 +111,7 @@ export function TaskPanel({ tasks, loaded, onSelect, onAction, confirming, trigg
               </button>
               {showFinished && <TaskRows tasks={finished} onSelect={select} onAction={onAction} />}
             </section>}
-          </div>
+          </div>}
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

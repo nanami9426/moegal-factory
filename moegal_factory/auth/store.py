@@ -65,6 +65,20 @@ class AuthStore:
                 raise DuplicateUsername from exc
             return await self._issue(db, user)
 
+    async def local_session(self) -> tuple[User, str]:
+        """为此库唯一的本机身份签发普通登录会话，多个窗口首次打开时也复用同一 ID。"""
+        async with self.pool.acquire() as db, db.transaction():
+            await db.execute(
+                """INSERT INTO users(id,username,name_key,password_hash)
+                   VALUES ($1,'本机用户','local',$2) ON CONFLICT (name_key) DO NOTHING""",
+                str(uuid4()), self.dummy_hash,
+            )
+            row = await db.fetchrow("""
+                SELECT u.id,u.username,a.version AS avatar_version FROM users u
+                LEFT JOIN user_avatars a ON a.user_id=u.id WHERE u.name_key='local'
+            """)
+            return await self._issue(db, User(**row))
+
     async def login(self, name: str, password: str, source: str) -> tuple[User, str] | None:
         now = int(time.time())
         async with self.pool.acquire() as db, db.transaction():

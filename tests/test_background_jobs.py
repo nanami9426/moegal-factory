@@ -17,7 +17,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from moegal_factory.app import app, filesystem_client
-from moegal_factory.config import Settings
+from tests.services import live_cloud_settings
 from moegal_factory.chat.history import session_detail, session_summary
 from moegal_factory.chat.jobs import RunJobs, TaskEvent
 from moegal_factory.jobs.executors import JobRequest
@@ -247,7 +247,7 @@ class BackgroundChat(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("MOEGAL_TEST_LIVE_SANDBOX") == "1", "未启用真实沙箱联调")
     async def test_live_background_sandbox(self) -> None:
         """通过真实节点执行短命令，使用独立测试库和一次性普通会话。"""
-        live = Settings.load()
+        live = live_cloud_settings()
         settings = await self.enterAsyncContext(test_services())
         pool = await self.enterAsyncContext(
             asyncpg.create_pool(settings.database.dsn.get_secret_value(), min_size=1)

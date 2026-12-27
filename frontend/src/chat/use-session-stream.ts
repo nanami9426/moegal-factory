@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react"
+import { useAccount } from "@/auth/session"
 import { isDetail, sessionPath, type SessionDetail } from "./session"
 
 interface StreamHandlers {
@@ -10,6 +11,7 @@ interface StreamHandlers {
 }
 
 export function useSessionStream(sessionId: string | null, handlers: StreamHandlers) {
+  const { api } = useAccount()
   const [connection, setConnection] = useState(0)
 
   const receive = useEffectEvent((id: string, source: EventSource, message: MessageEvent) => {
@@ -36,7 +38,7 @@ export function useSessionStream(sessionId: string | null, handlers: StreamHandl
 
   useEffect(() => {
     if (!sessionId) return
-    const source = new EventSource(sessionPath(sessionId) + "/events")
+    const source = api.events(sessionPath(sessionId) + "/events")
     let reconnect: number | undefined
     source.onmessage = message => receive(sessionId, source, message)
     source.onerror = () => {
@@ -48,5 +50,5 @@ export function useSessionStream(sessionId: string | null, handlers: StreamHandl
       source.onmessage = source.onerror = null
       source.close()
     }
-  }, [sessionId, connection])
+  }, [api, sessionId, connection])
 }

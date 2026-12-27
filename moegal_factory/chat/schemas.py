@@ -35,6 +35,19 @@ class SessionList(BaseModel):
     sessions: list[SessionSummary]
 
 
+class TaskSummary(BaseModel):
+    """跨聊天任务目录。命令、日志和产物仅在打开所属会话时读取。"""
+
+    id: UUID
+    session_id: UUID
+    workspace_id: UUID | None
+    description: str
+    state: JobState
+    created: datetime
+    progress: int | None
+    cancel_requested: bool
+
+
 class TaskNotice(BaseModel):
     at: datetime
     turn_id: str | None = None
@@ -144,6 +157,7 @@ class SessionDetail(SessionSummary):
 
 
 class MessageInput(BaseModel):
+    execution_environment: ExecutionEnvironment | None = None
     timezone: ZoneInfo = ZoneInfo("UTC")
     workspace_id: UUID | None = None
     message: Annotated[str, StringConstraints(strip_whitespace=True)] = ""

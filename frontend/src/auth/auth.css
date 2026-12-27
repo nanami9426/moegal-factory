@@ -10,3 +10,6 @@
 .auth-submit { background: var(--plum); color: white; padding: .75rem; border-radius: .5rem; }
 .auth-submit:disabled { opacity: .65; }
 .auth-switch { display: block; margin: 1rem auto 0; }
+
+.auth-back { display: block; color: var(--plum); text-align: center; margin-top: 1.25rem; font-size: .9rem; }
+.auth-back:hover { text-decoration: underline; }

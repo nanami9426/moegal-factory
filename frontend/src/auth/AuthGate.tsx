@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { AuthForm } from "./AuthForm"
-import { Session, type Account } from "./session"
+import { Link, Navigate, useLocation } from "react-router"
+import { Connections, Session, type Account, type AccountSession } from "./session"
+import { createClient, pagePath, readRuntime, type Runtime, type Source } from "@/api/client"
+import { clearOtherCloudAccounts } from "@/chat/tab-state"
 import type { Effort } from "@/models/effort"
 import "./auth.css"
 
-export function AuthGate({ children }: { children: ReactNode }) {
+function useIdentity(source: Source, enabled: boolean, renewLocal?: () => Promise<void>) {
+  const guest = useMemo(() => createClient(source), [source])
   const [user, setUser] = useState<Account | null | undefined>(undefined)
   const [error, setError] = useState("")
   const revision = useRef(0)
@@ -35,12 +39,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [])
 
   const refresh = useCallback(async () => {
+    if (!enabled) return
     const version = ++revision.current
     const avatarAtStart = avatarRevision.current
     const visibilityAtStart = visibilityRevision.current
     const effortAtStart = effortRevision.current
     try {
-      const res = await fetch("/auth/me", { cache: "no-store" })
+      const signal = AbortSignal.timeout(8000)
+      let res = source === "local"
+        ? await guest.request("/auth/local-session", { method: "POST", headers: { "X-Moegal-Local": "1" }, signal })
+        : await guest.request("/auth/me", { cache: "no-store", signal })
+      if (source === "local" && !res.ok) throw new Error()
+      if (renewLocal && res.status === 401 && res.headers.get("X-Moegal-Login") === "local") {
+        await renewLocal()
+        res = await guest.request("/auth/me", { cache: "no-store", signal })
+      }
       if (!res.ok && res.status !== 401) throw new Error()
       const next: Account | null = res.ok ? await res.json() : null
       if (revision.current !== version) return
@@ -58,14 +71,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
     } catch {
       if (revision.current === version) {
         setUser(undefined)
-        setError("暂时无法确认登录状态。")
+        setError(source === "cloud" ? "暂时无法连接云端。" : "暂时无法确认登录状态。")
       }
     }
-  }, [])
+  }, [source, enabled, guest, renewLocal])
 
   useEffect(() => {
+    if (!enabled) return
     const recheck = () => { void refresh() }
-    const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("moegal.auth")
+    const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(source === "legacy" ? "moegal.auth" : "moegal.auth." + source)
     channel.current = broadcast
     if (broadcast) broadcast.onmessage = event => {
       // 同步当前账号的设置，保留其他标签页中的聊天。
@@ -85,7 +99,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", recheck)
       window.removeEventListener("pageshow", recheck)
     }
-  }, [applyAvatar, applyVisibility, applyEffort, refresh])
+  }, [applyAvatar, applyVisibility, applyEffort, refresh, source, enabled])
 
   function changeUser(next: Account | null) {
     revision.current++
@@ -95,13 +109,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   const userId = user?.id
-  const request: typeof fetch = useCallback(async (input, init) => {
-    const headers = new Headers(init?.headers)
-    if (userId) headers.set("X-Moegal-User", userId)
-    const response = await fetch(input, { ...init, headers })
-    if (response.status === 401) void refresh()
-    return response
-  }, [refresh, userId])
+  const scope = source === "legacy" ? userId ?? "" : source + "." + userId
+  useEffect(() => {
+    // 离线期间无从判断账号是否变化，保留原草稿，等待服务重新确认。
+    if (source === "cloud" && user !== undefined) clearOtherCloudAccounts(user ? scope : undefined)
+  }, [source, scope, user])
+
+  const api = useMemo(() => createClient(source, userId, local => {
+    if (local && renewLocal) void renewLocal()
+    else void refresh()
+  }), [source, userId, refresh, renewLocal])
+  const request = api.request
 
   async function updateAvatar(png: Blob | null): Promise<void> {
     const response = await request("/auth/avatar", png
@@ -141,7 +159,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   async function logout() {
     try {
       const result = await request("/auth/logout", { method: "POST" })
-      if (result.status === 401) return
+      if (result.status === 401) { void refresh(); return }
       if (!result.ok) throw new Error()
       changeUser(null)
     } catch {
@@ -149,11 +167,87 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }
 
-  if (user === undefined) return <main className="auth-page" role="status">{error
-    ? <div>{error} <button onClick={refresh}>重试</button></div> : "正在确认登录状态…"}</main>
-  if (!user) return <AuthForm onLogin={changeUser} />
-  return <Session.Provider key={user.id} value={{ user, request, logout, updateAvatar, updateModelVisibility, updateModelEffort }}>
-    {error && <div className="auth-error" role="alert">{error}</div>}
-    {children}
-  </Session.Provider>
+  const session: AccountSession | null = user ? {
+    source, scope, api, user, request, logout, updateAvatar, updateModelVisibility, updateModelEffort,
+  } : null
+  return { session, user, error, refresh, guest, changeUser }
+}
+
+function Accounts({ runtime, children }: { runtime: Runtime; children: ReactNode }) {
+  const primary = useIdentity(runtime.mode, true)
+  const dual = runtime.mode === "local" && runtime.cloud_configured
+  const remote = useIdentity("cloud", dual && !!primary.session, primary.refresh)
+  const location = useLocation()
+  const pathSource = location.pathname.split("/")[1]
+  const requested = pathSource === "cloud" || pathSource === "local" ? pathSource : null
+  const active = requested ?? runtime.mode
+  const secondary = dual && active === "cloud"
+  const current = secondary ? remote : primary
+  const cloudState = !dual ? "unconfigured" : remote.session ? "online" : remote.error ? "offline"
+    : remote.user === undefined ? "loading" : "guest"
+  const [defaultSource, setDefaultSource] = useState<Source>(() => {
+    try {
+      if (dual && localStorage.getItem("moegal.default-source") === "cloud") return "cloud"
+    } catch { /* 浏览器可能禁用了站点存储。 */ }
+    return runtime.mode
+  })
+  function setDefault(source: Source) {
+    setDefaultSource(source)
+    try { localStorage.setItem("moegal.default-source", source) } catch { /* 本窗口仍可选择。 */ }
+  }
+  useEffect(() => {
+    if (!dual) return
+    function sync(event: StorageEvent) {
+      if (event.key === "moegal.default-source") setDefaultSource(event.newValue === "cloud" ? "cloud" : "local")
+    }
+    window.addEventListener("storage", sync)
+    return () => window.removeEventListener("storage", sync)
+  }, [dual])
+
+  if (requested && requested !== runtime.mode && !secondary) {
+    return <main className="auth-page"><section>此入口未配置该服务。<Link to="/">返回首页</Link></section></main>
+  }
+  if (!requested && runtime.mode !== "legacy") {
+    const source = location.pathname === "/" ? defaultSource : runtime.mode
+    return <Navigate replace to={pagePath(source, location.pathname) + location.search + location.hash} />
+  }
+  const waiting = !primary.session ? primary : current
+  if (waiting.user === undefined) {
+    return <main className="auth-page" role="status"><section>
+      {waiting.error ? <>{waiting.error} <button onClick={waiting.refresh}>重试</button></> : "正在确认登录状态…"}
+      {secondary && <Link className="auth-back" to="/local">返回本机工作台</Link>}
+    </section></main>
+  }
+  if (!primary.session || !current.session) {
+    return <AuthForm key={active} api={current.guest} onLogin={current.changeUser} back={secondary} />
+  }
+  return <Connections.Provider value={{
+    primary: primary.session, secondary: dual ? remote.session : null, active, cloudState,
+    refreshCloud: remote.refresh, defaultSource, setDefault,
+  }}>
+    <Session.Provider value={current.session}>
+      {(current.error || remote.error && remote.session) &&
+        <div className="auth-error" role="alert">{current.error || remote.error}</div>}
+      {children}
+    </Session.Provider>
+  </Connections.Provider>
+}
+
+/** 先确定入口，再独立恢复两端的身份。云端不可达时本机无需等待。 */
+export function AuthGate({ children }: { children: ReactNode }) {
+  const [runtime, setRuntime] = useState<Runtime>()
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const ctl = new AbortController()
+    setFailed(false)
+    void readRuntime(AbortSignal.any([ctl.signal, AbortSignal.timeout(8000)])).then(value => {
+      if (!ctl.signal.aborted) setRuntime(value)
+    }).catch(() => { if (!ctl.signal.aborted) setFailed(true) })
+    return () => ctl.abort()
+  }, [attempt])
+  if (!runtime) return <main className="auth-page" role="status">
+    {failed ? <section>暂时无法连接工作台。 <button onClick={() => setAttempt(v => v + 1)}>重试</button></section> : "正在打开工作台…"}
+  </main>
+  return <Accounts runtime={runtime}>{children}</Accounts>
 }
