@@ -547,7 +547,7 @@ test("opens recent conversations from the mobile drawer and dismisses it", async
   const banner = page.getByRole("banner")
   const trigger = banner.getByRole("button", { name: "打开历史侧栏" })
   await expect(trigger).toBeVisible()
-  await expect(banner.getByRole("button", { name: "云端沙箱" })).toBeVisible()
+  await expect(banner.locator(".execution-notice")).toHaveText("云端")
   await expect(banner.getByRole("button", { name: "查看本对话文件" })).toHaveCount(0)
   await expect(banner.getByRole("link")).toHaveCount(0)
   await trigger.click()

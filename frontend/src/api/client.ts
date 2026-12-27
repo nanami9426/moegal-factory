@@ -5,12 +5,8 @@ export interface Runtime {
   cloud_configured: boolean
 }
 
-export const sourceNames = { local: "本机", cloud: "云端", legacy: "当前服务" } as const
+export const sourceNames = { local: "本地", cloud: "云端", legacy: "当前服务" } as const
 export const fixedLocation = { local: "windows", cloud: "sandbox", legacy: undefined } as const
-
-export function pagePath(source: Source, path = "/"): string {
-  return source === "legacy" ? path : "/" + source + (path === "/" ? "" : path)
-}
 
 export async function readRuntime(signal: AbortSignal): Promise<Runtime> {
   const response = await fetch("/auth/runtime", { cache: "no-store", signal })

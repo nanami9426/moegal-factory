@@ -13,3 +13,8 @@
 
 .auth-back { display: block; color: var(--plum); text-align: center; margin-top: 1.25rem; font-size: .9rem; }
 .auth-back:hover { text-decoration: underline; }
+.cloud-login.modal-card { width: min(24rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow-y: auto; z-index: 81; }
+.cloud-login .auth-switch { font-size: .9rem; }
+.cloud-login form { margin-top: 1rem; }
+.modal-backdrop.cloud-login-backdrop { z-index: 80; }
+.cloud-sign-in { color: var(--plum); font-weight: 550; text-decoration: underline; text-underline-offset: .2em; }

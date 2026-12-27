@@ -1,25 +1,36 @@
 import { ChevronDown, Cloud, Monitor, TriangleAlert } from "lucide-react"
-import { useNavigate } from "react-router"
-import { fixedLocation, pagePath, sourceNames } from "@/api/client"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { fixedLocation, sourceNames, type DataSource } from "@/api/client"
 import { executionNames, useConnections, type ExecutionEnvironment } from "./session"
 import type { useExecutionEnvironment } from "./use-execution-environment"
 
 type Environment = ReturnType<typeof useExecutionEnvironment>
 
+/** 两个入口使用同一份默认位置，登录成功前不切换数据来源。 */
+function useLocationChoice() {
+  const { active, primary, defaultSource, setDefault, cloudState, requestLogin } = useConnections()
+  const dual = primary.source === "local" && cloudState !== "unconfigured"
+  function choose(source: DataSource, reason: "chat" | "preference") {
+    if (source === "cloud" && cloudState === "guest") requestLogin(reason)
+    else if (source === "local" || cloudState === "online") setDefault(source)
+  }
+  return { active, primary, defaultSource, dual, cloudState, choose }
+}
+
 export function ExecutionSettings({ status, saving, error, refresh, select }: Environment) {
-  const { active, primary, defaultSource, setDefault, cloudState } = useConnections()
+  const { active, primary, defaultSource, cloudState, choose } = useLocationChoice()
   if (active !== "legacy") {
     return <section className="execution-settings">
       <h1 id="settings-heading">默认位置</h1>
-      <p>此浏览器新建普通聊天和项目时优先使用这个位置。已有聊天、附件和任务始终留在原服务。</p>
+      <p>这里的选择与主页右上角同步，也是创建项目时的默认位置。已有聊天、项目和附件保留原位置。</p>
       <fieldset>
         <legend className="sr-only">默认位置</legend>
         {(["local", "cloud"] as const).map(source => {
           const local = source === "local"
           if (local && primary.source === "cloud") return null
           const Icon = local ? Monitor : Cloud
-          const enabled = local || primary.source === "cloud" || cloudState === "online"
+          const enabled = local || primary.source === "cloud" || cloudState === "online" || cloudState === "guest"
           return <label className="environment-choice" data-active={defaultSource === source} key={source}>
             <Icon aria-hidden="true" />
             <span>
@@ -27,12 +38,12 @@ export function ExecutionSettings({ status, saving, error, refresh, select }: En
               <span>{local ? "项目、聊天和任务保存在本机。PowerShell 使用当前 Windows 账号运行。"
                 : "项目和聊天归云端账号所有。关闭工作台后，云端服务仍能处理后台任务。"}</span>
               {local && <span className="environment-warning"><TriangleAlert />本机命令没有沙箱隔离。</span>}
-              {!enabled && <span className="environment-warning">
+              {(!enabled || !local && cloudState === "guest") && <span className="environment-warning">
                 {cloudState === "unconfigured" ? "本机入口尚未配置云端服务。" : "请先连接并登录云端。"}
               </span>}
             </span>
             <input type="radio" name="source" checked={source === defaultSource} disabled={!enabled}
-              aria-label={executionNames[fixedLocation[source]]} onChange={() => setDefault(source)} />
+              aria-label={executionNames[fixedLocation[source]]} onChange={() => choose(source, "preference")} />
           </label>
         })}
       </fieldset>
@@ -76,49 +87,51 @@ export function ExecutionSettings({ status, saving, error, refresh, select }: En
   </section>
 }
 
-export function ExecutionNotice({ preferences, project, session, environment, open }: {
+export function ExecutionNotice({ preferences, project, newChat, environment }: {
   preferences: Environment
   project: boolean
-  session: boolean
+  newChat: boolean
   environment?: ExecutionEnvironment
-  open: () => void
 }) {
   const { status, saving, error } = preferences
-  const { active, primary, cloudState } = useConnections()
-  const navigate = useNavigate()
-  if (!project && (error || saving)) {
-    return <button type="button" className="execution-notice" data-warning="true" onClick={open} title="打开执行环境设置">
-      <TriangleAlert aria-hidden="true" />{error ? "执行环境未确认" : "正在保存执行环境…"}
-    </button>
+  const { active, dual, cloudState, choose } = useLocationChoice()
+  if (!environment) {
+    if (!project && (saving || error)) {
+      return <span className="execution-notice" role="status">{error ? "执行环境未确认" : "正在保存执行环境…"}</span>
+    }
+    return null
   }
-  if (!environment) return null
   const local = environment === "windows"
   const available = local ? status?.windows_available : status?.sandbox_available
   const detail = available === false ? "命令不可用" : local ? "无沙箱隔离" : ""
-  const Icon = !project && detail ? TriangleAlert : local ? Monitor : Cloud
-  const label = <>
-    <Icon aria-hidden="true" />
-    <span>{executionNames[environment]}{detail && <span className="execution-detail"><span> · </span>{detail}</span>}</span>
-  </>
-  if (active !== "legacy") {
-    if (session || project || primary.source !== "local" || cloudState === "unconfigured") {
-      return <span className="execution-notice project-location" data-warning={!!detail} title="此位置由当前服务管理">{label}</span>
-    }
-    return <DropdownMenu>
-      <DropdownMenuTrigger className="execution-notice" data-warning={!!detail} aria-label={"选择聊天位置，当前为" + sourceNames[active]}>
-        {label}<ChevronDown />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {(["local", "cloud"] as const).map(source => {
-          const Icon = source === "local" ? Monitor : Cloud
-          return <DropdownMenuItem key={source} onClick={() => navigate(pagePath(source))}>
-            <Icon />{source === "cloud" && cloudState !== "online" ? "登录云端" : executionNames[fixedLocation[source]]}
-          </DropdownMenuItem>
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+  const Icon = local ? Monitor : Cloud
+  const title = [executionNames[environment], detail].filter(Boolean).join(" · ")
+  const label = local ? sourceNames.local : sourceNames.cloud
+  const current = <><Icon aria-hidden="true" />{label}</>
+  if (project || !newChat || (!dual && active !== "legacy")) {
+    return <span className={project ? "execution-notice project-location" : "execution-notice"} title={title}>
+      {current}
+    </span>
   }
-  return project
-    ? <span className="execution-notice project-location" data-warning={!!detail} title="项目创建时已确定位置">{label}</span>
-    : <button type="button" className="execution-notice" data-warning={!!detail} onClick={open} title="打开执行环境设置">{label}</button>
+
+  return <DropdownMenu>
+    <DropdownMenuTrigger className="execution-notice" title={title} aria-label={"选择聊天位置，当前为" + label}>
+      {current}<ChevronDown aria-hidden="true" />
+    </DropdownMenuTrigger>
+    <DropdownMenuContent className="model-menu picker-options" align="end" aria-label="聊天位置">
+      <DropdownMenuRadioGroup value={environment} onValueChange={(value: ExecutionEnvironment) => {
+        if (active === "legacy") void preferences.select(value)
+        else choose(value === "windows" ? "local" : "cloud", "chat")
+      }}>
+        <DropdownMenuRadioItem value="windows" closeOnClick>
+          <Monitor aria-hidden="true" />{executionNames.windows}
+        </DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="sandbox" closeOnClick
+          disabled={dual && (cloudState === "loading" || cloudState === "offline")}>
+          <Cloud aria-hidden="true" />{executionNames.sandbox}
+          {dual && cloudState === "offline" && <small>未连接</small>}
+        </DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup>
+    </DropdownMenuContent>
+  </DropdownMenu>
 }

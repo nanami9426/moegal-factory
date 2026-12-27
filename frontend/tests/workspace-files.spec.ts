@@ -72,7 +72,7 @@ test("resolves task outputs by environment and version from chat and task detail
   const thread = page.locator(".thread-content")
   const expand = thread.getByRole("button", { name: "3 个输出文件" })
   await expand.click()
-  await expect(thread).toContainText("请切回本机 Windows")
+  await expect(thread).toContainText("请切回本地")
   await expect(thread.getByRole("link", { name: /下载/ })).toHaveCount(0)
   expect(queries).toEqual([])
   await page.route("**/auth/execution-environment", route => route.fulfill({ json: {

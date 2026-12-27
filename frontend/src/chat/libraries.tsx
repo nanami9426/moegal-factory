@@ -1,4 +1,7 @@
 import { createContext, memo, useContext, useLayoutEffect, useState, type ReactNode } from "react"
+import { Link, Navigate, useLocation } from "react-router"
+import { sourceNames } from "@/api/client"
+import { NotFound } from "@/not-found"
 import { Session, useAccount, useConnections, type AccountSession } from "@/auth/session"
 import { useExecutionEnvironment } from "@/auth/use-execution-environment"
 import { useProjects } from "@/workspaces/use-projects"
@@ -50,18 +53,57 @@ const SecondaryLibrary = memo(function SecondaryLibrary({ page, publish }: {
   return null
 })
 
+const unselected: Page = { workspaceId: null, sessionId: null, settings: true }
+
+/** 复制到新标签页的链接只有记录 ID。先匹配各端已有目录，未确认归属前不向任何一端请求正文。 */
+function ResolveRecord({ page, libraries }: { page: Page; libraries: Library[] }) {
+  const location = useLocation()
+  const { secondary, cloudState, requestLogin, refreshCloud } = useConnections()
+  const target = { pathname: location.pathname, search: location.search, hash: location.hash }
+  const pending = cloudState === "loading" || (secondary && libraries.length < 2) || libraries.some(({ chat, projects }) =>
+    page.sessionId ? chat.history.loading : !projects.loaded && !projects.error)
+  if (pending) return <main className="auth-page" role="status">正在查找记录…</main>
+  const matches = libraries.flatMap(({ account, chat, projects }) => {
+    const name = page.sessionId
+      ? chat.history.sessions.find(row => row.session_id === page.sessionId)?.title
+      : projects.items.find(project => project.id === page.workspaceId)?.name
+    return name === undefined ? [] : [{ account, name }]
+  })
+  if (matches.length === 1) {
+    return <Navigate replace to={target} state={{ accountScope: matches[0].account.scope }} />
+  }
+  if (matches.length > 1) {
+    return <main className="auth-page"><section>两边都有相同编号的记录，请选择要打开的记录。
+      {matches.map(({ account, name }) => <Link key={account.scope} className="auth-back" replace
+        to={target} state={{ accountScope: account.scope }}>{sourceNames[account.source]} · {name}</Link>)}
+    </section></main>
+  }
+  if (cloudState === "guest" || cloudState === "offline") {
+    return <main className="auth-page"><section>
+      {cloudState === "guest" ? <>本机未找到这条记录。登录后才能查看云端聊天和项目。
+        <button className="cloud-sign-in" onClick={() => requestLogin("link")}>登录云端</button></> :
+        <>云端未连接。<button className="cloud-sign-in" onClick={refreshCloud}>重新连接云端</button></>}
+      <Link className="auth-back" to="/">返回首页</Link>
+    </section></main>
+  }
+  return <NotFound message={page.sessionId ? "找不到这段聊天" : "找不到这个项目"} />
+}
+
 function CombinedLibraries({ page, children }: { page: Page; children: ReactNode }) {
-  const { secondary, active } = useConnections()
-  const first = useLibrary(page)
+  const { secondary, active, cloudState } = useConnections()
+  const location = useLocation()
+  const resolving = !!(page.sessionId || page.workspaceId) && cloudState !== "unconfigured" && !location.state?.accountScope
+  const selection = resolving ? unselected : page
+  const first = useLibrary(selection)
   const [snapshot, publish] = useState<Library | null>(null)
   const second = secondary && secondary.scope === snapshot?.account.scope ? snapshot : null
   const libraries = second ? [first, second] : [first]
   const selected = libraries.find(item => item.account.source === active)
   return <>
     {secondary && <Session.Provider key={secondary.scope} value={secondary}>
-      <SecondaryLibrary page={page} publish={publish} />
+      <SecondaryLibrary page={selection} publish={publish} />
     </Session.Provider>}
-    {selected && <Libraries.Provider value={libraries}>
+    {resolving ? <ResolveRecord page={page} libraries={libraries} /> : selected && <Libraries.Provider value={libraries}>
       <Session.Provider key={selected.account.scope} value={selected.account}>{children}</Session.Provider>
     </Libraries.Provider>}
   </>

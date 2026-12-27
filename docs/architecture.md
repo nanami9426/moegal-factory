@@ -20,7 +20,7 @@ flowchart LR
 
 1. [入口配置](../moegal_factory/profiles.py)确定运行模式。[应用工厂](../moegal_factory/app.py)通过[数据库入口](../moegal_factory/database.py)选择存储，在恢复任务前[验证归属与调度权](backend/storage.md#存储接口与事务)。同一套业务表只允许一个调度进程。
 2. [身份管理](../frontend/src/auth/AuthGate.tsx)先恢复本机身份，云端登录独立进行。[客户端](../frontend/src/api/client.ts)为请求、SSE、上传和下载选择相同的来源。[云端代理](../moegal_factory/gateway.py)只向固定站点转发云端业务请求，分别处理两端的登录 Cookie。
-3. [聊天状态](../frontend/src/chat/libraries.tsx)按来源和账号分开保存。侧栏按项目归组，合并两边的普通聊天并按活动时间排序。[任务总览](../frontend/src/chat/task-index.tsx)按归属跳回原会话。云端退出、断线或切换账号时，本机草稿和上传仍可继续。
+3. [聊天状态](../frontend/src/chat/libraries.tsx)按来源和账号分开保存。新建普通聊天时，右上角和设置页共用浏览器保存的默认位置，页面地址不包含来源。打开已有记录时会在浏览历史中保存账号归属，新标签页则通过已加载的会话或项目目录核对归属。侧栏按项目归组，合并两边的普通聊天并按活动时间排序。[任务总览](../frontend/src/chat/task-index.tsx)按归属跳回原会话。云端退出、断线或切换账号时，本机草稿和上传仍可继续。
 4. 云端调度、保存结果和自动续答由云端 Harness 持续执行。验证时关闭本机 Harness，等待云端任务结束，再登录检查是否只有一次终态续答。[双实例测试](../tests/test_dual_runtime.py) · [浏览器验证](../frontend/tests/dual-runtime.spec.ts)
 
 ## 单个 Harness 的内部链路
@@ -90,12 +90,12 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 
 ## 命令在哪里执行
 
-[设置 → 执行环境](frontend/chat.md#选择执行环境)只影响新建时的默认位置。[会话服务](../moegal_factory/chat/service.py)从当前实例取得位置，由[工作区管理器](../moegal_factory/workspaces/store.py)核对项目、附件和普通聊天的归属。排队、中止恢复和后台续答沿用原位置。[ChatRun](../moegal_factory/harness/run.py) 把环境写进模型指令，[工具装配](../moegal_factory/harness/tools.py)只接入对应的命令工具。不可用时不会改派。
+首页右上角和[设置 → 执行环境](frontend/chat.md#选择执行环境)共同决定新建时的默认位置。[会话服务](../moegal_factory/chat/service.py)从当前实例取得位置，由[工作区管理器](../moegal_factory/workspaces/store.py)核对项目、附件和普通聊天的归属。排队、中止恢复和后台续答沿用原位置。[ChatRun](../moegal_factory/harness/run.py) 把环境写进模型指令，[工具装配](../moegal_factory/harness/tools.py)只接入对应的命令工具。不可用时不会改派。
 
 | 选择 | 前台 `run_command` | 后台 `submit_command` | 文件位置 |
 | --- | --- | --- | --- |
 | 云端沙箱 | `ShellTurn` 请求 Linux 沙箱执行 Bash | `shell` → Sandbox Executor | 会话或项目目录挂到 `/workspace`，原件只读 |
-| 本机 Windows | `WindowsTurn` 启动 PowerShell | `windows.shell` → Native Executor | 本机工作目录，上传原件在 `user_upload/`，文件工具可见命令生成的文件 |
+| 本地 | `WindowsTurn` 启动 PowerShell | `windows.shell` → Native Executor | 本机工作目录，上传原件在 `user_upload/`，文件工具可见命令生成的文件 |
 
 分别新建本机和云端聊天，让 Agent 报告工作目录。改变默认位置后重开原聊天，核对指令、工具调用和卡片标注。自动验证见[双实例测试](../tests/test_dual_runtime.py)。
 

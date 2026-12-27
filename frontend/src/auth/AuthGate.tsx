@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { AuthForm } from "./AuthForm"
-import { Link, Navigate, useLocation } from "react-router"
-import { Connections, Session, type Account, type AccountSession } from "./session"
-import { createClient, pagePath, readRuntime, type Runtime, type Source } from "@/api/client"
+import { Link, useLocation, useNavigate } from "react-router"
+import { Connections, Session, type Account, type AccountSession, type LoginReason } from "./session"
+import { createClient, readRuntime, type Runtime, type Source } from "@/api/client"
 import { clearOtherCloudAccounts } from "@/chat/tab-state"
 import type { Effort } from "@/models/effort"
 import "./auth.css"
@@ -178,11 +178,8 @@ function Accounts({ runtime, children }: { runtime: Runtime; children: ReactNode
   const dual = runtime.mode === "local" && runtime.cloud_configured
   const remote = useIdentity("cloud", dual && !!primary.session, primary.refresh)
   const location = useLocation()
-  const pathSource = location.pathname.split("/")[1]
-  const requested = pathSource === "cloud" || pathSource === "local" ? pathSource : null
-  const active = requested ?? runtime.mode
-  const secondary = dual && active === "cloud"
-  const current = secondary ? remote : primary
+  const navigate = useNavigate()
+  const [login, requestLogin] = useState<LoginReason | null>(null)
   const cloudState = !dual ? "unconfigured" : remote.session ? "online" : remote.error ? "offline"
     : remote.user === undefined ? "loading" : "guest"
   const [defaultSource, setDefaultSource] = useState<Source>(() => {
@@ -191,10 +188,11 @@ function Accounts({ runtime, children }: { runtime: Runtime; children: ReactNode
     } catch { /* 浏览器可能禁用了站点存储。 */ }
     return runtime.mode
   })
-  function setDefault(source: Source) {
+  // 首页和设置共用一个偏好。切换项目或打开历史记录只改变当前记录，不改这里的值。
+  const setDefault = useCallback((source: Source) => {
     setDefaultSource(source)
     try { localStorage.setItem("moegal.default-source", source) } catch { /* 本窗口仍可选择。 */ }
-  }
+  }, [])
   useEffect(() => {
     if (!dual) return
     function sync(event: StorageEvent) {
@@ -204,32 +202,45 @@ function Accounts({ runtime, children }: { runtime: Runtime; children: ReactNode
     return () => window.removeEventListener("storage", sync)
   }, [dual])
 
-  if (requested && requested !== runtime.mode && !secondary) {
-    return <main className="auth-page"><section>此入口未配置该服务。<Link to="/">返回首页</Link></section></main>
-  }
-  if (!requested && runtime.mode !== "legacy") {
-    const source = location.pathname === "/" ? defaultSource : runtime.mode
-    return <Navigate replace to={pagePath(source, location.pathname) + location.search + location.hash} />
-  }
+  useEffect(() => {
+    if (remote.user) requestLogin(null)
+    if (dual && remote.user === null && defaultSource === "cloud") setDefault("local")
+  }, [dual, remote.user, defaultSource, setDefault])
+
+  const owner: string | undefined = location.state?.accountScope
+  const secondary = dual && (owner ? owner.startsWith("cloud.") : defaultSource === "cloud" && remote.user !== null)
+  const current = secondary ? remote : primary
+  const active = current.guest.source
   const waiting = !primary.session ? primary : current
   if (waiting.user === undefined) {
     return <main className="auth-page" role="status"><section>
       {waiting.error ? <>{waiting.error} <button onClick={waiting.refresh}>重试</button></> : "正在确认登录状态…"}
-      {secondary && <Link className="auth-back" to="/local">返回本机工作台</Link>}
+      {secondary && <Link className="auth-back" to="/" onClick={() => setDefault("local")}>返回首页</Link>}
     </section></main>
   }
   if (!primary.session || !current.session) {
     return <AuthForm key={active} api={current.guest} onLogin={current.changeUser} back={secondary} />
   }
+  if (owner && owner !== current.session.scope) {
+    return <main className="auth-page"><section>此记录属于其他账号。<Link className="auth-back" to="/">返回首页</Link></section></main>
+  }
   return <Connections.Provider value={{
     primary: primary.session, secondary: dual ? remote.session : null, active, cloudState,
-    refreshCloud: remote.refresh, defaultSource, setDefault,
+    refreshCloud: remote.refresh, requestLogin, defaultSource, setDefault,
   }}>
     <Session.Provider value={current.session}>
       {(current.error || remote.error && remote.session) &&
         <div className="auth-error" role="alert">{current.error || remote.error}</div>}
       {children}
     </Session.Provider>
+    {login && dual && !remote.session && <AuthForm api={remote.guest}
+      prompt={{ reason: login, close: () => requestLogin(null) }}
+      onLogin={user => {
+        remote.changeUser(user)
+        requestLogin(null)
+        if (login === "chat" || login === "preference") setDefault("cloud")
+        if (login === "chat" && location.pathname !== "/") void navigate("/")
+      }} />}
   </Connections.Provider>
 }
 

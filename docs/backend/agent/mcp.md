@@ -24,7 +24,7 @@ work = { inputs = "inputs", output_directory = "output_directory" }
 copy = { inputs = "inputs", output_directory = "output_directory" }
 ```
 
-在设置里选择本机 Windows，打开普通聊天或本机项目。可用下面两句话分别验证两种调用方式。
+在设置里选择「本地」，打开普通聊天或本机项目。可用下面两句话分别验证两种调用方式。
 
 | 用户提问 | 预期行为 |
 | --- | --- |

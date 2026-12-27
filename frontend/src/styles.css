@@ -200,13 +200,9 @@ button.model-picker { gap: .3rem; }
 }
 .picker-menu :is(.picker-row, .picker-back) svg { width: .85rem; height: .85rem; margin: 0; color: #52555b; }
 .picker-menu :is(.picker-row, .picker-back):is([data-highlighted], [data-popup-open], :focus) { background: #f1ebf4; }
-.project-choice .ordinary-chat-icon { display: none; }
 @media (width < 520px) {
   .composer-tools:has([data-has-effort]) { gap: .1rem; padding-inline: .3rem; }
   .composer-tools:has([data-has-effort]) .composer-picker { padding-inline: .28rem; gap: .18rem; }
-  .composer-tools:has([data-has-effort]) .project-choice { flex: none; max-width: 22%; }
-  .composer-tools:has([data-has-effort]) .ordinary-chat-icon { display: block; width: 1rem; }
-  .composer-tools:has([data-has-effort]) .ordinary-chat-icon + span { display: none; }
 }
 button.send-button {
   display: grid; flex: none; place-items: center; width: 2.28rem; height: 2.28rem; padding: 0;

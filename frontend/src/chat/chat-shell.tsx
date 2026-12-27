@@ -70,7 +70,7 @@ interface HistoryItem {
 function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects, expanded,
   onToggleProject, onCreated, composerRef, defaultEnvironment, chatFilter, setChatFilter }: SidebarProps) {
   const navId = useId()
-  const { defaultSource } = useConnections()
+  const { defaultSource, cloudState, requestLogin } = useConnections()
   const { libraries, current } = useLibraries()
   const groups = new Map<string | null, HistoryItem[]>()
   for (const owner of libraries) {
@@ -94,7 +94,7 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
   function historyRows(rows?: HistoryItem[]) {
     return rows?.map(({ session, owner }) => {
       const list = owner.chat.history
-      return <HistoryRow key={owner.account.scope + ":" + session.session_id} session={session} source={owner.account.source}
+      return <HistoryRow key={owner.account.scope + ":" + session.session_id} session={session} scope={owner.account.scope} source={owner.account.source}
         onRename={list.savedIds.has(session.session_id) ? list.rename : undefined}
         active={owner === current && session.session_id === activeId} onSelect={onCloseDrawer}
         onDelete={id => onDelete(id, owner)} />
@@ -130,7 +130,9 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
               <button type="button" onClick={list.load}>重试</button>
             </div>)}
           {projects.filter !== "all" && projects.loaded && !projects.error && !visible.length &&
-            <p className="history-status">暂无{projects.filter === "windows" ? "本机" : "云端"}项目</p>}
+            <p className="history-status">{projects.filter === "sandbox" && cloudState === "guest"
+              ? <>登录后才能查看云端项目。<button onClick={() => requestLogin("project")}>登录云端</button></>
+              : <>暂无{projects.filter === "windows" ? sourceNames.local : sourceNames.cloud}项目</>}</p>}
           {visible.map(({ project, owner }) => {
             const key = owner.account.scope + ":" + project.id
             const open = expanded.has(key)
@@ -160,8 +162,10 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
             <LocationFilterMenu target="普通聊天" filter={chatFilter} setFilter={setChatFilter} />
           </div>
           {!groups.has(null) && !history.error && <p className="history-status">
-            {history.loading ? "正在读取历史…" : chatFilter === "all" ? "还没有普通聊天" :
-              chatFilter === "windows" ? "暂无本机聊天" : "暂无云端聊天"}
+            {chatFilter === "sandbox" && cloudState === "guest"
+              ? <>登录后才能查看云端聊天。<button onClick={() => requestLogin("link")}>登录云端</button></>
+              : history.loading ? "正在读取历史…" : chatFilter === "all" ? "还没有普通聊天" :
+              chatFilter === "windows" ? "暂无本地聊天" : "暂无云端聊天"}
           </p>}
           {historyRows(groups.get(null))}
         </section>
@@ -187,7 +191,7 @@ export function ChatShell({
   const [chatFilter, setChatFilter] = useState<ProjectFilter>("all")
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
-  const title = history.sessions.find(session => session.session_id === activeId)?.title
+  const title = activeId ? history.sessions.find(session => session.session_id === activeId)?.title : project?.name
   const [fileHandle] = useState(() => Dialog.createHandle<FileTarget>())
   const [fileRefresh, setFileRefresh] = useState(0)
   const files = {

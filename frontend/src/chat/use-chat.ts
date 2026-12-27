@@ -52,8 +52,10 @@ export function useChat(
     // 设置页和普通聊天首页的两个 ID 都为 null，但仍须离开设置页。
     if (!from.settings && from.id === session && from.workspaceId === project) return
     route.current = { ...from, id: session, workspaceId: project, settings: false }
-    void from.navigate(chatPath(project, session, source), { replace })
-  }, [source])
+    void from.navigate(chatPath(project, session), {
+      replace, state: project || session ? { accountScope: scope } : null,
+    })
+  }, [scope])
   const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [read, setRead] = useState<{ id: string; status: DetailStatus } | null>(null)
   const detailStatus = id ? (read?.id === id ? read.status : "loading") : "ready"
@@ -65,7 +67,7 @@ export function useChat(
   const selected = detail?.session_id === id ? detail : null
   // 同一聊天可以被拼进错误的项目地址。先比较服务端的实际归属，再展示正文或订阅事件。
   const correctPath = selected && (selected.workspace_id ?? null) !== workspaceId
-    ? chatPath(selected.workspace_id ?? null, selected.session_id, source) : null
+    ? chatPath(selected.workspace_id ?? null, selected.session_id) : null
   const visible = correctPath ? null : selected
   const compactPending = visible?.compaction_status === "queued" || visible?.compaction_status === "running"
   const needsStream = !!visible && detailStatus === "ready"

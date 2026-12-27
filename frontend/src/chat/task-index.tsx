@@ -71,8 +71,8 @@ export function TaskIndex({ close }: { close: () => void }) {
       return <li key={account.scope + ":" + task.id}>
         <button type="button" className="task-row-open" onClick={() => {
           close()
-          void navigate(chatPath(task.workspace_id, task.session_id, account.source), {
-            state: { taskId: task.id, taskScope: account.scope },
+          void navigate(chatPath(task.workspace_id, task.session_id), {
+            state: { taskId: task.id, accountScope: account.scope },
           })
         }}>
           <span className="task-location"><Icon aria-hidden="true" /></span>

@@ -1,10 +1,10 @@
-import type { ApiClient, Source } from "@/api/client"
+import { sourceNames, type ApiClient, type Source } from "@/api/client"
 import { createContext, useContext } from "react"
 import type { Effort } from "@/models/effort"
 
 export const DEFAULT_AVATAR_URL = "/avatars/default.svg"
 
-export const executionNames = { sandbox: "云端沙箱", windows: "本机 Windows" }
+export const executionNames = { sandbox: "云端沙箱", windows: sourceNames.local }
 export type ExecutionEnvironment = keyof typeof executionNames
 
 export interface Account {
@@ -29,12 +29,15 @@ export interface AccountSession {
 
 export const Session = createContext<AccountSession | null>(null)
 
+export type LoginReason = "account" | "chat" | "project" | "link" | "preference"
+
 export const Connections = createContext<{
   primary: AccountSession
   secondary: AccountSession | null
   active: Source
   cloudState: "unconfigured" | "loading" | "offline" | "guest" | "online"
   refreshCloud: () => Promise<void>
+  requestLogin: (reason: LoginReason) => void
   defaultSource: Source
   setDefault: (source: Source) => void
 } | null>(null)

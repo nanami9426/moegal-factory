@@ -1,6 +1,4 @@
-import { pagePath, type Source } from "@/api/client"
-
-export function chatPath(workspaceId: string | null, sessionId: string | null, source: Source) {
+export function chatPath(workspaceId: string | null, sessionId: string | null) {
   const project = workspaceId ? "/g/" + encodeURIComponent(workspaceId) : ""
-  return pagePath(source, sessionId ? project + "/c/" + encodeURIComponent(sessionId) : project || "/")
+  return sessionId ? project + "/c/" + encodeURIComponent(sessionId) : project || "/"
 }

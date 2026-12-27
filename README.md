@@ -18,7 +18,7 @@
 
 在 WSL 或 Linux 中运行 `python3 deploy.py harness init --mode cloud`。为 `harness.cloud.toml` 配置独立的 PostgreSQL 15+ 数据库、云端模型和 [Filesystem](filesystem_service/README.md)。需要执行命令时启用 [Sandbox](sandbox_service/README.md)。运行 `python3 deploy.py harness start --mode cloud`。
 
-本机 `[runtime]` 的 `cloud_url` 填云端 Harness 地址，WSL 联调可填 `"http://127.0.0.1:5100"`。重启本机服务，点左下角头像，选择「登录云端」登录或注册。项目、最近聊天和后台任务可以一起查看。新聊天上传附件前即可选位置，已有聊天和项目固定归属。退出云端账号后本机仍可用。
+本机 `[runtime]` 的 `cloud_url` 填云端 Harness 地址，WSL 联调可填 `"http://127.0.0.1:5100"`。重启本机服务，在新建普通聊天时点右上角的位置选择器，选择「云端沙箱」后按提示登录或注册。项目、最近聊天和后台任务可以一起查看。首页 `/` 的选择与「设置 → 执行环境」同步。已有聊天和项目固定归属。退出云端账号后本机仍可用。
 
 - [部署、双库配置与验证](docs/operations/deployment.md) · [系统架构](docs/architecture.md) · [API 文档](http://127.0.0.1:5000/docs)
 - [新建聊天与设置默认位置](docs/frontend/chat.md#选择执行环境) · [项目和文件面板](docs/frontend/projects.md) · [跨会话任务](docs/frontend/tasks.md)

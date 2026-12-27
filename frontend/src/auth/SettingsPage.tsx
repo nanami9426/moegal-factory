@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import { ArrowLeft, Boxes, SquareTerminal, UserRound } from "lucide-react"
 import { NavLink, useLocation } from "react-router"
 import { useAccount } from "./session"
-import { pagePath, sourceNames } from "@/api/client"
+import { sourceNames } from "@/api/client"
 import "./settings.css"
 
 interface SettingsProps {
@@ -23,13 +23,13 @@ export function SettingsPage({ onReturnToChat, children }: SettingsProps) {
           <span>{source === "legacy" ? "设置" : sourceNames[source] + "设置"}</span>
         </header>
         <nav className="settings-nav" aria-label="设置">
-          <NavLink to={pagePath(source, "/settings/profile")} replace state={state}>
+          <NavLink to="/settings/profile" replace state={state}>
             <UserRound aria-hidden="true" />个人资料
           </NavLink>
-          <NavLink to={pagePath(source, "/settings/models")} replace state={state}>
+          <NavLink to="/settings/models" replace state={state}>
             <Boxes aria-hidden="true" />模型
           </NavLink>
-          <NavLink to={pagePath(source, "/settings/execution")} replace state={state}>
+          <NavLink to="/settings/execution" replace state={state}>
             <SquareTerminal aria-hidden="true" />执行环境
           </NavLink>
         </nav>

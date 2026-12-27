@@ -22,7 +22,6 @@
 .create-project:hover { background: #eae6e6; }
 .project-disclosure:focus-visible, .create-project:focus-visible, .project-action:focus-visible { outline-offset: -2px; }
 .project-chats { margin-inline-start: 1.15rem; padding-inline-start: .35rem; border-inline-start: 1px solid #dcd6dd; }
-button.project-choice { max-width: min(16rem, 40%); }
 .project-name, .project-environment { margin-top: 1rem; font-size: .88rem; }
 .project-name { display: grid; gap: .5rem; }
 .project-name input { width: 100%; border: 1px solid #cfc6d1; border-radius: .55rem; padding: .6rem .7rem; }

@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useParams } from "react-router"
 import { NotFound } from "@/not-found"
 import { ProfilePage } from "@/auth/ProfilePage"
 import { ExecutionNotice, ExecutionSettings } from "@/auth/ExecutionSettings"
-import { pagePath, fixedLocation, type Source } from "@/api/client"
+import { fixedLocation, type Source } from "@/api/client"
 import { ChatLibraries, useLibraries } from "./libraries"
 import { useAccount, useConnections } from "@/auth/session"
 
@@ -23,7 +23,6 @@ import { ModelSelector } from "@/models/model-selector"
 import { ModelSettings } from "@/models/model-settings"
 import { ChatModelLabel, supportsImages } from "@/models/use-model-catalog"
 import { Monogram } from "@/components/monogram"
-import { ProjectPicker } from "@/workspaces/projects"
 
 type SettingsTab = "profile" | "models" | "execution"
 
@@ -50,7 +49,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
   settings?: SettingsTab
 }) {
   const { scope, source } = useAccount()
-  const { defaultSource } = useConnections()
+  const { defaultSource, cloudState, refreshCloud, requestLogin } = useConnections()
   const { libraries, current: { environment, projects, chat } } = useLibraries()
   const location = useLocation()
   const navigate = useNavigate()
@@ -98,10 +97,15 @@ function ChatView({ workspaceId, sessionId, settings }: {
 
   function startOver(workspaceId: string | null, target: Source = workspaceId ? source : defaultSource) {
     const destination = libraries.find(item => item.account.source === target)
-    if (!destination) { void navigate(pagePath(target)); return }
+    if (!destination) {
+      if (target === "cloud" && cloudState === "guest") requestLogin("chat")
+      if (target === "cloud" && cloudState === "offline") void refreshCloud()
+      return
+    }
     destination.chat.newChat(workspaceId, {
       keepDraft: target !== source || (workspaceId === null && chat.sessionId !== null)
-        || (source !== "legacy" && (workspaceId !== chat.workspaceId || !!chat.sessionId)),
+        || (source !== "legacy" && (workspaceId !== chat.workspaceId || !!chat.sessionId))
+        || (showWelcome && !!chat.workspaceId && !!workspaceId && workspaceId !== chat.workspaceId),
     })
     inputRef.current?.focus()
   }
@@ -112,13 +116,13 @@ function ChatView({ workspaceId, sessionId, settings }: {
   }
 
   function openSettings(tab: SettingsTab = "profile"): void {
-    if (!settings) void navigate(pagePath(source, `/settings/${tab}`), { state: { settingsFromAccount: scope } })
+    if (!settings) void navigate(`/settings/${tab}`, { state: { accountScope: scope, settingsFromAccount: scope } })
   }
 
   function returnToChat(): void {
     // 子页之间替换历史记录，确保返回原聊天。直接访问设置或换号后回首页。
     if (location.state?.settingsFromAccount === scope) void navigate(-1)
-    else void navigate(pagePath(source), { replace: true })
+    else void navigate("/", { replace: true })
   }
 
   function projectCreated(id: string, target: Source) {
@@ -128,13 +132,13 @@ function ChatView({ workspaceId, sessionId, settings }: {
 
   const lastTurn = chat.turns.at(-1)
   const tasks = [...chat.turns.flatMap(turn => turn.tasks ?? []), ...chat.unattachedTasks]
-  const targetTask = location.state?.taskScope === scope ? location.state.taskId : undefined
+  const targetTask = location.state?.accountScope === scope ? location.state.taskId : undefined
   const readyTask = targetTask && tasks.some(task => task.id === targetTask)
   useEffect(() => {
     if (!readyTask) return
     showTask(targetTask)
-    void navigate(location.pathname, { replace: true, state: null })
-  }, [readyTask, targetTask, navigate, location.pathname])
+    void navigate(location.pathname, { replace: true, state: { accountScope: scope } })
+  }, [readyTask, targetTask, navigate, location.pathname, scope])
   const selected = tasks.find(t => t.id === selectedId)
   const actionTask = tasks.find(t => t.id === action?.id)
   const taskStates = tasks.map(task => task.id + task.state)
@@ -159,7 +163,7 @@ function ChatView({ workspaceId, sessionId, settings }: {
   if (chat.detailStatus === "missing") return <NotFound message="找不到这段聊天" />
   if (chat.detailStatus === "deleted") return <NotFound message="这段聊天已删除" />
   if (chat.correctPath) {
-    const message = chat.correctPath.startsWith(pagePath(source, "/c/")) ? "这段聊天是普通聊天"
+    const message = chat.correctPath.startsWith("/c/") ? "这段聊天是普通聊天"
       : workspaceId ? "链接中的项目 ID 与聊天不匹配" : "链接缺少聊天所属的项目 ID"
     return <NotFound message={message} correctPath={chat.correctPath} />
   }
@@ -171,8 +175,8 @@ function ChatView({ workspaceId, sessionId, settings }: {
 
   return (
     <ChatShell {...shellProps}
-      executionNotice={<ExecutionNotice preferences={environment} project={!!chat.workspaceId} session={!!chat.sessionId}
-        environment={activeEnvironment} open={() => openSettings("execution")} />}
+      executionNotice={<ExecutionNotice preferences={environment} project={!!chat.workspaceId} newChat={showWelcome}
+        environment={fixedLocation[source] ?? activeEnvironment} />}
       traceButton={chat.sessionId && chat.verified && <button type="button" className="rail-icon" ref={traceTrigger}
         aria-label="对话轨迹" title="对话轨迹" aria-expanded={traceSession === chat.sessionId}
         onClick={() => { setSelectedId(null); setTraceSession(traceSession === chat.sessionId ? null : chat.sessionId) }}><ListTree /></button>}
@@ -250,7 +254,6 @@ function ChatView({ workspaceId, sessionId, settings }: {
             contextUsage={chat.sessionId && <ContextUsageIndicator key={chat.sessionId} usage={chat.contextUsage}
               lastCompaction={chat.lastCompaction} selectedModelId={chat.selectedModel?.id} />}
           >
-            {showWelcome && <ProjectPicker selected={chat.workspaceId} />}
             <ModelSelector
               selected={chat.selectedModel} models={visibleModels} loading={loading}
               disabled={pickerDisabled} savingEffort={chat.savingEffort}

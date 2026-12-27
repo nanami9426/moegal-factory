@@ -12,6 +12,7 @@ const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "num
 const shortTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
 
 interface HistoryRowProps {
+  scope: string
   source: Source
   session: SessionSummary
   active: boolean
@@ -20,7 +21,7 @@ interface HistoryRowProps {
   onDelete: (id: string) => Promise<void>
 }
 
-export function HistoryRow({ session, source, active, onSelect, onDelete, onRename }: HistoryRowProps) {
+export function HistoryRow({ session, scope, source, active, onSelect, onDelete, onRename }: HistoryRowProps) {
   const [original, setOriginal] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -81,12 +82,13 @@ export function HistoryRow({ session, source, active, onSelect, onDelete, onRena
 
   return (
     <div className="history-entry" role="group" aria-label={session.title}>
-      <Link to={chatPath(session.workspace_id ?? null, session.session_id, source)} className="history-row"
+      <Link to={chatPath(session.workspace_id ?? null, session.session_id)} state={{ accountScope: scope }} replace={active}
+        className="history-row"
         title={session.title} aria-label={session.title} aria-current={active ? "page" : undefined}
         aria-description={source !== "legacy" ? sourceNames[source] : undefined}
         onClick={event => { if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) onSelect?.() }}>
         {source !== "legacy" && !session.workspace_id && (source === "local"
-          ? <Monitor className="history-source" aria-label="本机" /> : <Cloud className="history-source" aria-label="云端" />)}
+          ? <Monitor className="history-source" aria-label={sourceNames.local} /> : <Cloud className="history-source" aria-label="云端" />)}
         <span>{session.title}</span><time dateTime={session.updated_at}>{formatted}</time>
       </Link>
       <DropdownMenu onOpenChangeComplete={open => {

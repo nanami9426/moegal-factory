@@ -477,7 +477,7 @@ test("creates a project, saves a file through the model, and reopens a project s
   const dialog = page.getByRole("dialog", { name: "创建项目" })
   await dialog.getByLabel("项目名称").fill("夏日车站")
   await dialog.getByRole("button", { name: "创建", exact: true }).click()
-  const projectChoice = page.getByRole("button", { name: "选择项目，当前为 夏日车站" })
+  const projectChoice = page.locator(".masthead").getByText("夏日车站", { exact: true })
   await expect(projectChoice).toBeVisible()
   await expect(input).toBeFocused()
   await expect(input).toHaveValue("保存角色设定")
@@ -492,7 +492,7 @@ test("creates a project, saves a file through the model, and reopens a project s
   await expect(panel.getByLabel("文件正文")).toHaveText("小夏是一名动画师。")
   await panel.getByRole("button", { name: "关闭项目文件" }).click()
   await page.getByRole("button", { name: "新对话", exact: true }).click()
-  await expect(page.getByRole("button", { name: "选择项目，当前为 普通聊天" })).toBeVisible()
+  await expect(page.locator(".masthead .thread-title")).toHaveText("新对话")
   await expect(page.getByRole("button", { name: "查看项目文件" })).toHaveCount(0)
   await input.fill("普通聊天的草稿")
   await page.getByRole("link", { name: "海边的夏天" }).click()
@@ -512,7 +512,7 @@ test("creates a project, saves a file through the model, and reopens a project s
   await page.getByRole("menuitem", { name: "移除项目" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "永久删除" }).click()
   for (const tab of [page, other]) {
-    await expect(tab.getByRole("button", { name: "选择项目，当前为 普通聊天" })).toBeVisible()
+    await expect(tab.locator(".masthead .thread-title")).toHaveText("新对话")
     await expect(tab.getByRole("button", { name: "夏日车站", exact: true })).toHaveCount(0)
     await expect(tab.getByRole("button", { name: "查看项目文件" })).toHaveCount(0)
   }
