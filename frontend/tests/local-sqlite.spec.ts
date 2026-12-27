@@ -20,15 +20,22 @@ test("uses an isolated SQLite workspace with no cloud service or outbound connec
   await expect(page).toHaveURL(/\/g\//)
   await page.getByRole("textbox", { name: "消息" }).fill("保存角色设定")
   await page.getByRole("button", { name: "发送消息", exact: true }).click()
-  await expect(page.locator(".markdown")).toHaveText("已保存角色设定")
-  const thinking = page.getByRole("button", { name: "思考过程" })
-  const expected = "先整理角色设定。\n\n核对写入结果。"
-  await thinking.click()
-  await expect(page.locator(".thinking-text")).toHaveText(expected)
+  const checkReply = async (): Promise<void> => {
+    const reply = page.locator(".assistant-message")
+    const thinking = reply.getByRole("button", { name: "思考过程" })
+    await expect(reply.locator(".thinking-toggle, .tool-activity, .markdown")).toHaveText([
+      "思考过程", /write_file/, "思考过程", "已保存角色设定",
+    ])
+    await thinking.first().click()
+    await expect(reply.locator(".thinking-text:visible")).toHaveText(["先整理角色设定。"])
+    await thinking.last().click()
+    await expect(reply.locator(".thinking-text:visible")).toHaveText(["先整理角色设定。", "核对写入结果。"])
+    await thinking.first().click()
+    await expect(reply.locator(".thinking-text:visible")).toHaveText(["核对写入结果。"])
+  }
+  await checkReply()
   await page.reload()
-  await expect(page.locator(".markdown")).toHaveText("已保存角色设定")
-  await thinking.click()
-  await expect(page.locator(".thinking-text")).toHaveText(expected)
+  await checkReply()
   await page.getByRole("button", { name: "查看项目文件" }).click()
   await page.getByRole("button", { name: "角色", exact: true }).click()
   await page.getByRole("button", { name: "主角.md" }).click()

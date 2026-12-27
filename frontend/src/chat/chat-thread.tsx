@@ -1,8 +1,8 @@
 import { Fragment, lazy, Suspense, useContext, useEffect, useId, useState } from "react"
-import { ChevronRight, Download, FileText } from "lucide-react"
+import { ChevronRight, Download, FileText, Wrench } from "lucide-react"
 
 import { useAccount } from "@/auth/session"
-import { sessionPath, type BackgroundTask, type Turn, type UploadRef } from "./session"
+import { sessionPath, type BackgroundTask, type TimelineItem, type Turn, type UploadRef } from "./session"
 import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
 import { FilePreview } from "@/workspaces/file-preview"
 import { ChatModelLabel, type ModelOption } from "@/models/use-model-catalog"
@@ -32,7 +32,7 @@ interface ThreadProps {
   canRetry: boolean
 }
 
-function ReplyProgress({ since }: { since?: string | null }) {
+function ReplyProgress({ since, thinking = !!since }: { since?: string | null; thinking?: boolean }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!since) return
@@ -44,29 +44,47 @@ function ReplyProgress({ since }: { since?: string | null }) {
   return (
     <span className="thinking">
       <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-      {since ? "正在思考" : "正在回复"}
+      {thinking ? "正在思考" : "正在回复"}
       {since && <span aria-hidden="true">{Math.max(0, Math.floor((now - Date.parse(since)) / 1000))} 秒</span>}
     </span>
   )
 }
 
-function ThinkingProcess({ turn }: { turn: Turn }) {
+function ThinkingProcess({ text, since, waiting }: {
+  text?: string; since?: string | null; waiting: boolean
+}) {
   const contentId = useId()
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
-  const waiting = turn.status === "streaming" && !turn.assistant && !turn.executions?.length
-    && !turn.tasks?.length && !turn.web_cards?.length
-  if (!turn.thinking?.trim()) {
-    return waiting ? <div role="status"><ReplyProgress since={turn.thinking_started_at} /></div> : null
+  if (!text?.trim()) {
+    return waiting ? <div role="status"><ReplyProgress since={since} /></div> : null
   }
   const expanded = userExpanded ?? waiting
   return (
     <div>
       <button type="button" className="thinking-toggle" aria-expanded={expanded} aria-controls={contentId}
         onClick={() => setUserExpanded(!expanded)}>
-        {waiting ? <ReplyProgress since={turn.thinking_started_at} /> : "思考过程"}
+        {waiting ? <ReplyProgress thinking since={since} /> : "思考过程"}
         <ChevronRight aria-hidden="true" />
       </button>
-      <div className="thinking-text" id={contentId} hidden={!expanded}>{expanded && turn.thinking}</div>
+      <div className="thinking-text" id={contentId} hidden={!expanded}>{expanded && text}</div>
+    </div>
+  )
+}
+
+const toolLabels = new Map([
+  ["list_directory", "查看目录"], ["file_info", "查看文件信息"], ["read_file", "读取文件"],
+  ["read_binary", "读取二进制文件"], ["write_file", "写入文件"], ["manage_file", "管理文件"],
+  ["list_uploads", "查看附件"], ["read_upload", "读取附件"], ["list_images", "查看图片列表"],
+  ["read_image", "读取图片"], ["delete_memory_file", "删除记忆文件"], ["list_tasks", "查看任务"],
+  ["get_task_result", "查看任务结果"], ["search_tasks", "搜索任务"], ["cancel_task", "请求结束任务"],
+])
+
+function ToolActivity({ name }: { name: string }) {
+  return (
+    <div className="tool-activity">
+      <Wrench className="command-icon" aria-hidden="true" />
+      <span>{toolLabels.get(name) ?? "调用工具"}</span>
+      <code>{name}</code>
     </div>
   )
 }
@@ -85,40 +103,63 @@ function TurnContent({ turn, onShow }: {
   const commands = turn.executions ?? []
   const tasks = turn.tasks ?? []
   const web = turn.web_cards ?? []
-  const order = turn.activity ?? []
+  const timeline = turn.timeline?.length ? turn.timeline : null
+  const order = timeline ?? turn.activity ?? []
   const byId = new Map(commands.map(card => [card.id, card]))
   const tasksById = new Map(tasks.map(task => [task.id, task]))
   const webById = new Map(web.map(card => [card.id, card]))
-  // Older interrupted turns may have cards without a saved position.
-  const placed = new Set(order.map(item => item.id))
-  const items = [...order,
-    ...commands.filter(card => !placed.has(card.id)).map(card => ({ kind: "command", id: card.id, preamble: card.preamble })),
-    ...tasks.filter(task => !placed.has(task.id)).map(task => ({ kind: "task", id: task.id, preamble: "" }))]
+  // 中断的旧轮次可能有未记录位置的卡片。新时间线中的文字已包含原有卡片前言。
+  const placed = new Set(order.flatMap(item => "id" in item ? [item.id] : []))
+  const items: (TimelineItem & { preamble?: string | null })[] = [...order]
+  for (const { id, preamble } of commands) {
+    if (!placed.has(id)) items.push({ kind: "command", id, preamble })
+  }
+  for (const { id } of tasks) if (!placed.has(id)) items.push({ kind: "task", id })
+  for (const { id } of web) if (!placed.has(id)) items.push({ kind: "web", id })
   const legacyPartial = !order.length && turn.status === "failed" && commands.length > 0
     && commands.every(card => card.preamble == null)
+  const streaming = turn.status === "streaming"
+  const last = items.at(-1)
+  const List = timeline ? "ol" : "ul"
   return (
     <>
+      {!timeline && <ThinkingProcess key={turn.attempt ?? 1} text={turn.thinking} since={turn.thinking_started_at}
+        waiting={streaming && !turn.assistant && !items.length} />}
       {legacyPartial && turn.assistant && <ReplyText text={turn.assistant} />}
       {items.length > 0 && (
-        <ul className="command-list" aria-label={web.length ? "工具调用记录" : "命令执行记录"}>
-          {items.map(item => {
+        <List className={timeline ? "reply-timeline" : "command-list"}
+          aria-label={timeline ? "回复过程" : web.length ? "工具调用记录" : "命令执行记录"}>
+          {items.map((item, index) => {
+            const active = streaming && index === items.length - 1
+            if (item.kind === "thinking") {
+              return <li key={`thinking-${turn.attempt ?? 1}-${index}`}>
+                <ThinkingProcess text={item.text} since={item.started_at} waiting={active} />
+              </li>
+            }
+            if (item.kind === "text") {
+              return <li key={"text-" + index}><ReplyText text={item.text} streaming={active} /></li>
+            }
+            if (item.kind === "tool") {
+              return <li key={"tool-" + index}><ToolActivity name={item.name} /></li>
+            }
             const command = item.kind === "command" ? byId.get(item.id) : undefined
             const task = item.kind === "task" ? tasksById.get(item.id) : undefined
             const page = item.kind === "web" ? webById.get(item.id) : undefined
             return <li key={item.kind + item.id}>
-              {item.preamble && <ReplyText text={item.preamble} />}
+              {!timeline && item.preamble && <ReplyText text={item.preamble} />}
               {command && <CommandActivity execution={command} />}
               {task && <TaskActivity task={task} onShow={onShow} />}
               {page && <WebActivity card={page} />}
             </li>
           })}
-        </ul>
+        </List>
       )}
-      {turn.status === "streaming" && !turn.assistant && items.at(-1)?.kind === "command" && commands.at(-1)?.status !== "running"
+      {streaming && !turn.assistant && last?.kind === "command" && byId.get(last.id)?.status !== "running"
         && <div className="thinking" role="status">正在根据命令结果回答…</div>}
-      {turn.status === "streaming" && !turn.assistant && items.at(-1)?.kind === "web" && !web.some(c => c.status === "running")
+      {streaming && !turn.assistant && last?.kind === "web" && !web.some(c => c.status === "running")
         && <div className="thinking" role="status">正在整理网页资料…</div>}
-      {!legacyPartial && turn.assistant && <ReplyText text={turn.assistant} streaming={turn.status === "streaming"} />}
+      {streaming && last?.kind === "tool" && <div role="status"><ReplyProgress /></div>}
+      {!timeline && !legacyPartial && turn.assistant && <ReplyText text={turn.assistant} streaming={streaming} />}
       {turn.assistant && <CopyButton label="复制回答" text={turn.assistant} />}
     </>
   )
@@ -207,7 +248,6 @@ export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unatt
                     <span className="reply-model">{replyModelLabel(turn.model, label(turn.model))}{turn.task_update && " | 任务更新"}</span>
                   </div>
                   <MessageContent>
-                    <ThinkingProcess key={turn.attempt ?? 1} turn={turn} />
                     <TurnContent turn={turn} onShow={onShowTask} />
                     {turn.status === "completed" && (
                       turn.waiting_task_ids?.some(id => activeTaskIds.has(id)) ||

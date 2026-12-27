@@ -662,6 +662,49 @@ test("opens a saved command result after reload", async ({ page, history }) => {
   }
 })
 
+test("streams the next thought after the command without repeating its preamble", async ({ page, history }) => {
+  const session = history.save("验证项目", "")
+  const turn = session.turns[0]
+  const preamble = "先运行测试。"
+  turn.status = "streaming"
+  turn.thinking = "检查项目。"
+  turn.executions = [{ id: "cmd", command: "pytest", preamble, status: "completed",
+    stdout: "8 passed", stderr: "", exit_code: 0, truncated: false }]
+  turn.activity = [{ kind: "command", id: "cmd", preamble }]
+  turn.timeline = [
+    { kind: "thinking", text: turn.thinking }, { kind: "text", text: preamble }, { kind: "command", id: "cmd" },
+  ]
+  // 分步发送事件，避免关闭模拟事件流触发的重读掩盖增量更新。
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: class {
+      onmessage?: (event: MessageEvent) => void
+      receive = (event: Event): void => this.onmessage?.(event as MessageEvent)
+      constructor() { window.addEventListener("test:reply", this.receive) }
+      close(): void { window.removeEventListener("test:reply", this.receive) }
+    } })
+  })
+  const send = (event: object): Promise<void> => page.evaluate(data => {
+    window.dispatchEvent(new MessageEvent("test:reply", { data }))
+  }, JSON.stringify(event))
+  await page.goto("/c/" + session.session_id)
+  const reply = page.locator(".assistant-message")
+  const thoughts = reply.locator(".thinking-text:visible")
+  await reply.getByRole("button", { name: "思考过程" }).click()
+  turn.timeline.push({ kind: "thinking", text: "查看", started_at: new Date().toISOString() })
+  turn.thinking += "\n\n查看"
+  await send({ type: "snapshot", session })
+  await expect(thoughts).toHaveText(["检查项目。", "查看"])
+  await send({ type: "thinking_delta", turn_id: turn.id, text: "结果。" })
+  await expect(thoughts).toHaveText(["检查项目。", "查看结果。"])
+  await send({ type: "delta", turn_id: turn.id, text: "通过。" })
+  await expect(reply.locator(".thinking-toggle, .markdown, .command-preview")).toHaveText([
+    "思考过程", preamble, "运行测试", "思考过程", "通过。",
+  ])
+  await expect(thoughts).toHaveText(["检查项目。"])
+  await reply.getByRole("button", { name: "思考过程" }).last().click()
+  await expect(thoughts).toHaveText(["检查项目。", "查看结果。"])
+})
+
 test("keeps a command open as its running snapshot completes", async ({ page, history }) => {
   const session = history.save("检查项目", "")
   const turn = session.turns[0]

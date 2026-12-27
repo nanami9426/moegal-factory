@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
@@ -19,6 +20,8 @@ from .store import SessionDeleted
 
 UNKNOWN_RESULT = "没有确认的执行结果。请核对实际状态，不要重复执行此操作。"
 MUTATING_TOOLS = {"run_command", "submit_command", "cancel_task", "write_file", "manage_file", "delete_memory_file"}
+# 卡片可能从并行的工具协程中登记，不能用“最后一次调用”推断归属。
+current_tool_call: ContextVar[str | None] = ContextVar("current_tool_call", default=None)
 
 
 def may_change_state(tool: str) -> bool:
@@ -172,6 +175,10 @@ class RecoveryEffects(AbstractCapability):
             result = {"status": "interrupted", "error": UNKNOWN_RESULT}
             await self.store.tool_return(call, result)
             return result
-        result = await handler(args)
+        token = current_tool_call.set(call.tool_call_id)
+        try:
+            result = await handler(args)
+        finally:
+            current_tool_call.reset(token)
         await self.store.tool_return(call, result)
         return result

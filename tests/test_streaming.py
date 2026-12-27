@@ -4,20 +4,65 @@ import socket
 import unittest
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from unittest.mock import patch
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 import uvicorn
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage, ModelRequest, ModelResponse, TextPart, ThinkingPart, ToolCallPart, ToolReturnPart, UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, DeltaThinkingPart, DeltaToolCall, FunctionModel
 
-from moegal_factory.models.selection import select_model
-from moegal_factory.chat.stops import UserStopEvent
-from tests.services import sign_in, test_services
 from moegal_factory.app import app
+from moegal_factory.chat.history import restore_timeline
+from moegal_factory.chat.schemas import Turn
+from moegal_factory.chat.stops import UserStopEvent
+from moegal_factory.harness.web import DeepSeekWeb
+from moegal_factory.harness.web.client import WebSearchResult
+from moegal_factory.models.catalog import ModelOption
+from moegal_factory.models.selection import select_model
+from tests.services import sign_in, test_services
+
+
+def timeline_parts(turn: dict) -> list[tuple[str, str]]:
+    """提取各步的类型和内容，忽略计时等可选字段。
+
+    Args:
+        turn: 从实时快照或会话详情读取的一个轮次。
+    """
+    fields = {"thinking": "text", "text": "text", "tool": "name"}
+    return [(item["kind"], item[fields.get(item["kind"], "id")]) for item in turn["timeline"]]
+
+
+class TimelineTests(unittest.TestCase):
+    def test_reused_call_ids_and_repeated_task_receipts(self) -> None:
+        """跨步骤复用调用 ID 不会串卡，续答取回同一任务时只展示一次卡片。"""
+        turn = Turn(
+            id="turn", user="提交任务", assistant="已提交。", attempt=2,
+            model=ModelOption(id="test", name="测试"), created_at=datetime.now(UTC),
+        )
+        messages: list[ModelMessage] = []
+        for name, call_id, result in (
+            ("list_uploads", "same", []),
+            ("submit_command", "same", {"id": "first"}),
+            ("submit_command", "retry", {"id": "first"}),
+            ("submit_command", "same", {"id": "second"}),
+        ):
+            messages.append(ModelResponse(parts=[ToolCallPart(name, {}, tool_call_id=call_id)]))
+            messages.append(ModelRequest(parts=[ToolReturnPart(name, result, tool_call_id=call_id)]))
+        messages.append(ModelResponse(parts=[ThinkingPart("核对任务。"), TextPart(turn.assistant)]))
+
+        restore_timeline(turn, messages)
+        self.assertEqual(timeline_parts(turn.model_dump()), [
+            ("tool", "list_uploads"), ("task", "first"),
+            ("tool", "submit_command"), ("task", "second"),
+            ("thinking", "核对任务。"), ("text", "已提交。"),
+        ])
+        self.assertEqual([item.id for item in turn.activity], ["first", "second"])
 
 
 class StreamingTests(unittest.IsolatedAsyncioTestCase):
@@ -186,7 +231,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conflict.status_code, 409)
 
     async def test_thinking_survives_tool_calls_and_reload(self) -> None:
-        """完成快照和重读历史都应保留工具前的思考，即使末次调用只有正文。"""
+        """实时快照、完成快照和重读历史都按实际位置展示工具前后的思考。"""
         async def stream(
             messages: list[ModelMessage],
             _info: AgentInfo,
@@ -199,25 +244,93 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(part, ToolReturnPart)
             if final_thought:
                 yield {0: DeltaThinkingPart(content=final_thought)}
+            ready.set()
+            await release.wait()
             yield "检查完毕。"
 
         self.release_title.set()
         self.enterContext(patch.object(app.state, "agent", Agent(FunctionModel(stream_function=stream))))
         for final_thought, expected in (("核对结果。", "先检查附件。\n\n核对结果。"), ("", "先检查附件。")):
             with self.subTest(final_thought=final_thought):
+                ready, release = asyncio.Event(), asyncio.Event()
+                steps = [("thinking", "先检查附件。"), ("tool", "list_uploads")]
+                if final_thought:
+                    steps.append(("thinking", final_thought))
                 self.session = f"/sessions/{uuid4()}"
                 (await self.client.put(f"{self.session}/turns/{uuid4()}", json=self.body)).raise_for_status()
+                # 正文还没开始时重新订阅，检查已发生的各步不会被合并。
+                await asyncio.wait_for(ready.wait(), 5)
                 async with self.events() as event:
+                    try:
+                        live, = (await event())["session"]["turns"]
+                        self.assertEqual(live["status"], "streaming")
+                        self.assertEqual(timeline_parts(live), steps)
+                    finally:
+                        release.set()
                     while True:
                         update = await event()
                         if update["type"] == "snapshot":
                             turn, = update["session"]["turns"]
                             if turn["status"] != "streaming":
                                 break
+                steps.append(("text", "检查完毕。"))
                 self.assertEqual((turn["status"], turn["assistant"]), ("completed", "检查完毕。"))
+                self.assertEqual(timeline_parts(turn), steps)
                 self.assertEqual(turn["thinking"], expected)
                 saved, = (await self.client.get(self.session)).raise_for_status().json()["turns"]
+                self.assertEqual(timeline_parts(saved), steps)
                 self.assertEqual(saved["thinking"], expected)
+
+    async def test_timeline_keeps_mixed_tools_and_intermediate_text_in_order(self) -> None:
+        """普通工具按名称显示，已有卡片的联网操作只在原位置出现一次。"""
+        async def stream(
+            messages: list[ModelMessage],
+            _info: AgentInfo,
+        ) -> AsyncIterator[str | dict[int, DeltaThinkingPart] | dict[int, DeltaToolCall]]:
+            part = messages[-1].parts[-1]
+            if isinstance(part, UserPromptPart):
+                yield {0: DeltaThinkingPart(content="先检查附件。")}
+                yield {1: DeltaToolCall(name="list_uploads", json_args="{}", tool_call_id="uploads")}
+            elif isinstance(part, ToolReturnPart) and part.tool_name == "list_uploads":
+                yield {0: DeltaThinkingPart(content="附件没有相关信息。")}
+                yield "我再查一下网页。"
+                yield {1: DeltaToolCall(
+                    name="web_search", json_args='{"queries":["demo"]}', tool_call_id="search",
+                )}
+            else:
+                yield {0: DeltaThinkingPart(content="核对搜索结果。")}
+                yield "没有找到资料。"
+
+        searching, release = asyncio.Event(), asyncio.Event()
+
+        async def search(queries: list[str]) -> WebSearchResult:
+            searching.set()
+            await release.wait()
+            return WebSearchResult()
+
+        web = AsyncMock(spec=DeepSeekWeb)
+        web.search.side_effect = search
+        self.enterContext(patch.object(app.state.sessions, "web", web))
+        self.enterContext(patch.object(app.state, "agent", Agent(FunctionModel(stream_function=stream))))
+        self.release_title.set()
+        (await self.client.put(self.submit, json=self.body)).raise_for_status()
+        try:
+            await asyncio.wait_for(searching.wait(), 5)
+            live, = (await self.client.get(self.session)).raise_for_status().json()["turns"]
+            card, = live["web_cards"]
+            self.assertEqual(card["status"], "running")
+            steps = [
+                ("thinking", "先检查附件。"), ("tool", "list_uploads"),
+                ("thinking", "附件没有相关信息。"), ("text", "我再查一下网页。"),
+                ("web", card["id"]),
+            ]
+            self.assertEqual(timeline_parts(live), steps)
+        finally:
+            release.set()
+        (await self.client.get(self.session + "/events")).raise_for_status()
+        saved, = (await self.client.get(self.session)).raise_for_status().json()["turns"]
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual(timeline_parts(saved), [*steps, ("thinking", "核对搜索结果。"), ("text", "没有找到资料。")])
 
     async def test_stop_preserves_partial_reply_and_delivers_notice_only_on_next_user_turn(self):
         self.first_chunk.set()

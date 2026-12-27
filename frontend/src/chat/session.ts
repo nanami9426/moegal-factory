@@ -79,10 +79,19 @@ export function isUpload(value: unknown): value is UploadRef {
     && [f.width, f.height, f.image_index].every(n => n === undefined || (Number.isSafeInteger(n) && n > 0))
 }
 
+type ActivityRef = { kind: "command" | "task" | "web"; id: string }
+
+export type TimelineItem =
+  | { kind: "thinking"; text: string; started_at?: string | null }
+  | { kind: "text"; text: string }
+  | { kind: "tool"; name: string }
+  | ActivityRef
+
 export interface Turn {
   attachments?: UploadRef[]
   created_at?: string
-  activity?: { kind: "command" | "task" | "web"; id: string; preamble: string }[]
+  activity?: (ActivityRef & { preamble: string })[]
+  timeline?: TimelineItem[]
   web_cards?: WebCard[]
   task_update?: boolean
   waiting_for_tasks?: boolean
@@ -178,12 +187,29 @@ export function isSummary(value: unknown): value is SessionSummary {
     && "title_pending" in value && typeof value.title_pending === "boolean"
 }
 
+function isTimelineItem(value: unknown): value is TimelineItem {
+  if (!value || typeof value !== "object" || !("kind" in value)) return false
+  switch (value.kind) {
+    case "thinking":
+      return "text" in value && typeof value.text === "string"
+        && (!("started_at" in value) || value.started_at === null
+          || (typeof value.started_at === "string" && Number.isFinite(Date.parse(value.started_at))))
+    case "text": return "text" in value && typeof value.text === "string"
+    case "tool": return "name" in value && typeof value.name === "string"
+    case "command":
+    case "task":
+    case "web": return "id" in value && typeof value.id === "string"
+    default: return false
+  }
+}
+
 export function isTurn(value: unknown): value is Turn {
   return !!value && typeof value === "object"
     && "id" in value && typeof value.id === "string"
     && "user" in value && typeof value.user === "string"
     && "assistant" in value && typeof value.assistant === "string"
     && (!("thinking" in value) || typeof value.thinking === "string")
+    && (!("timeline" in value) || (Array.isArray(value.timeline) && value.timeline.every(isTimelineItem)))
     && "model" in value && isModelOption(value.model)
     && (!("switched_from" in value) || value.switched_from === null || isModelOption(value.switched_from))
     && (!("status" in value) || ["streaming", "completed", "failed"].includes(String(value.status)))

@@ -21,6 +21,24 @@ function firstTitle(user: string) {
 }
 
 /**
+ * 快照负责划分思考和工具步骤，流式增量只补到当前段，正文可从首个增量开始。
+ * @param turn 正在生成的轮次。
+ * @param field 兼容旧快照的思考或回复字段。
+ * @param text 本次收到的新增文本。
+ */
+function appendDelta(turn: Turn, field: "assistant" | "thinking", text: string): Turn {
+  const next = { ...turn, [field]: (turn[field] ?? "") + text }
+  const timeline = turn.timeline
+  if (!timeline?.length) return next
+  const kind = field === "assistant" ? "text" : "thinking"
+  const last = timeline[timeline.length - 1]
+  next.timeline = last.kind === kind
+    ? [...timeline.slice(0, -1), { ...last, text: last.text + text }]
+    : [...timeline, { kind, text }]
+  return next
+}
+
+/**
  * 管理当前聊天、历史列表和本标签页的草稿及待确认提交。
  * @param projects 项目删除状态，用于清理已被删除项目的聊天。
  * @param workspaceId 当前项目 ID，普通聊天为 null。
@@ -306,7 +324,7 @@ export function useChat(
     },
     onDelta: (sessionId, turnId, field, text) => {
       setDetail(previous => previous?.session_id === sessionId ? { ...previous, turns: previous.turns.map(turn =>
-        turn.id === turnId && turn.status === "streaming" ? { ...turn, [field]: (turn[field] ?? "") + text } : turn,
+        turn.id === turnId && turn.status === "streaming" ? appendDelta(turn, field, text) : turn,
       ) } : previous)
     },
     onDeleted: forgetSession,

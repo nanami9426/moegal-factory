@@ -3,12 +3,16 @@ from datetime import datetime
 from uuid import UUID
 
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage, ModelRequest, ModelResponse, TextPart, ThinkingPart, ToolCallPart, ToolReturnPart, UserPromptPart,
+)
 
 from ..models.context import switched_from
 from ..models.usage import ContextUsage
 from .jobs import TaskEvent
-from .schemas import SessionDetail, SessionSummary, TaskNotice, ToolActivity, Turn
+from .schemas import (
+    CardStep, SessionDetail, SessionSummary, TaskNotice, ThinkingStep, ToolActivity, ToolStep, Turn,
+)
 from .workspace import bound_workspace
 
 
@@ -36,35 +40,83 @@ def session_summary(record: ConversationRecord, live_turns: Mapping[tuple[str, s
                           title_pending=not metadata.get("moegal_manual_title") and (waiting or key in titles))
 
 
-def history_activity(turn: Turn, responses: Sequence[ModelResponse], task_ids: Mapping[str, str]) -> list[ToolActivity]:
-    """Pair persisted calls with their actual cards, keeping the model's part order."""
+def _task_cards(
+    messages: Sequence[ModelMessage],
+    known_tasks: set[str],
+) -> dict[tuple[int, str, str], str]:
+    """按发起调用的响应位置、工具名和调用 ID 关联后台任务。
+
+    Args:
+        messages: 同一轮次内的模型消息，不同响应可能复用调用 ID。
+        known_tasks: 已登记的任务 ID，用于排除普通 MCP 工具返回的业务 ID。
+    """
+    cards: dict[tuple[int, str, str], str] = {}
+    response_index = -1
+    for index, message in enumerate(messages):
+        if isinstance(message, ModelResponse):
+            response_index = index
+            continue
+        for part in message.parts:
+            if not isinstance(part, ToolReturnPart) or not isinstance(part.content, dict):
+                continue
+            job = part.content.get("id")
+            if isinstance(job, str) and (
+                part.tool_name == "submit_command" or (part.tool_name.startswith("mcp_") and job in known_tasks)
+            ):
+                cards[response_index, part.tool_name, part.tool_call_id] = job
+    return cards
+
+
+def restore_timeline(turn: Turn, messages: Sequence[ModelMessage]) -> None:
+    """按模型消息里的原始位置恢复思考、正文和工具，不从合并后的文本猜分段。
+
+    Args:
+        turn: 要填充的轮次，已有的活动记录和卡片仍用于显示详细状态。
+        messages: 本轮已提交的消息，或继续回答时恢复出的执行检查点。
+    """
     remaining = list(turn.executions)
     web_ids = {card.id for card in turn.web_cards}
+    task_ids = _task_cards(messages, {item.id for item in turn.activity if item.kind == "task"})
+    placed_tasks: set[str] = set()
+    turn.timeline = []
     activity = []
     text = []
-    for response in responses:
+    for index, response in enumerate(messages):
+        if not isinstance(response, ModelResponse):
+            continue
         for part in response.parts:
-            if isinstance(part, TextPart):
+            if isinstance(part, ThinkingPart) and part.content:
+                turn.timeline.append(ThinkingStep(text=part.content))
+            elif isinstance(part, TextPart) and part.content:
                 text.append(part.content)
+                turn.append_text_step(part.content)
             elif isinstance(part, ToolCallPart):
+                card = None
+                job = task_ids.get((index, part.tool_name, part.tool_call_id))
                 if part.tool_name == "run_command":
                     command = part.args_as_dict().get("command")
                     card = next((c for c in remaining if c.command == command), None)
-                    if card is None:
-                        continue
+                if card is not None:
                     remaining.remove(card)
                     kind, card_id = "command", card.id
                     if card.preamble is None:
                         card.preamble = "\n\n".join(text)
-                elif part.tool_name == "submit_command" and part.tool_call_id in task_ids:
-                    kind, card_id = "task", task_ids[part.tool_call_id]
+                elif job and job not in placed_tasks:
+                    # 继续回答时重新提交可能取回同一份回执，任务卡片只展示一次。
+                    kind, card_id = "task", job
+                    placed_tasks.add(job)
                 elif part.tool_name in {"web_search", "web_fetch"} and part.tool_call_id in web_ids:
                     kind, card_id = "web", part.tool_call_id
                 else:
+                    turn.timeline.append(ToolStep(name=part.tool_name))
                     continue
+                turn.timeline.append(CardStep(kind=kind, id=card_id))
                 activity.append(ToolActivity(kind=kind, id=card_id, preamble="\n\n".join(text)))
                 text.clear()
-    return activity
+    if not turn.activity:
+        turn.activity = activity
+    # 旧客户端仍可读取纯文本，网页按 timeline 展示各段。
+    turn.thinking = "\n\n".join(step.text for step in turn.timeline if isinstance(step, ThinkingStep))
 
 
 def delivered_task_notices(entries: Sequence[ConversationEntry], turns: Mapping[str, Turn]) -> dict[str, TaskNotice]:
@@ -106,8 +158,7 @@ def session_detail(
     """
     prompts: dict[str, str] = {}
     started: dict[str, datetime] = {}
-    responses: dict[str, list[ModelResponse]] = {}
-    task_ids: dict[str, dict[str, str]] = {}
+    messages: dict[str, list[ModelMessage]] = {}
     turns: dict[str, Turn] = {}
     last_user_model = None
     last_completion = None
@@ -120,29 +171,20 @@ def session_detail(
             if (prompt := user_text(message)) is not None:
                 prompts.setdefault(tid, prompt)
                 started.setdefault(tid, message.timestamp)
-            for part in message.parts:
-                if (isinstance(part, ToolReturnPart) and part.tool_name == "submit_command"
-                        and isinstance(part.content, dict) and isinstance(part.content.get("id"), str)):
-                    task_ids.setdefault(tid, {})[part.tool_call_id] = part.content["id"]
+            messages.setdefault(tid, []).append(message)
         elif isinstance(message, ModelResponse):
             metadata = message.metadata or {}
             tid = metadata.get("moegal_turn_id", message.run_id)
             if tid not in prompts:
                 continue
-            model = metadata.get("moegal_model")
-            if model is None:
-                responses.setdefault(tid, []).append(message)
-            else:
-                steps = responses.pop(tid, [])
-                # 工具调用前后是不同的模型响应，按流式显示的顺序保留整轮思考。
-                thinking = "\n\n".join(text for step in (*steps, message) if (text := step.thinking))
+            messages[tid].append(message)
+            if (model := metadata.get("moegal_model")) is not None:
                 turn = turns[tid] = Turn(
                     execution_environment=metadata.get("moegal_execution_environment", "sandbox"),
                     id=tid, user=prompts.pop(tid), attachments=metadata.get("moegal_uploads", []), task_update=metadata.get("moegal_task_update", False),
                     waiting_for_tasks=metadata.get("moegal_waiting_for_tasks", False),
                     waiting_task_ids=metadata.get("moegal_waiting_task_ids", []),
                     assistant=metadata.get("moegal_reply_prefix", "") + (message.text or ""),
-                    thinking=thinking,
                     executions=metadata.get("moegal_executions", []), activity=metadata.get("moegal_activity", []),
                     web_cards=metadata.get("moegal_web_cards", []),
                     model=model, attempt=metadata.get("moegal_attempt", 1),
@@ -154,14 +196,13 @@ def session_detail(
                 if not turn.task_update:
                     turn.switched_from = switched_from(last_user_model, turn.model)
                     last_user_model = turn.model
-                ids = task_ids.pop(tid, {})
-                if not turn.activity:
-                    turn.activity = history_activity(turn, steps, ids)
+                restore_timeline(turn, messages.pop(tid))
     for tid, value in (record.metadata or {}).get("moegal_turns", {}).items():
         if tid in turns:
             continue  # The result was committed before its pending entry was cleaned up.
         live = live_turns.get((record.conversation_id, tid))
-        turn = live.model_copy() if live else Turn.model_validate(value)
+        # 读取任务状态期间可能有新增量，快照中的分段必须与当时的 SSE 偏移一致。
+        turn = live.model_copy(update={"timeline": live.timeline.copy()}) if live else Turn.model_validate(value)
         if live is None and turn.status == "streaming":
             turn.status, turn.error = "failed", "interrupted"
             turn.interrupt_tools()

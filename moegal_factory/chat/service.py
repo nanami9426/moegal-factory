@@ -16,8 +16,8 @@ from pydantic_ai import Agent, AgentRunResult, Conversation
 from pydantic_ai.conversation_store import ConversationConflict, ConversationRecord
 from pydantic_ai.exceptions import ModelNotFoundError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
-    ModelRequest, OperatorSource, OperatorText, PartDeltaEvent, PartStartEvent,
-    TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta, UserPromptPart,
+    ModelRequest, OperatorSource, OperatorText, PartDeltaEvent, PartEndEvent, PartStartEvent,
+    TextPart, TextPartDelta, ThinkingPart, ThinkingPartDelta, ToolCallPart, UserPromptPart,
 )
 from pydantic_ai_harness.detect_loops import LoopDetectedError
 
@@ -46,13 +46,13 @@ from ..workspaces.client import WorkspaceFiles
 from ..workspaces.uploads import Uploads, UploadScope
 from .events import SessionChanges
 from .jobs import RunJobs, wake_id
-from .history import delivered_task_notices, first_title, session_detail, session_summary
+from .history import delivered_task_notices, first_title, restore_timeline, session_detail, session_summary
 from .schemas import (
-    BackgroundTask, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, SessionSummary,
-    StopReceipt, TaskNotice, ToolActivity, Turn, TurnInput,
+    BackgroundTask, CardStep, ChatRequest, ChatResponse, QueuedMessage, SessionDetail, SessionList, SessionSummary,
+    StopReceipt, TaskNotice, ToolActivity, ToolStep, Turn, TurnInput,
 )
 from .store import ChatStore, SessionDeleted, UnknownSession
-from .recovery import RecoveryStore
+from .recovery import RecoveryStore, current_tool_call
 from .stops import StopContext, begin_stop, clear_waiting, finish_stop, is_stopping, write_stop
 from .workspace import bound_workspace, select_workspace
 from .trajectory import Trajectories
@@ -791,25 +791,39 @@ class Sessions:
                     pending[tid] = turn.model_dump(mode="json")
                     await self.store.update(key, metadata=metadata)
 
+        def add_card(card: CardStep) -> None:
+            """将工具占位行替换为可交互的命令、任务或网页卡片。
+
+            Args:
+                card: 此次工具执行登记的卡片引用。
+            """
+            turn.activity.append(ToolActivity(kind=card.kind, id=card.id, preamble=turn.assistant))
+            turn.assistant = ""
+            call_id = current_tool_call.get()
+            for index in range(len(turn.timeline) - 1, -1, -1):
+                step = turn.timeline[index]
+                if isinstance(step, ToolStep) and call_id and step.call_id == call_id:
+                    turn.timeline[index] = card
+                    return
+            turn.timeline.append(card)
+
         async def task_registered(job_id: str) -> None:
             if not any(item.id == job_id for item in turn.activity):
-                turn.activity.append(ToolActivity(kind="task", id=job_id, preamble=turn.assistant))
-                turn.assistant = ""
+                add_card(CardStep(kind="task", id=job_id))
                 await persist_activity()
 
         async def changed() -> None:
             card = turn.executions[-1]
             if card.status == "running" and card.preamble is None:
-                card.preamble, turn.assistant = turn.assistant, ""
-                turn.activity.append(ToolActivity(kind="command", id=card.id, preamble=card.preamble))
+                card.preamble = turn.assistant
+                add_card(CardStep(kind="command", id=card.id))
             await persist_activity()
 
         async def web_changed(card: WebCard) -> None:
             # 按开始时间插入，异步完成时原地更新，保留穿插的回复和其他工具位置。
             if card.status == "running":
                 turn.web_cards.append(card)
-                turn.activity.append(ToolActivity(kind="web", id=card.id, preamble=turn.assistant))
-                turn.assistant = ""
+                add_card(CardStep(kind="web", id=card.id))
             await persist_activity()
 
         environment = turn.execution_environment
@@ -924,16 +938,18 @@ class Sessions:
                     suffix[-1] = replace(suffix[-1], parts=parts)
                 conversation = replace(base, messages=[*base.messages, *suffix])
                 prompt = None
+                restore_timeline(turn, suffix)
+                self._notify(run.session_id)
                 if run.jobs:
                     await run.jobs.restore(suffix)
             elif turn.executions:
                 return await run.answer_from_commands(turn.user, conversation, turn.id, turn.executions, [])
 
-        boundary = (turn.assistant, turn.thinking, turn.thinking_started_at)
+        boundary = (turn.assistant, turn.thinking, turn.thinking_started_at, turn.timeline.copy())
 
         def remember_boundary() -> None:
             nonlocal boundary
-            boundary = (turn.assistant, turn.thinking, turn.thinking_started_at)
+            boundary = (turn.assistant, turn.thinking, turn.thinking_started_at, turn.timeline.copy())
 
         run.policy.on_boundary = remember_boundary
         empty_retries = 0
@@ -944,18 +960,21 @@ class Sessions:
                     async with run.stream(prompt, conversation, turn.id, toolsets=toolsets) as events:
                         async for event in events:
                             match event:
-                                case PartStartEvent(part=TextPart(content=text)) | PartDeltaEvent(delta=TextPartDelta(content_delta=text)):
+                                case (PartStartEvent(part=TextPart(content=text))
+                                      | PartDeltaEvent(delta=TextPartDelta(content_delta=text))) if text:
                                     turn.assistant += text
+                                    turn.append_text_step(text)
                                     self._notify(run.session_id, snapshot=False)
                                 case (PartStartEvent(part=ThinkingPart(content=text))
-                                      | PartDeltaEvent(delta=ThinkingPartDelta(content_delta=text))) if text is not None:
-                                    first_thought = turn.thinking_started_at is None
-                                    if first_thought:
-                                        turn.thinking_started_at = datetime.now(UTC)
-                                    elif isinstance(event, PartStartEvent):
-                                        turn.thinking += "\n\n"
-                                    turn.thinking += text
-                                    self._notify(run.session_id, snapshot=first_thought)
+                                      | PartDeltaEvent(delta=ThinkingPartDelta(content_delta=text))) if text:
+                                    new_step = turn.append_thinking(
+                                        text, start=isinstance(event, PartStartEvent), now=datetime.now(UTC),
+                                    )
+                                    self._notify(run.session_id, snapshot=new_step)
+                                case PartEndEvent(part=ToolCallPart() as call):
+                                    turn.timeline.append(ToolStep(name=call.tool_name, call_id=call.tool_call_id))
+                                    if turn.thinking:
+                                        self._notify(run.session_id)
                         result = events.result
                     if result is None or result.response.state != "complete" or not result.output.strip():
                         empty_retries += 1
@@ -970,7 +989,7 @@ class Sessions:
                     suffix = await run.recovery.restore()
                     if not suffix:
                         raise
-                    turn.assistant, turn.thinking, turn.thinking_started_at = boundary
+                    turn.assistant, turn.thinking, turn.thinking_started_at, turn.timeline = boundary
                     self._notify(run.session_id)
                     conversation = replace(base, messages=[*base.messages, *suffix])
                     prompt = None
