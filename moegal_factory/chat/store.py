@@ -90,7 +90,7 @@ class ChatStore(StoredConversations):
             deferred_tool_requests=produced.deferred_tool_requests,
             new_message_index=len(base.messages),
         )
-        if context.stats is None:
+        if context.stats is None and not context.staged:
             return await self.save(conversation, scope=scope)
         async with self._pool.acquire() as db, db.transaction():
             store = self.bind(db)
@@ -134,10 +134,12 @@ class ChatStore(StoredConversations):
     async def write_checkpoint(
         db: Connection, key: str, head_id: str, context: ContextCompaction,
     ) -> None:
-        await db.execute("""INSERT INTO moegal_context_checkpoints(session_id,head_id,messages) VALUES($1,$2,$3)
-            ON CONFLICT(session_id) DO UPDATE SET head_id=excluded.head_id,messages=excluded.messages""",
-                         key, head_id, ModelMessagesTypeAdapter.dump_json(context.view).decode())
-        await merge_metadata(db, key, {"moegal_last_compaction": context.stats.model_dump(mode="json")})
+        # 单独卸载图片只提交响应元数据与轨迹，不覆盖既有文字压缩检查点。
+        if context.stats is not None:
+            await db.execute("""INSERT INTO moegal_context_checkpoints(session_id,head_id,messages) VALUES($1,$2,$3)
+                ON CONFLICT(session_id) DO UPDATE SET head_id=excluded.head_id,messages=excluded.messages""",
+                             key, head_id, ModelMessagesTypeAdapter.dump_json(context.view).decode())
+            await merge_metadata(db, key, {"moegal_last_compaction": context.stats.model_dump(mode="json")})
         if context.staged:
             await db.executemany("INSERT INTO moegal_trace_commits VALUES($1,$2) ON CONFLICT DO NOTHING",
                                  [(key, event.header["id"]) for event in context.staged])

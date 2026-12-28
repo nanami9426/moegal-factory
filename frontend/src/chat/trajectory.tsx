@@ -26,6 +26,7 @@ const states: Record<string, string> = {
   cancelled: "已取消", timed_out: "已超时",
 }
 const checkpoints: Record<string, string> = { saved: "检查点已保存", pending: "等待保存", discarded: "检查点未保存" }
+const imageChanges: Record<string, string> = { saved: "图片卸载已保存", pending: "图片卸载等待保存", discarded: "图片卸载未保存" }
 const kinds: Record<string, string> = { user: "输入", model: "模型调用", tool: "工具执行", context: "上下文注入", compaction: "上下文压缩", job: "后台任务结束" }
 const icons = { user: MessageSquare, model: Cpu, tool: Terminal, context: TextQuote, compaction: Minimize2, job: Clock3 }
 
@@ -113,7 +114,7 @@ function Inspector({ path, entry, onTask, onNavigate, navigation }: {
       {entry.protocol && (entry.protocol === "responses" ? " · Responses" : " · Chat Completions")} · {entry.usage
         ? `输入 ${entry.usage.input_tokens ?? "—"} / 输出 ${entry.usage.output_tokens ?? "—"} token` : "用量未记录"}
       {entry.usage?.cache_read_tokens != null && ` · 缓存读取 ${entry.usage.cache_read_tokens} token`}</p>}
-    {entry.checkpoint && <p>{checkpoints[entry.checkpoint]}</p>}
+    {entry.checkpoint && <p>{(entry.kind === "model" ? imageChanges : checkpoints)[entry.checkpoint]}</p>}
     {entry.retry_reason && <Payload label="重试原因" value={entry.retry_reason} open />}
     {!!entry.contexts?.length && <div className="trace-contexts">本次请求使用的上下文
       {entry.contexts.map(ctx => <button type="button" key={ctx.id} className="trace-link"

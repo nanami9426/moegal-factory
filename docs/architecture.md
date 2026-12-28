@@ -86,7 +86,7 @@ Harness 按模型 ID 中的供应商名称选择接口。OpenAI 的请求发往 
 3. Harness 为本轮装配可用工具，每次模型请求前传递任务通知并按需压缩历史。网页轮次保存工具执行边界和结果检查点，无固定模型请求次数上限。模型调用 `write_file` 时，工具经文件客户端把相对路径、正文和预期版本交给项目所在位置的文件接口，写入结果返回模型。项目 Agent 也能按需读写共享记忆，并通过版本校验删除单个记忆文件。[网页文件面板](frontend/projects.md#在文件面板整理素材)和 Agent 通过 Workspace Manager [管理普通文件和目录](backend/filesystem/README.md#文件和目录操作)。项目记忆在面板中只读。[Agent 工具](backend/agent/README.md) · [文件版本校验](backend/filesystem/README.md#两个聊天同时修改怎么办) · [项目记忆](backend/agent/memory.md) · [上下文管理](backend/agent/context.md)
 4. WebUI 订阅 `GET /sessions/{id}/events`。连接和重连先收到会话快照，再按轮次合并思考和正文增量。服务端保存完成的回复并推送更新，浏览器据此恢复历史或继续显示当前输出。[历史组装](../moegal_factory/chat/history.py) · [SSE 输出](../moegal_factory/chat/events.py) · [订阅](../frontend/src/chat/use-session-stream.ts) · [消息展示](../frontend/src/chat/chat-thread.tsx)
 
-发送图片时，Filesystem 保存原件并识别图片格式，Harness 在接纳轮次时按发送顺序编号。会话历史与检查点保存引用；模型请求经过压缩与视觉预算后才从上传区或会话快照读取像素。工作区图片也可通过 `read_image` 进入同一视觉链路，前台沙箱启动后通过该轮容器读取项目或普通聊天工作目录。[多图输入](backend/agent/context.md#图片输入与历史图片) · [上传原件](backend/filesystem/uploads.md)
+发送图片时，文件服务保存原件并识别格式，Harness 在接纳轮次时按发送顺序编号。会话历史与检查点保存引用。正式回复和压缩摘要按各自的消息范围读取图片，使用相同的张数与体积限制。图片超限时按批次把旧图换成文字提示，文字压缩仍由上下文用量独立触发。工具 `read_image` 可在末尾追加一张新图，前台沙箱启动后通过该轮容器读取项目或普通聊天工作目录。[多图输入](backend/agent/context.md#图片输入与历史图片) · [上传原件](backend/filesystem/uploads.md)
 
 ## 命令在哪里执行
 

@@ -167,7 +167,7 @@ class ModelImageTests(IsolatedAsyncioTestCase):
         cap = ImageContext(uploads, scope, scope.key, True, current)
         projected = await cap.prepare_model_request(None, ctx)
         items = projected.messages[0].parts[0].content
-        self.assertEqual(sum(isinstance(item, BinaryContent) for item in items), 24)
+        self.assertEqual(sum(isinstance(item, BinaryContent) for item in items), 18)
         self.assertIsInstance(items[-1], BinaryContent)
         self.assertEqual(len(list(image_items(messages))), 26)
         cap.supports_images = False

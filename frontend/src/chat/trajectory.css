@@ -33,6 +33,12 @@
 .trace-actions a, .trace-actions button { text-decoration: underline; }
 .trace-group { padding: .6rem 0; font-size: .8rem; }
 .trace-summary, .trace-message small { color: #685f69; }
+.trace-budget { margin: .45rem 0; padding: .4rem .6rem; background: #fff; border-radius: .4rem; border: 1px solid #e7e1e7; }
+.trace-budget summary { cursor: pointer; font-weight: 600; color: var(--plum); }
+.trace-budget p { margin: .3rem 0 0; }
+.trace-budget ol { margin-top: .35rem; max-height: 16rem; overflow: auto; overscroll-behavior: contain; }
+.trace-budget li { border-top: 1px solid #eee8ee; padding: .4rem 0; overflow-wrap: anywhere; }
+.trace-budget small { display: block; color: #685f69; font-size: .74rem; }
 .trace-message { margin: .45rem 0; padding: .5rem .65rem; border-inline-start: 2px solid #dbd1df; background: #fff; }
 .trace-message small { display: block; }
 .trace-message pre, .trace-image { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 25rem; overflow-y: auto; }

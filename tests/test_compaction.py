@@ -22,6 +22,7 @@ from moegal_factory.app import app
 from moegal_factory.chat.jobs import TaskEvent
 from moegal_factory.chat.stops import UserStopEvent
 from moegal_factory.harness.compaction import ContextCompaction, ContextWindowFull, _prune
+from moegal_factory.harness.summary import SUMMARY_FOCUS
 from moegal_factory.harness.task_history import TaskOverview
 from moegal_factory.harness.trajectory import RunTrace
 from moegal_factory.models.catalog import ModelOption
@@ -232,7 +233,8 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         executions = []
 
         def respond(messages, info):
-            if not info.function_tools:
+            if parts(messages, UserPromptPart)[-1].content == SUMMARY_FOCUS:
+                self.assertEqual(info.model_settings["tool_choice"], "none")
                 return ModelResponse(parts=[TextPart("旧问答摘要")])
             if not parts(messages, ToolReturnPart):
                 return ModelResponse(parts=[ToolCallPart("execute", {}, tool_call_id="one")])
@@ -267,7 +269,8 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         seen = []
         raw = history()
         def respond(messages, info):
-            if "旧回答" in str(parts(messages, UserPromptPart)[-1].content):
+            if parts(messages, UserPromptPart)[-1].content == SUMMARY_FOCUS:
+                self.assertIn("旧回答", str(messages))
                 return ModelResponse(parts=[TextPart("历史摘要")])
             seen.append(messages)
             return ModelResponse(parts=[TextPart("继续")])
@@ -391,7 +394,7 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
             prompt = parts(messages, UserPromptPart)[-1].content
             if prompt == "第一问":
                 return ModelResponse(parts=[TextPart("旧答复。" * 500)], usage=RequestUsage(input_tokens=30, output_tokens=1900))
-            if "<message" in prompt:
+            if prompt == SUMMARY_FOCUS:
                 return ModelResponse(parts=[TextPart("交接摘要")])
             seen.append(messages)
             return ModelResponse(parts=[TextPart("继续")])
@@ -428,7 +431,7 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
         summary_started, finish_summary = asyncio.Event(), asyncio.Event()
         async def respond(messages, info):
             prompt = parts(messages, UserPromptPart)[-1].content
-            if "<message" in prompt:
+            if prompt == SUMMARY_FOCUS:
                 events.append("摘要")
                 summary_started.set()
                 await finish_summary.wait()
@@ -482,7 +485,7 @@ class StoredCompactionTests(unittest.IsolatedAsyncioTestCase):
         old = "第一轮记录。" * 300
         async def respond(messages, _info):
             prompt = parts(messages, UserPromptPart)[-1].content
-            if "<message" in prompt:
+            if prompt == SUMMARY_FOCUS:
                 summaries.append(prompt)
                 if len(summaries) == 1:
                     interrupted.set()

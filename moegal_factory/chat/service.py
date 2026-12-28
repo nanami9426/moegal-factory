@@ -27,7 +27,7 @@ from ..storage.sessions import add_stop_alias, pending_stops, stop_receipt
 from ..storage import tasks as task_records
 from ..environment import ExecutionEnvironment, job_environment
 from ..harness.compaction import ContextWindowFull
-from ..harness.images import ImageContext
+from ..harness.images import ImageContext, image_items
 from ..harness.run import ChatRun
 from ..harness.policy import (
     CacheMonitors, ExecutionPaused, ExecutionReminder, model_quota_error, model_request_rejected, transient_model_error,
@@ -547,7 +547,15 @@ class Sessions:
             try:
                 model = catalog.model_override(choice) or agent.model
                 transcript = [entry.message for entry in await self.store.read_history(record.head_id)]
-                context.view = await context.reduce(context.project(transcript), model, "manual", transcript=transcript)
+                messages = context.project(transcript)
+                if next(image_items(messages), None):
+                    # 手动压缩没有 ChatRun，沿用聊天绑定的目录和账号校验历史图片。
+                    files = await select_workspace(self.workspaces, owner, record, None, False)
+                    environment = files.execution_environment if files else await self.workspaces.environment(owner)
+                    context.images = ImageContext(
+                        self.uploads, self._upload_scope(owner, key, files, environment), key, choice.supports_images,
+                    )
+                context.view = await context.reduce(messages, model, "manual", transcript=transcript)
                 status = "completed" if context.stats else "unchanged"
             except Exception as exc:
                 status = "failed"

@@ -104,6 +104,8 @@ class ChatRun:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy", ExecutionPolicy(self.jobs))
+        if self.compaction is not None:
+            self.compaction.images = self.images
 
     @property
     def instructions(self) -> str:
@@ -155,7 +157,7 @@ class ChatRun:
         return [c for c in (
             self.policy.detector, self.jobs, self.stop_context,
             *(self.recovery.capabilities() if self.recovery else []),
-            self.compaction, self.images, self.policy, self.cache_monitor, ContextBreakdown(), self.trace,
+            self.compaction or self.images, self.policy, self.cache_monitor, ContextBreakdown(), self.trace,
         ) if c is not None]
 
     def _user_request(self, prompt: str, turn_id: str | None = None) -> ModelRequest:

@@ -16,6 +16,62 @@ interface WireImage {
   state: "available" | "deleted" | "unknown"
 }
 
+interface ImageSource {
+  source_id: string
+  turn_id?: string | null
+  call_id?: string | null
+}
+
+interface ImageBudget {
+  sent_count: number
+  count_limit: number
+  sent_bytes: number
+  byte_limit: number
+  new_count: number
+  reasons: string[]
+  sent?: ImageSource[]
+  items: (ImageSource & {
+    state: "offloaded" | "unsent" | "deleted" | "unsupported"
+    new: boolean
+    temporary: boolean
+    reasons?: string[]
+  })[]
+}
+
+const budgetReasons: Record<string, string> = { count: "数量超限", bytes: "体积超限", provider: "上游图片限制" }
+const imageStates = {
+  offloaded: "此前已卸载", unsent: "超限未送达", deleted: "已删除或不可读取", unsupported: "模型不支持视觉",
+}
+
+function ImageOrigin({ item }: { item: ImageSource }) {
+  return <> · {item.call_id ? "工具返回" : "用户附件"}
+    <small>来源 ID {item.source_id}</small>
+    {item.turn_id && <small>轮次 {item.turn_id}</small>}
+    {item.call_id && <small>调用 ID {item.call_id}</small>}
+  </>
+}
+
+function ImageBudgetDetails({ budget }: { budget: ImageBudget }) {
+  const unloaded = budget.items.filter(item => item.new && item.state === "offloaded").length
+  return <details className="trace-budget">
+    <summary>图片预算 · {budget.sent_count} / {budget.count_limit} 张 · {fileSize(budget.sent_bytes)}
+      {unloaded > 0 && ` · 本次卸载 ${unloaded} 张`}</summary>
+    <p>编码前体积 {fileSize(budget.sent_bytes)} / {fileSize(budget.byte_limit)} · 文字占位 {budget.items.length} 处</p>
+    {budget.reasons.length > 0 && <p>{budget.reasons.map(reason => budgetReasons[reason] ?? reason).join("、")}</p>}
+    <ol>
+      {budget.items.map((item, index) => <li key={index}>
+        <strong>{item.new && item.state === "offloaded" ? "本次卸载" : imageStates[item.state]}</strong>
+        {item.temporary && " · 仅本次"}
+        {!item.new && item.reasons?.map(reason => <span key={reason}> · {budgetReasons[reason] ?? reason}</span>)}
+        <ImageOrigin item={item} />
+      </li>)}
+      {budget.sent?.map((item, index) => <li key={`sent-${index}`}>
+        <strong>本次选用</strong><ImageOrigin item={item} />
+      </li>)}
+    </ol>
+  </details>
+}
+
 type Content = string | { type?: string; text?: string; image_url?: unknown }[]
 
 interface Message {
@@ -138,6 +194,7 @@ export function ModelDetails({ endpoint, body, source, version, partial, navigat
     messages?: Message[]; input?: Message[] | string; instructions?: string; tools?: unknown[]
   } | null
   const images = (body.wire_images ?? []) as WireImage[]
+  const budget = body.image_budget as ImageBudget | undefined
   // 保留 input 项下标，图片定位和下载都使用实际请求里的位置。
   const messages: Message[] = input?.messages ?? (typeof input?.input === "string"
     ? [{ role: "user", content: input.input }] : input?.input ?? [])
@@ -150,6 +207,7 @@ export function ModelDetails({ endpoint, body, source, version, partial, navigat
       {(["输入", "输出", "请求 JSON"] as const).map(t => <button key={t} type="button" aria-pressed={tab === t}
         onClick={() => setTab(t)}>{t}</button>)}
     </div>
+    {tab === "输入" && budget && <ImageBudgetDetails budget={budget} />}
     {tab === "输入" && (wire && input ? <div ref={inputs}>
       <div className="trace-summary">{messages.length} 条消息 · 输入 {count} 张图片
         {images.length > 0 && <div className="trace-actions">{images.map((_, slot) => <button key={slot} type="button"

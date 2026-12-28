@@ -433,6 +433,39 @@ class Uploads:
         )
         return {row["id"] for row in rows}
 
+    async def missing_images(
+        self,
+        scope: UploadScope,
+        session: str,
+        uploads: set[str],
+        snapshots: set[str],
+    ) -> set[str]:
+        """只核对占位图片的归属与可用性，不为已卸载图片读取像素。
+
+        Args:
+            scope: 当前账号已获授权的附件范围。
+            session: 工作区快照所属的会话。
+            uploads: 要核对的附件 ID。
+            snapshots: 要核对的快照 ID。
+        """
+        tables = sql(self.pool)
+        missing = set()
+        if uploads:
+            rows = await self.pool.fetch(
+                f"""SELECT id FROM moegal_uploads WHERE owner=$1 AND kind=$2 AND scope=$3
+                    AND id {tables.contains(4)} AND state IN ('ready','publishing')""",
+                scope.owner, scope.kind, scope.key, list(uploads),
+            )
+            missing.update(uploads.difference(row["id"] for row in rows))
+        if snapshots:
+            rows = await self.pool.fetch(
+                f"""SELECT id FROM moegal_image_snapshots WHERE owner=$1 AND session_id=$2
+                    AND id {tables.contains(3)}""",
+                scope.owner, session, list(snapshots),
+            )
+            missing.update(snapshots.difference(row["id"] for row in rows))
+        return missing
+
     async def abandon_draft(self, item: str) -> None:
         """直接上传失败时标记尚未绑定的暂存文件，留给恢复任务清理。"""
         await self.pool.execute(

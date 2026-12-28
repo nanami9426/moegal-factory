@@ -76,7 +76,7 @@ class ExecutionPolicyTests(unittest.IsolatedAsyncioTestCase):
             return {"index": index, "data": "实际工作结果。" * 120}
 
         def respond(messages, info):
-            if not info.function_tools:
+            if info.model_settings.get("tool_choice") == "none":
                 summaries.append(1)
                 return ModelResponse(parts=[TextPart("已保存前面的工作和进度。")])
             if len(calls) == 105:

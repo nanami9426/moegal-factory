@@ -24,11 +24,13 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.openai import OpenAIResponsesModel
 
+from .image_budget import INDEX_KEY, OFFLOAD_KEY, VISIBLE_KEY, ImageBudget
 from .policy import ExecutionReminder, LocalDatePart, TaskWaitPart
 
 PRIVATE_FIELDS = {
     "authorization", "api_key", "x_api_key", "cookie", "set_cookie", "signature", "extra_headers", "headers",
     "thinking_signature", "thought_signature", "encrypted_content", "provider_details", "provider_response_id",
+    INDEX_KEY, OFFLOAD_KEY, VISIBLE_KEY,
 }
 
 
@@ -54,6 +56,8 @@ def clean(value):
     elif is_dataclass(value) and not isinstance(value, type):
         value = {f.name: getattr(value, f.name) for f in fields(value)}
     if isinstance(value, dict):
+        if "moegal_turn" in value and "occurrence_id" in value:
+            value = {k: v for k, v in value.items() if k != "occurrence_id"}
         return {str(k): clean(v) for k, v in value.items()
                 if str(k).lower().replace("-", "_") not in PRIVATE_FIELDS}
     if isinstance(value, (list, tuple)):
@@ -185,6 +189,9 @@ class TraceRecord:
             and status == "failed" and body.get("error")
         ):
             self.header.update(status=status, ended=now())
+            if self.header["kind"] == "model" and status != "completed" and self.run.image_budget:
+                if any(item["new"] and not item["temporary"] for item in self.run.image_budget["items"]):
+                    self.header["checkpoint"] = "discarded"
             if self.header["kind"] == "model" and body.get("error"):
                 if self.header.get("source") == "准备中":
                     self.header["source"] = "SDK"
@@ -279,6 +286,7 @@ class RunTrace(AbstractCapability):
         self.injections = {}
         self.context_ids = []
         self.image_sources = []
+        self.image_budget: ImageBudget | None = None
         self.pending_tools = {}
 
     def child(self, purpose):
@@ -378,6 +386,9 @@ class RunTrace(AbstractCapability):
             reason = self.model_call.header.get("reason")
         self.model_call = self.start("model", name, data=data, source=source, links_version=1, request_attempt=self.model_attempt,
                                      retry_reason=reason, contexts=self.context_ids)
+        if self.image_budget is not None:
+            # 详情独立保存选图依据，不能写入上游请求 JSON 或 SSE 列表。
+            self.model_call.write(image_budget=self.image_budget)
         return self.model_call
 
     async def after_model_request(self, ctx, *, request_context, response):

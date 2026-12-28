@@ -1,6 +1,41 @@
 import { expect } from "@playwright/test"
 import { test, sessionId } from "./chat-fixture"
 
+test("shows image budget, origins and persisted choices on a narrow screen", async ({ page, history }) => {
+  await page.setViewportSize({ width: 390, height: 800 })
+  const chat = history.save("检查渲染", "已确认")
+  const base = "/sessions/" + sessionId + "/trajectory"
+  const row = { id: "summary", label: "摘要模型", kind: "model", turn: chat.turns[0].id,
+    purpose: "压缩摘要", attempt: 1, step: 1, revision: 1, status: "completed",
+    source: "上游", protocol: "chat_completions", image_count: 0, checkpoint: "saved" }
+  const budget = {
+    sent_count: 0, sent_bytes: 0, count_limit: 24, byte_limit: 24 * 1024 * 1024,
+    new_count: 1, reasons: ["provider"],
+    items: [
+      { source_id: "photo", turn_id: chat.turns[0].id, state: "offloaded", new: true, call_id: "render-step" },
+      { source_id: "old", state: "offloaded" }, { source_id: "never", state: "unsent" },
+      { source_id: "gone", state: "deleted" }, { source_id: "text-only", state: "unsupported" },
+    ],
+  }
+  await page.route(url => url.pathname === base, route => route.fulfill({ json: { items: [row], before: null, cursor: 1 } }))
+  await page.route(url => url.pathname === base + "/events", route => route.fulfill({ contentType: "text/event-stream", body: "" }))
+  await page.route(url => url.pathname === base + "/summary", route => route.fulfill({ json: { ...row, body: {
+    input: { messages: [] }, wire_images: [], image_budget: budget,
+  } } }))
+  await page.goto("/c/" + sessionId)
+  await page.getByRole("button", { name: "对话轨迹", exact: true }).click()
+  const model = page.locator('[data-entry="summary"]')
+  await model.getByRole("button", { name: /摘要模型/ }).click()
+  await expect(model.getByText("图片卸载已保存")).toBeVisible()
+  await model.getByText(/图片预算.*本次卸载 1 张/).click()
+  const details = model.locator(".trace-budget")
+  for (const label of ["24.0 MiB", "上游图片限制", "文字占位 5 处", "此前已卸载", "超限未送达",
+    "已删除或不可读取", "模型不支持视觉", "调用 ID render-step", chat.turns[0].id]) {
+    await expect(details).toContainText(label)
+  }
+  expect(await details.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
 test("shows a rejected Responses stream and its tool inputs", async ({ page, history }) => {
   const chat = history.save("查看文件", "")
   const turn = chat.turns[0]
