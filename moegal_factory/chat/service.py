@@ -123,6 +123,10 @@ class Sessions:
     def windows_available(self) -> bool:
         return self.windows is not None
 
+    def active_reply_count(self) -> int:
+        """返回关闭本机服务会中断的回复和手动压缩数，包含尚在保存的回复。"""
+        return sum(not worker.done() for worker in self._workers)
+
     async def _before_external_call(self, key: str) -> None:
         """先等待进行中的聊天中止操作完成，避免确认中止后才启动外部调用。"""
         async with self._edits.setdefault(key, asyncio.Lock()):

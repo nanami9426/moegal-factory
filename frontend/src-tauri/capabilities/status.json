@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "status",
+  "description": "仅内嵌的状态窗口可请求重试、打开固定日志目录或退出。工作台与外部页面无此权限。",
+  "windows": ["status"],
+  "permissions": ["allow-desktop-state", "allow-desktop-action"]
+}

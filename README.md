@@ -8,7 +8,15 @@
 
 1. 在 Windows 准备 Git、Python 3.11+、uv、Node.js 22.12+ 和 npm。仅使用本机工作台时无需 WSL、Docker 或 PostgreSQL 服务。
 2. 在仓库根目录运行 `python deploy.py harness init --mode local`，编辑生成的 `harness.local.toml`，填写[上游模型地址、密钥和默认模型](docs/operations/deployment.md#上游模型配置)。只用本机时将 `runtime.cloud_url` 留空。
-3. 运行 `python deploy.py harness start --mode local`，打开[本机工作台](http://127.0.0.1:5000/)。首次启动会安装依赖、构建前端、创建 SQLite 文件。网页自动进入本机身份。另开终端运行 `python deploy.py harness status --mode local` 查看数据库路径和服务状态。
+3. 选择下表中的一个入口。首次启动会准备项目依赖并创建 SQLite 文件。工作台自动进入本机身份。另开终端运行 `python deploy.py harness status --mode local` 查看数据库路径和服务状态。
+
+| 入口 | 在仓库根目录运行 |
+| --- | --- |
+| [Windows 桌面开发版](docs/operations/desktop.md) | `python deploy.py desktop start`。需 Rust MSVC、Visual C++、Windows SDK 和 WebView2，可先运行 `python deploy.py desktop doctor`。 |
+| 桌面前端热更新 | `python deploy.py desktop dev`。已有调试后端时追加 `--external-backend`。 |
+| [浏览器工作台](http://127.0.0.1:5000/) | `python deploy.py harness start --mode local`。只用浏览器无需安装 Rust。 |
+
+桌面版第一次构建后可双击 `frontend\src-tauri\target\release\moegal-desktop.exe`，请保留源码目录和项目虚拟环境。**关窗会隐藏到托盘，彻底退出请选择托盘里的「退出鸽酱」。** 选择「连接现有服务」时，退出桌面会保留原有后端。
 
 本机数据库默认为 `%LOCALAPPDATA%\MoegalFactory\database\moegal.db`。聊天、偏好、项目索引和任务保存在 SQLite 中。项目文件和[上传原件](docs/frontend/uploads.md)由 `native.workspace_root` 管理。已有本机 PostgreSQL 配置的用户请将 `[database]` 下的 `dsn`、`test_dsn` 替换为 `path = ""`。本机从新库开始，旧数据不导入。[存储位置与验证](docs/backend/storage.md)
 

@@ -5,7 +5,11 @@ import { defineConfig } from "vite"
 
 import { apiProxy } from "./proxy.ts"
 
-const proxy = apiProxy("http://127.0.0.1:5000")
+const target = process.env.MOEGAL_DESKTOP_BACKEND ?? "http://127.0.0.1:5000"
+if (!/^http:\/\/(127\.0\.0\.1|\[::1\]):\d+$/.test(target)) {
+  throw new Error("开发代理只能连接本机 Harness。")
+}
+const proxy = apiProxy(target)
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -25,6 +29,9 @@ export default defineConfig({
       },
     },
   },
-  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy },
+  server: {
+    host: "127.0.0.1", port: 5173, strictPort: true, proxy,
+    watch: { ignored: ["**/src-tauri/**"] },
+  },
   preview: { host: "127.0.0.1", proxy },
 })

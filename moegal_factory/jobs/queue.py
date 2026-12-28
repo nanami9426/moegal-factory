@@ -427,6 +427,13 @@ class JobQueue:
             logger.warning("任务 %s 的执行器 %s 无法提供日志 (%s)", job, row["backend"], type(exc).__name__)
             raise HTTPException(503, "暂时无法读取任务日志。") from None
 
+    async def unfinished_count(self) -> int:
+        """统计当前实例所有待调度、运行中和仍在取消的任务。"""
+        return await self.pool.fetchval(
+            """SELECT count(*) FROM moegal_jobs
+               WHERE state IN ('submitting','queued','starting','running') OR cancel_requested"""
+        )
+
     async def poll(self) -> None:
         # 即使配置中最后一个 MCP 服务也被移除，仍需结束其尚未完成的任务。
         rows = await self.pool.fetch(

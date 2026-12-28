@@ -34,6 +34,8 @@ python deploy.py harness start --mode local
 
 打开[本机工作台](http://127.0.0.1:5000/)。另开终端运行 `python deploy.py harness status --mode local`，核对端口、SQLite 路径、归属和 WAL 日志模式。该检查不会尝试连接 PostgreSQL。用 `Ctrl+C` 关闭前台进程，关闭网页不会终止运行中的 Harness。
 
+Windows 也可以让[桌面工作台](desktop.md)管理本机服务。准备好上述配置后运行 `python deploy.py desktop start`。如果已经用终端启动了本机 Harness，可以从桌面状态页选择「连接现有服务」。只提供 API 的调试服务可接入 `python deploy.py desktop dev --external-backend`。
+
 ## 双库与云端启动
 
 | 配置文件 | 运行位置 | 数据库 | 默认端口 |

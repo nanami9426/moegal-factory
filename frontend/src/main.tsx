@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "rea
 
 import { AuthGate } from "./auth/AuthGate"
 import { clearCopiedChatState } from "./chat/tab-state"
+import { initDesktop } from "./desktop/runtime"
 import { NotFound } from "./not-found"
 import "./styles.css"
 
@@ -16,6 +17,7 @@ function OldBookmark() {
   return <Navigate replace to={{ pathname: path, search, hash }} />
 }
 
+initDesktop()
 clearCopiedChatState()
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

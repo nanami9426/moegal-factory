@@ -23,6 +23,12 @@ flowchart LR
 3. [聊天状态](../frontend/src/chat/libraries.tsx)按来源和账号分开保存。新建普通聊天时，右上角和设置页共用浏览器保存的默认位置，页面地址不包含来源。打开已有记录时会在浏览历史中保存账号归属，新标签页则通过已加载的会话或项目目录核对归属。侧栏按项目归组，合并两边的普通聊天并按活动时间排序。[任务总览](../frontend/src/chat/task-index.tsx)按归属跳回原会话。云端退出、断线或切换账号时，本机草稿和上传仍可继续。
 4. 云端调度、保存结果和自动续答由云端 Harness 持续执行。验证时关闭本机 Harness，等待云端任务结束，再登录检查是否只有一次终态续答。[双实例测试](../tests/test_dual_runtime.py) · [浏览器验证](../frontend/tests/dual-runtime.spec.ts)
 
+## Windows 桌面入口
+
+[Tauri 2 桌面宿主](../frontend/src-tauri/src/main.rs)用 WebView2 打开同一套 React 工作台。常规运行时页面由本机 Harness 托管，开发时由 Vite 代理接口。聊天、文件和双端身份仍走 HTTP 与 SSE。桌面控制命令只开放给随程序编译的状态窗口。
+
+[生命周期管理器](../frontend/src-tauri/src/lifecycle.rs)通过[父子进程管道](../moegal_factory/desktop.py)确认本机服务就绪并请求退出。关窗仅隐藏主窗口。退出时检查自有服务的任务、回复和上传。由 IDE 或终端单独启动的服务仍由原进程管理。[启动、调试与验证](operations/desktop.md)
+
 ## 单个 Harness 的内部链路
 
 用户在项目里发送「把角色设定保存到文件」时，浏览器负责提交和展示，所属 Harness 选择模型、校验权限和执行工具。下图汇总代码支持的两种执行路径，独立实例只装配自己一侧的能力。下面列出的接口路径均相对于当前服务。

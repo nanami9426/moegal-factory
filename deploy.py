@@ -76,10 +76,11 @@ def initialize(role: str, mode: str | None = None) -> None:
         print(f"{name}: {found}")
 
 
-def read_config(role: str, mode: str | None = None) -> dict:
-    path = config_file(role, mode)
+def read_config(role: str, mode: str | None = None, *, path: Path | None = None) -> dict:
+    path = path or config_file(role, mode)
     if not path.is_file():
-        raise ValueError(f"请先运行 python deploy.py {role} init，填写 {path}")
+        suffix = f" --mode {mode}" if mode else ""
+        raise ValueError(f"请先运行 python deploy.py {role} init{suffix}，填写 {path}")
     with path.open("rb") as stream:
         config = tomllib.load(stream)
     if role == "filesystem":
@@ -107,7 +108,8 @@ def read_config(role: str, mode: str | None = None) -> dict:
     return config
 
 
-def build_web():
+def prepare_web() -> str:
+    """复用已经按锁文件安装的前端依赖，开发模式无需先构建 dist。"""
     npm = executable("npm.cmd" if os.name == "nt" else "npm")
     LOCAL.mkdir(exist_ok=True)
     lock = (WEB / "package-lock.json").read_bytes()
@@ -116,7 +118,11 @@ def build_web():
     if not (WEB / "node_modules").is_dir() or not installed.exists() or installed.read_text() != dependencies.hexdigest():
         run(npm, "ci", "--include=dev", cwd=WEB)
         installed.write_text(dependencies.hexdigest())
-    digest = dependencies.copy()
+    return dependencies.hexdigest()
+
+
+def build_web() -> None:
+    digest = hashlib.sha256(prepare_web().encode())
     inputs = [item for item in WEB.iterdir() if item.is_file()]
     for directory in ("src", "public"):
         inputs.extend((WEB / directory).rglob("*"))
@@ -126,7 +132,7 @@ def build_web():
             digest.update(item.read_bytes())
     built = LOCAL / "web.sha256"
     if not (WEB / "dist/index.html").is_file() or not built.exists() or built.read_text() != digest.hexdigest():
-        run(npm, "run", "build", cwd=WEB)
+        run(executable("npm.cmd" if os.name == "nt" else "npm"), "run", "build", cwd=WEB)
         built.write_text(digest.hexdigest())
 
 
@@ -395,16 +401,84 @@ def unit_path(path):
     return value.replace("%", "%%").replace("$", "$$")
 
 
+def desktop(args: argparse.Namespace) -> int:
+    """检查或构建当前仓库的 Windows 桌面版，由 Rust 管理所有运行时子进程。
+
+    Args:
+        args: desktop 命令解析结果，包含开发模式、外部后端和可选的本机配置路径。
+    """
+    if os.name != "nt":
+        raise ValueError("当前桌面开发版只支持 Windows。")
+    # Rustup 刚安装时，发起命令的终端可能还未刷新 PATH。
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    if not shutil.which("cargo") and (cargo_home / "bin/cargo.exe").is_file():
+        os.environ["PATH"] = str(cargo_home / "bin") + os.pathsep + os.environ.get("PATH", "")
+    path = (args.config or config_file("harness", "local")).resolve()
+    if args.action == "doctor":
+        from moegal_factory.desktop_doctor import check_dependencies, check_ports
+
+        good = check_dependencies()
+        print("本机配置", path)
+        config = read_config("harness", "local", path=path)
+        server = config.setdefault("server", {})
+        host, port = server.setdefault("host", "127.0.0.1"), server.setdefault("port", 5000)
+        if host not in ("localhost", "127.0.0.1", "::1") or type(port) is not int or not 0 < port <= 65535:
+            raise ValueError("请使用回环地址和有效的本机端口。")
+        try:
+            healthy = local_health("harness", config) == 200
+        except (OSError, ValueError, http.client.HTTPException):
+            healthy = False
+        return 0 if check_ports(config, healthy) and good else 1
+
+    dev = args.action == "dev"
+    if not args.external_backend:
+        prepare("harness", mode="local", web=False)
+    if dev:
+        prepare_web()
+    else:
+        build_web()
+    project = WEB / "src-tauri"
+    target = project / "target"
+    command = [executable("cargo"), "build", "--locked", "--target-dir", target]
+    if not dev:
+        command.append("--release")
+    run(*command, cwd=project)
+    binary = target / ("debug" if dev else "release") / "moegal-desktop.exe"
+    command = [binary, "--config", path]
+    if dev:
+        command.append("--dev")
+    if args.external_backend:
+        command.append("--external-backend")
+    print("启动鸽酱", binary, flush=True)
+    print("关闭窗口会隐藏到托盘。彻底关闭请从托盘选择「退出鸽酱」。", flush=True)
+    child = subprocess.Popen(command, cwd=ROOT)
+    try:
+        return child.wait()
+    except KeyboardInterrupt:
+        print("已停止等待。桌面程序的退出和任务确认由系统托盘管理。")
+        return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=PROJECTS)
-    parser.add_argument("action", choices=["init", "start", "install", "status"])
+    parser.add_argument("role", choices=[*PROJECTS, "desktop"])
+    parser.add_argument("action", choices=["init", "start", "install", "status", "doctor", "dev"])
+    parser.add_argument("--external-backend", action="store_true", help="桌面端连接已有的本机 Harness")
+    parser.add_argument("--config", type=Path, help="指定桌面开发使用的本机 TOML 配置")
     parser.add_argument("--mode", choices=["local", "cloud"], help="选择独立的 Harness 配置")
     parser.add_argument("--api-only", action="store_true", help="跳过前端构建和静态网页托管")
     args = parser.parse_args()
     role, action = args.role, args.action
     if role != "harness" and (args.mode or args.api_only):
         parser.error("--mode 和 --api-only 仅适用于 harness")
+    if role == "desktop":
+        if action not in {"start", "doctor", "dev"}:
+            parser.error("desktop 支持 doctor、dev 和 start")
+        if action == "doctor" and args.external_backend:
+            parser.error("--external-backend 仅用于 desktop dev 或 desktop start")
+        return desktop(args)
+    if action in {"doctor", "dev"} or args.external_backend or args.config:
+        parser.error("doctor、dev、--external-backend、--config 仅适用于 desktop")
     if args.api_only and action not in {"start", "install"}:
         parser.error("--api-only 仅用于启动或安装")
     if action == "init":

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "tauri": "tauri",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:e2e": "playwright test"
@@ -13,6 +14,7 @@
     "@base-ui/react": "^1.9.0",
     "@fontsource-variable/dm-sans": "^5.0.0",
     "@shadcn/react": "^0.3.1",
+    "@tauri-apps/api": "^2.13.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "dompurify": "^3.5.1",
@@ -27,6 +29,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/hast": "^3.0.5",
     "@types/mdast": "^4.0.4",
     "@types/node": "^26.0.0",
