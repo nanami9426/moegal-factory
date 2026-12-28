@@ -98,7 +98,8 @@ async def _attach(
                     available.append(_background_definition(tool, config.workspace_tools.get(tool.name)))
             else:
                 available.append(replace(tool, sequential=True))
-        return available
+        # 服务重连后发现顺序可能改变。只排序可见声明，不改变工具调用的执行顺序。
+        return sorted(available, key=lambda tool: tool.name)
 
     async def route(ctx: RunContext, call: CallToolFunc, name: str, arguments: dict[str, Any]) -> Any:
         await before_call()
@@ -145,7 +146,8 @@ async def discover(
         before_call: 调用前等待会话完成正在进行的中止操作。
     """
     toolsets = []
-    for name, server in config.servers.items():
+    # 配置表的书写顺序不应影响模型请求的工具前缀。
+    for name, server in sorted(config.servers.items()):
         if not server.enabled or server.environment != files.execution_environment:
             continue
         try:

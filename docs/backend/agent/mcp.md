@@ -37,6 +37,12 @@ copy = { inputs = "inputs", output_directory = "output_directory" }
 - [工作区管理器](../../../moegal_factory/workspaces/store.py)为服务选定当前会话或项目目录。每轮发现工具并在前台复用该连接。后台每项任务另开一个连接，使用独立的临时目录，退出后回收。工具不能依赖上次连接中的内存状态。
 - `background_tools` 填服务提供的原始名称，未列出的工具直接调用。`max_concurrency` 控制该服务的后台并发数，默认 1。默认连接、发现工具各限时 10 秒，调用限时 600 秒，排队不计时。设置 `enabled = false` 可停用服务。
 
+## 工具声明顺序
+
+每轮重新发现工具时，Harness 保留内置工具的注册顺序，随后按服务名升序列出 MCP 工具组。各组先过滤不可用工具并处理后台声明，再按工具原名升序排列。两级排序都区分大小写，沿用 Python 字符串顺序。声明排序不改变前后台分流或工具的执行顺序。
+
+例如，配置里先写了 `render` 再写 `assets`，两个服务都先返回 `peek` 再返回 `count`。只要四个工具都可用，模型看到的声明顺序就是 `mcp_assets__count`、`mcp_assets__peek`、`mcp_render__count`、`mcp_render__peek`。仅调换配置表或工具列表的顺序不会打乱这段[缓存前缀](context.md#缓存与续行)。若发现工具时服务已离线，本轮会跳过该服务。[工具装配](../../../moegal_factory/mcp/toolsets.py)
+
 ## Streamable HTTP
 
 ```toml
@@ -84,6 +90,8 @@ background_tools = ["count"]
 [工具装配](../../../moegal_factory/mcp/toolsets.py)使用 Pydantic AI 的 `MCPToolset` 发现工具和分流调用。[执行器](../../../moegal_factory/jobs/mcp.py)在运行状态落库后通过[独立客户端](../../../moegal_factory/mcp/client.py)调用工具。重启时仅恢复仍匹配原服务、工具和执行环境的排队项。执行中断或回执不明的调用不会自动重放。进度来自 MCP 进度通知，日志来自服务发送的日志通知，任务保存最近 16 条记录。
 
 ## 怎么验证
+
+运行 `uv run --locked python -m unittest tests.test_mcp_order` 即可离线验证排序，无需数据库。[双协议测试](../../../tests/test_mcp_order.py)分别反转工具和服务的顺序，比较上游请求中的工具列表、历史消息前缀和轨迹指纹，再移除一个工具确认列表会更新。
 
 在仓库根目录配置[独立测试库](../../operations/deployment.md#开发验证)后运行。测试使用临时工作区和回环 HTTP 服务，无需接入外部业务服务。
 
