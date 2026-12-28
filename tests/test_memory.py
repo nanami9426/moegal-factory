@@ -5,7 +5,7 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import httpx2
@@ -22,7 +22,7 @@ from moegal_factory.workspaces.client import WorkspaceFiles
 
 
 class MemoryContextTests(unittest.IsolatedAsyncioTestCase):
-    async def test_memory_content_only_enters_wire_after_requested_read(self):
+    async def test_memory_content_only_enters_wire_after_requested_read(self) -> None:
         root = Path(self.enterContext(TemporaryDirectory()))
         fs = create_app(root, "test-service")
         await self.enterAsyncContext(fs.router.lifespan_context(fs))
@@ -69,10 +69,10 @@ class MemoryContextTests(unittest.IsolatedAsyncioTestCase):
             agent = Agent(OpenAIChatModel("deepseek-flash", provider=DeepSeekProvider(api_key="mock", http_client=client)))
             session_id = str(uuid4())
 
-            def run(project_files: WorkspaceFiles | None) -> ChatRun:
+            def run(workspace: WorkspaceFiles | None) -> ChatRun:
                 return ChatRun(
-                    agent, owner, session_id, None, ModelOption(id="deepseek-flash", name="Flash"), project_files,
-                    prepare_tools(files=project_files, sandbox=None, owner=owner, executions=[], session_id=session_id),
+                    agent, owner, session_id, None, ModelOption(id="deepseek-flash", name="Flash"), workspace,
+                    prepare_tools(files=workspace, sandbox=None, owner=owner, executions=[], session_id=session_id),
                     local_time=datetime(2026, 12, 10, tzinfo=UTC),
                 )
 
@@ -80,6 +80,7 @@ class MemoryContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(file_requests, [])
             self.assertNotIn(old_content, json.dumps(requests[0], ensure_ascii=False))
             self.assertIn("memory/MEMORY.md", json.dumps(requests[0], ensure_ascii=False))
+            self.assertIn("delete_memory_file", {tool["function"]["name"] for tool in requests[0]["tools"]})
 
             await files.write_file(path, new_content, written.version)
             file_requests.clear()
@@ -98,7 +99,14 @@ class MemoryContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(requests[1]["tools"], requests[3]["tools"])
 
             count = len(file_requests)
-            await run(None).reply("普通聊天", Conversation())
+            # 普通聊天也有文件工具，需连同工具描述、参数和环境指令一起检查。
+            session = WorkspaceFiles(fs_client, owner, UUID(session_id), kind="session")
+            await run(session).reply("普通聊天", Conversation())
+            self.assertEqual(len(file_requests), count)
+            self.assertIn("manage_file", {tool["function"]["name"] for tool in requests[-1]["tools"]})
+            self.assertNotRegex(json.dumps(requests[-1], ensure_ascii=False), r"(?i)记忆|memory")
+
+            await run(None).reply("无工作区", Conversation())
             self.assertEqual(len(file_requests), count)
             self.assertNotIn("memory/MEMORY.md", json.dumps(requests[-1], ensure_ascii=False))
             self.assertFalse(requests[-1].get("tools"))

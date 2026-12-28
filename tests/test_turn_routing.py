@@ -130,12 +130,14 @@ class TurnRoutingTests(unittest.IsolatedAsyncioTestCase):
             source = "user_upload/头模.glb"
             for task in (
                 tools["read_file"]("Memory/MEMORY.md"), tools["write_file"]("USER_UPLOAD/a", "覆盖", None),
+                manage("mkdir", "memory"),
                 tools["read_binary"](source), manage("copy", source, "模型/头模.glb"),
                 manage("copy", "user_upload/另一个.glb", "模型/头模.glb", upload_id=item),
                 manage("copy", source, "memory/头模.glb", upload_id=item),
             ):
-                with self.assertRaises(ModelRetry):
+                with self.assertRaises(ModelRetry) as retry:
                     await task
+                self.assertNotRegex(str(retry.exception), r"(?i)记忆|memory")
             await manage("copy", source, "模型/头模.glb", upload_id=item)
             self.assertEqual(db.fetchval.call_args.args[1:], (
                 self.owner, str(item), "session", self.session, "sandbox",

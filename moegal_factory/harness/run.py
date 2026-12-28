@@ -130,7 +130,7 @@ class ChatRun:
         elif self.files:
             guidance += (
                 "普通聊天在当前执行环境有独立工作区，文件跨轮次保留，切换环境不会搬移文件。"
-                "文件工具与前后台命令使用同一工作目录。本会话没有项目记忆。"
+                "文件工具与前后台命令使用同一工作目录。"
             )
         return f"{model_instructions(self.choice)}\n本轮执行环境为{location}。{guidance}"
 

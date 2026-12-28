@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 PROJECT_MEMORY_INSTRUCTIONS = (
     "项目根目录的 memory/ 是由 Agent 自主维护、供同项目不同会话复用的记忆，用户只能查看。"
+    "不要用 manage_file 操作 memory/ 目录及其中的文件。"
     "需要了解项目已有规范、决策或经验时，先用 read_file 读取 memory/MEMORY.md 索引，再按需读取相关主题；"
     "索引不存在时可用 list_directory 查找已有记忆，没有目录则视为尚无记忆。"
     "用户明确要求记住、纠正或遗忘时实际修改记忆；重要长期规范和已经验证的可复用经验值得主动记录。"
@@ -158,7 +159,7 @@ async def prepare_tools(
             recursive: bool = False,
             upload_id: UUID | None = None,
         ) -> dict[str, str]:
-            """在当前工作区管理普通文件和目录，不覆盖目标。项目记忆仍用专用工具维护。
+            """在当前工作区管理普通文件和目录，不覆盖目标。
 
             Args:
                 action: 新建目录、同目录重命名、移动、复制或删除。

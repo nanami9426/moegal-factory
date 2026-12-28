@@ -84,7 +84,7 @@ class WorkspaceFiles:
         if role == "upload" and (write or self.kind == "session"):
             raise WorkspaceError(403, "上传原件只读，请通过附件接口访问。")
         if role == "memory" and self.kind == "session":
-            raise WorkspaceError(403, "普通聊天没有项目记忆。")
+            raise WorkspaceError(403, "该路径已保留，请使用普通工作区路径。")
 
     def _check_binary_path(self, path: str) -> None:
         # 项目原件可以列目录、读文本。元信息和二进制内容仍必须按附件 ID 访问。
@@ -225,7 +225,9 @@ class WorkspaceFiles:
         path_parts(operation.path, allow_root=False)
         role = file_role(operation.path)
         if role != "regular" and not (role == "upload" and original and operation.action == "copy"):
-            raise WorkspaceError(403, "上传原件或项目记忆不允许此操作。")
+            if role == "upload":
+                raise WorkspaceError(403, "上传原件只读，复制时请提供原件 ID。")
+            raise WorkspaceError(403, "该路径已保留，请使用普通工作区路径。")
         if operation.destination is not None:
             path_parts(operation.destination, allow_root=False)
             if file_role(operation.destination) != "regular":

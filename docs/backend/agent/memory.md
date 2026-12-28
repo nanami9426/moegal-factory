@@ -33,18 +33,21 @@ memory/
 
 ## 对上下文和缓存的影响
 
-Harness 仅在项目工具集中提供固定记忆指引。不在新会话、每次提问或压缩时自动读取、注入或刷新记忆。Agent 的实际读取结果像其他工具结果一样进入历史，因此记忆文件修改本身不会重写既有请求前缀。记忆是资料，不是系统指令，重要结论仍需结合当前用户要求和真实文件核实。
+只有项目聊天会收到记忆维护指引和 `delete_memory_file`。普通聊天仍有 `manage_file` 等文件工具。[环境指令](../../../moegal_factory/harness/run.py)和[通用工具说明](../../../moegal_factory/harness/tools.py)不提项目记忆。普通聊天的文件工具访问根目录下的 `memory/` 时，[工作区客户端](../../../moegal_factory/workspaces/client.py)会拒绝操作，提示该路径已保留。
+
+Harness 不在新会话、每次提问或压缩时自动读取、注入或刷新记忆。Agent 的实际读取结果像其他工具结果一样进入历史，因此记忆文件修改本身不会重写既有请求前缀。记忆是资料，不是系统指令，重要结论仍需结合当前用户要求和真实文件核实。
 
 修正或遗忘记忆只影响项目里的文件，不会改写此前已保存的聊天历史。
 
-[工具与固定指引](../../../moegal_factory/harness/tools.py) · [文件版本校验与删除](../../../filesystem_service/files.py) · [中断恢复](../../../moegal_factory/chat/recovery.py)
+[文件版本校验与删除](../../../filesystem_service/files.py) · [中断恢复](../../../moegal_factory/chat/recovery.py)
 
 ## 怎么验证
 
 1. 在项目聊天里要求记住帧率，打开项目文件面板，预览 `memory/MEMORY.md` 和对应主题。
 2. 新建同项目聊天，询问帧率并要求改成 30 FPS；刷新文件面板核对修改。
 3. 请 Agent 遗忘该规范，核对对应主题和索引已清理。普通聊天或其他项目不能读取该项目记忆。
+4. 新建普通聊天，发送「列出当前目录」。在[对话轨迹](../../frontend/trajectory.md)里展开首次回复的「请求 JSON」，核对文件工具里有 `manage_file`，没有 `delete_memory_file`。环境指令和工具说明里都不应出现「记忆」或 `memory/`。
 
 例如，在云端项目里请鸽酱「先运行 `mkdir -p memory`，再用 `write_file` 记住项目帧率，并读回索引和主题」。本轮结束后在面板打开两份文件，确认内容与读回结果一致。[同轮写入和回读测试](../../../tests/test_file_management.py)
 
-[项目记忆生命周期与权限测试](../../../tests/test_workspaces.py) · [按需加载与请求前缀测试](../../../tests/test_memory.py) · [中断恢复测试](../../../tests/test_execution_policy.py)
+[项目记忆生命周期与权限测试](../../../tests/test_workspaces.py) · [工具可见性与按需加载测试](../../../tests/test_memory.py) · [保留路径报错测试](../../../tests/test_turn_routing.py) · [中断恢复测试](../../../tests/test_execution_policy.py)
