@@ -79,8 +79,13 @@ async def set_login(request: Request, response: Response, token: str) -> None:
 
 
 @router.get("/runtime", summary="查询本入口提供的服务")
-async def runtime_info(request: Request) -> dict[str, str | bool]:
+async def runtime_info(request: Request, response: Response) -> dict[str, str | bool]:
     runtime = request.app.state.runtime
+    bridge = getattr(request.app.state, "desktop_bridge", None)
+    nonce = request.headers.get("x-moegal-challenge", "")
+    if bridge and len(nonce) == 32 and nonce.isascii() and nonce.isalnum():
+        response.headers["X-Moegal-Bridge"] = bridge.id
+        response.headers["X-Moegal-Proof"] = bridge.proof(nonce)
     return {"mode": runtime.mode if runtime else "legacy", "cloud_configured": bool(runtime and runtime.cloud_url)}
 
 

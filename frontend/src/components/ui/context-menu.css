@@ -1,4 +1,4 @@
-.desktop-menu-positioner { z-index: 120; }
+.desktop-menu-positioner { z-index: 1100; }
 .desktop-menu {
   min-width: min(12.5rem, var(--available-width));
   max-width: var(--available-width);

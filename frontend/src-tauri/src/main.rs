@@ -2,6 +2,7 @@
 
 mod backend;
 mod commands;
+mod files;
 mod lifecycle;
 mod process;
 mod tray;
@@ -23,13 +24,18 @@ fn main() {
                 .with_filter(|label| label == "main")
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
+        .manage(files::FileState::default())
         .manage(Desktop {
             tx,
             screen: Mutex::new(Screen::starting()),
         })
         .invoke_handler(tauri::generate_handler![
             commands::desktop_state,
-            commands::desktop_action
+            commands::desktop_action,
+            files::native_file,
+            files::cancel_native_save,
+            files::reveal_saved
         ])
         .setup(move |app| {
             tray::install(app.handle())?;

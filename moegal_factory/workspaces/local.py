@@ -14,7 +14,7 @@ from anyio import to_thread
 from filesystem_service.app import create_app
 from filesystem_service.binary import open_binary, prepare_download, read_chunks
 from filesystem_service.contracts import Kind, WorkspaceError
-from filesystem_service.disk import file_errors, safe_stat
+from filesystem_service.disk import file_errors, file_role, file_version, path_parts, safe_stat
 from filesystem_service.disk_operations import ordinary_parts
 from filesystem_service.files import WorkspaceFiles
 from filesystem_service.local import LocalStorage
@@ -92,6 +92,52 @@ class LocalClient(httpx.AsyncClient):
                     if not stat.S_ISDIR(safe_stat(path).st_mode):
                         raise WorkspaceError(409, "任务输出路径必须是目录。")
                 return path
+
+        return await to_thread.run_sync(resolve)
+
+    async def native_path(
+        self,
+        kind: Kind,
+        owner: UUID,
+        scope: UUID,
+        path: str,
+        *,
+        directory: bool,
+        version: str | None,
+        upload: bool = False,
+    ) -> Path:
+        """定位现有对象，沿用工作区锁、删除标记、链接检查和版本规则。查询不会创建目录。
+
+        Args:
+            kind: 项目或普通会话。
+            owner: 已认证的本机账号。
+            scope: 已核对归属的工作区编号。
+            path: 工作区相对路径，原件使用数据库中记录的文件名。
+            directory: 预期目标是否为目录。
+            version: 文件列表中的版本、任务完成时的版本或原件句柄的 ETag。
+            upload: 仅限已按附件 ID 核实的原件。
+        """
+        def resolve() -> Path:
+            files = self._workspace(owner, scope, kind)
+            parts = path_parts(path, allow_root=directory)
+            originals = file_role(path) == "upload"
+            if upload and (directory or len(parts) != 1):
+                raise WorkspaceError(422, "上传原件名称无效。")
+            if not upload and originals and not (directory and len(parts) == 1):
+                raise WorkspaceError(403, "请使用附件编号访问上传原件。")
+            with files.locked(), file_errors(), files.target([] if upload or originals else parts) as target:
+                if upload or originals:
+                    target = target / "user_upload"
+                    if not stat.S_ISDIR(safe_stat(target).st_mode):
+                        raise WorkspaceError(409, "上传目录已经变化。")
+                    if upload:
+                        target /= path
+                info = safe_stat(target)
+                if stat.S_ISDIR(info.st_mode) != directory:
+                    raise WorkspaceError(409, "目标类型已更改，请刷新文件面板。")
+                if version and version != file_version(info):
+                    raise WorkspaceError(409, "文件已更新，请刷新文件面板。")
+                return target
 
         return await to_thread.run_sync(resolve)
 

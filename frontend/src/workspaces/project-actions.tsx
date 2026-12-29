@@ -7,12 +7,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 interface ProjectActionsProps {
   children: ReactNode
   name: string
+  native: MenuAction[]
   onNew: () => void
   onFiles: () => void
   onRemove: () => Promise<void>
 }
 
-export function ProjectActions({ children, name, onNew, onFiles, onRemove }: ProjectActionsProps) {
+export function ProjectActions({ children, name, native, onNew, onFiles, onRemove }: ProjectActionsProps) {
   const [phase, setPhase] = useState<"closed" | "confirm" | "removing" | "error">("closed")
   const more = useRef<HTMLButtonElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -31,6 +32,7 @@ export function ProjectActions({ children, name, onNew, onFiles, onRemove }: Pro
   const items: MenuAction[] = [
     { label: "在此项目中新建对话", icon: SquarePen, run: onNew },
     { label: "查看项目文件", icon: FolderOpen, run: onFiles },
+    ...native,
     copyAction("复制项目名称", name),
     { label: "移除项目", icon: Trash2, run: requestRemoval, danger: true, separatorBefore: true },
   ]

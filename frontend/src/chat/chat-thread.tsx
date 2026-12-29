@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { ChevronRight, ClipboardPenLine, Download, Eye, FileText, Image, ListTree, Wrench } from "lucide-react"
 import { DesktopMenu, copyAction, downloadAction, type MenuAction } from "@/components/ui/context-menu"
+import { attachmentActions } from "@/desktop/native-files"
 
 import { useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask, type TimelineItem, type Turn, type UploadRef } from "./session"
@@ -207,7 +208,8 @@ function ReplyMessage({ turn, onTrace, children }: {
 }
 
 function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; sessionId: string | null; provisional: boolean }) {
-  const { api } = useAccount()
+  const account = useAccount()
+  const { api } = account
   const trigger = useRef<HTMLButtonElement>(null)
   const [original, setOriginal] = useState(false)
   const dot = file.name.lastIndexOf(".")
@@ -222,11 +224,13 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
   if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
   const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
   const actions: MenuAction[] = []
+  const native = provisional ? [] : attachmentActions(account, sessionPath(sessionId), file)
   if (!provisional) {
     actions.push(file.media_type
       ? { label: "查看原图", icon: Image, run: () => setOriginal(true) }
       : { label: "预览", icon: Eye, run: () => trigger.current?.click() })
     actions.push(downloadAction(api.link(endpoint), file.name))
+    actions.push(...native)
   }
   actions.push(copyAction("复制文件名", file.name))
   const download = !provisional && <a className="attachment-download" href={api.link(endpoint)} download={file.name}
@@ -235,14 +239,15 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
     const draft = "/uploads/drafts/" + encodeURIComponent(file.id) + "/preview"
     const label = file.image_index ? "图" + file.image_index + "：" : ""
     return <DesktopMenu label="图片操作" items={actions}><div className="message-attachment image-attachment">
-      <ImageThumbnail file={file} endpoint={provisional ? draft : endpoint + "/preview"}
+      <ImageThumbnail file={file} endpoint={provisional ? draft : endpoint + "/preview"} imageMenu={native}
         fallback={provisional ? endpoint + "/preview" : undefined}
         caption={<span className="attachment-details image-attachment-footer">
           <span className="attachment-name" title={label + file.name}>{label}{file.name}</span>
           <span className="attachment-meta">{file.width}×{file.height} · {fileSize(file.size)}</span>
         </span>} />
       {download}
-      {original && !provisional && <OriginalImage file={file} endpoint={endpoint} onClose={() => setOriginal(false)} />}
+      {original && !provisional && <OriginalImage file={file} endpoint={endpoint} imageMenu={native}
+        onClose={() => setOriginal(false)} />}
     </div></DesktopMenu>
   }
   return <DesktopMenu label="附件操作" items={actions}><div className="message-attachment file-attachment">

@@ -17,6 +17,7 @@ import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
 import { chatPath } from "./chat-path"
 import { Monogram } from "@/components/monogram"
+import { directoryActions } from "@/desktop/native-files"
 
 type History = ReturnType<typeof useSessions>
 const desktopQuery = "(min-width: 768px)"
@@ -142,6 +143,7 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
             const location = executionNames[project.execution_environment]
             return <div key={key} className="project-branch">
               <ProjectActions name={project.name} onNew={() => onNew(project.id, owner.account.source)}
+                native={directoryActions(owner.account, "/workspaces/" + project.id, "", undefined, "复制项目路径")}
                 onFiles={() => onProjectFiles(project.id, owner.account.scope)} onRemove={() => owner.projects.remove(project.id)}>
                 <button type="button" className="project-disclosure" aria-expanded={open} aria-controls={listId}
                   title={project.name + " · " + location} aria-description={location}

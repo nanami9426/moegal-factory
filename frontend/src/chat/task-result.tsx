@@ -1,6 +1,8 @@
-import { useContext, useEffect, useState } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronRight, FolderOpen } from "lucide-react"
+import { ChevronRight, Eye, FolderOpen } from "lucide-react"
+import { DesktopMenu, copyAction, downloadAction, type MenuAction } from "@/components/ui/context-menu"
+import { workspaceActions } from "@/desktop/native-files"
 
 import { executionNames, useAccount, type ExecutionEnvironment } from "@/auth/session"
 import { DownloadLink, FilePanelContext } from "@/workspaces/file-panel"
@@ -32,7 +34,9 @@ function isOutput(value: unknown): value is Output {
  */
 function OutputFile({ output, environment }: { output: Output; environment: ExecutionEnvironment }) {
   const { path, version, size } = output
-  const { request } = useAccount()
+  const account = useAccount()
+  const { request } = account
+  const trigger = useRef<HTMLButtonElement>(null)
   const panel = useContext(FilePanelContext)
   const base = panel?.environment === environment ? panel.base : undefined
   const [current, setCurrent] = useState<FileEntry | string | null>(null)
@@ -51,22 +55,33 @@ function OutputFile({ output, environment }: { output: Output; environment: Exec
     return () => controller.abort()
   }, [request, base, environment, path, version, size, panel?.revision])
 
-  const entry = base && current && typeof current !== "string" ? current : null
+  const entry = base && current && typeof current !== "string" && current.version === version
+    && current.path === path && current.size === size ? current : null
   const url: WorkspaceUrl | null = base
     ? (route, params) => workspaceUrl(base, environment)(route, { ...params, version })
     : null
   const preview = entry?.permissions.read && (usesImagePreview(entry) || previewFormat(entry.name).kind !== "unsupported")
   const name = <span>{path}<small>{fileSize(size)}</small></span>
-  return <li>
+  const items: MenuAction[] = []
+  const native = entry && base ? workspaceActions(account, base, entry) : []
+  if (entry && base && url) {
+    if (preview) items.push({ label: "预览", icon: Eye, run: () => trigger.current?.click() })
+    if (entry.permissions.download) {
+      items.push(downloadAction(account.api.link(url("download", { path })), entry.name))
+    }
+    items.push(...native, copyAction("复制文件名", entry.name),
+      copyAction("复制相对路径", path))
+  }
+  return <DesktopMenu label="任务产物操作" items={items}><li>
     {entry && preview && url ? <FilePreview file={entry} endpoint={previewUrl(url, entry)} original={false}
-      label={"预览 " + path}>{name}</FilePreview> : name}
+      triggerRef={trigger} imageMenu={native} label={"预览 " + path}>{name}</FilePreview> : name}
     {entry?.permissions.download && url && <DownloadLink entry={entry} url={url} />}
     {base && panel && <Dialog.Trigger className="rail-icon" title="在文件面板中定位"
       aria-label={"定位 " + path} handle={panel.handle} payload={{ path, version, environment }}>
       <FolderOpen aria-hidden="true" />
     </Dialog.Trigger>}
     {base && typeof current === "string" && <p role="status">{current}</p>}
-  </li>
+  </li></DesktopMenu>
 }
 
 function OutputFiles({ files, environment, compact }: {

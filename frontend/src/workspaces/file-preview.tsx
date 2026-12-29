@@ -3,6 +3,7 @@ import { Dialog } from "@base-ui/react/dialog"
 import { FileText, X } from "lucide-react"
 
 import { useAccount } from "@/auth/session"
+import { DesktopMenu, type MenuAction } from "@/components/ui/context-menu"
 import { fileSize, previewFormat, usesImagePreview, type OfficePreviewResult } from "./preview-formats"
 import { fileError } from "./workspace-files"
 
@@ -88,6 +89,7 @@ interface PreviewSource {
   file: { name: string; size: number | null; media_type?: string | null }
   endpoint?: string
   original?: boolean
+  imageMenu?: readonly MenuAction[]
 }
 
 /**
@@ -98,7 +100,7 @@ interface PreviewSource {
  *   endpoint: 文件预览地址，消息待确认时为空。
  *   original: 上传原件需要拼接单独的图片预览路径。
  */
-function PreviewContent({ file, endpoint, original }: PreviewSource) {
+function PreviewContent({ file, endpoint, original, imageMenu }: PreviewSource) {
   const { name, size, media_type: mediaType } = file
   const image = usesImagePreview(file)
   const { request } = useAccount()
@@ -178,13 +180,15 @@ function PreviewContent({ file, endpoint, original }: PreviewSource) {
     case "pdf": return <object aria-label={name} data={preview.url} type="application/pdf">
       <div className="file-preview-status">当前浏览器不支持 PDF 预览。</div>
     </object>
-    case "image": return <img alt={name} src={preview.url} onError={mediaError} />
+    case "image": return <DesktopMenu label="图片操作" items={imageMenu ?? []}>
+      <img alt={name} src={preview.url} onError={mediaError} />
+    </DesktopMenu>
     case "video": return <video aria-label={name} src={preview.url} controls playsInline onError={mediaError} />
     case "audio": return <audio aria-label={name} src={preview.url} controls onError={mediaError} />
   }
 }
 
-export function FilePreview({ file, endpoint, original = true, children, label, triggerRef }: PreviewSource & {
+export function FilePreview({ file, endpoint, original = true, children, label, triggerRef, imageMenu }: PreviewSource & {
   children: ReactNode; label?: string; triggerRef?: Ref<HTMLButtonElement>
 }) {
   const [open, setOpen] = useState(false)
@@ -192,18 +196,19 @@ export function FilePreview({ file, endpoint, original = true, children, label, 
     <Dialog.Trigger ref={triggerRef} className="file-preview-trigger" aria-label={label ?? "预览 " + file.name}>
       {children}
     </Dialog.Trigger>
-    <PreviewDialog file={file} endpoint={endpoint} original={original} open={open} />
+    <PreviewDialog file={file} endpoint={endpoint} original={original} imageMenu={imageMenu} open={open} />
   </Dialog.Root>
 }
 
 /** 右键查看原图时按附件 ID 加载原始字节，普通左键继续使用最长边 2048 的预览。 */
-export function OriginalImage({ file, endpoint, onClose }: PreviewSource & { onClose: () => void }) {
+export function OriginalImage({ file, endpoint, onClose, imageMenu }: PreviewSource & { onClose: () => void }) {
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose() }}>
-    <PreviewDialog file={file} endpoint={endpoint} original={false} open />
+    <PreviewDialog file={file} endpoint={endpoint} original={false} imageMenu={imageMenu} open />
   </Dialog.Root>
 }
 
-function PreviewDialog({ file, endpoint, original, open }: PreviewSource & { open: boolean }) {
+function PreviewDialog({ open, ...source }: PreviewSource & { open: boolean }) {
+  const { file } = source
   return <Dialog.Portal>
     <Dialog.Backdrop className="modal-backdrop" />
     <Dialog.Popup className="file-preview-dialog" aria-describedby={undefined}>
@@ -211,7 +216,7 @@ function PreviewDialog({ file, endpoint, original, open }: PreviewSource & { ope
         <div><Dialog.Title>{file.name}</Dialog.Title>{file.size != null && <small>{fileSize(file.size)}</small>}</div>
         <Dialog.Close className="rail-icon" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
       </header>
-      <div className="file-preview-body">{open && <PreviewContent file={file} endpoint={endpoint} original={original} />}</div>
+      <div className="file-preview-body">{open && <PreviewContent {...source} />}</div>
     </Dialog.Popup>
   </Dialog.Portal>
 }

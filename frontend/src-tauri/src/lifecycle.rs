@@ -143,9 +143,13 @@ impl Supervisor {
             } else if endpoint.occupied() {
                 self.attach = self.probe.external(&origin);
                 let help = if self.attach {
-                    "连接后，退出鸽酱会保留原服务和后台任务。"
+                    crate::files::attachment_help(
+                        &endpoint.page(self.options.dev),
+                        &origin,
+                        self.options.workspace_root().as_deref(),
+                    )
                 } else {
-                    "端口被其他程序占用。请检查 server.port 或关闭占用程序。"
+                    "端口被其他程序占用。请检查 server.port 或关闭占用程序。".to_owned()
                 };
                 return Err(format!("{origin}\n{help}"));
             } else {
@@ -166,6 +170,7 @@ impl Supervisor {
     }
 
     fn fail(&mut self, message: &str) {
+        self.app.state::<crate::files::FileState>().clear();
         self.phase = Phase::Failed;
         self.options.log(message);
         let title = if self.attach {
@@ -263,6 +268,7 @@ impl Supervisor {
     }
 
     fn recover(&mut self, message: &str) {
+        self.app.state::<crate::files::FileState>().clear();
         self.options.log(message);
         if self.python.is_none() && !self.options.external {
             self.stop_vite();
@@ -287,7 +293,15 @@ impl Supervisor {
                 "未找到鸽酱页面。如果后端只提供 API，请使用 desktop dev --external-backend。",
             );
         }
-        if let Err(error) = window::workbench(&self.app, &page) {
+        let paired = self
+            .options
+            .workspace_root()
+            .is_some_and(|root| crate::files::bind(&self.app, &page, &endpoint.origin(), &root));
+        if !paired {
+            self.options
+                .log("本机文件通道未配对，保留工作台预览和下载。");
+        }
+        if let Err(error) = window::workbench(&self.app, &page, paired) {
             return self.fail(&format!("创建工作台窗口失败，{error}"));
         }
         self.phase = Phase::Running;
@@ -297,7 +311,12 @@ impl Supervisor {
         } else {
             "由鸽酱管理，退出桌面时一并停止。"
         };
-        let detail = format!("本机 Harness  ·  {}\n{mode}", endpoint.origin());
+        let files = if paired {
+            "原生文件操作已启用"
+        } else {
+            "原生文件操作未启用，请核对本机配置和服务版本。"
+        };
+        let detail = format!("本机 Harness  ·  {}\n{mode}\n{files}", endpoint.origin());
         self.options.log(&detail);
         self.screen(Screen::new("running", "本机服务已连接", &detail));
         window::hide(&self.app, "status");
@@ -368,6 +387,9 @@ impl Supervisor {
     }
 
     fn try_exit(&mut self) {
+        if self.app.state::<crate::files::FileState>().busy() {
+            return self.confirm_exit("文件正在保存，退出将取消保存并中断本机任务。".into());
+        }
         let Some(child) = self.python.as_mut() else {
             self.phase = Phase::Stopping;
             return;
@@ -393,6 +415,10 @@ impl Supervisor {
             }
             _ => "暂时无法确认工作量。强制退出可能中断本机回复、上传和后台任务。".to_owned(),
         };
+        self.confirm_exit(detail);
+    }
+
+    fn confirm_exit(&mut self, detail: String) {
         let screen = self
             .app
             .state::<crate::commands::Desktop>()
@@ -414,6 +440,15 @@ impl Supervisor {
     }
 
     fn finish(&mut self) {
+        {
+            let files = self.app.state::<crate::files::FileState>();
+            files.clear();
+            // 先让分块写入任务删除未提交的临时文件，再关闭窗口和进程。
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while files.busy() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         self.options.log("正在退出桌面");
         self.screen(Screen::new("stopping", "正在退出鸽酱", "正在释放本机资源…"));
         let _ = self.app.save_window_state(window::STATE);

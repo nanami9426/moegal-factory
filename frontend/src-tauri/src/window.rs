@@ -90,7 +90,7 @@ fn open_link(url: &Url) {
 }
 
 /// 保留同一 WebView 的草稿和路由。只有运行配置改变来源时才重建窗口。
-pub fn workbench(app: &AppHandle, origin: &str) -> tauri::Result<()> {
+pub fn workbench(app: &AppHandle, origin: &str, paired: bool) -> tauri::Result<()> {
     let url = Url::parse(origin).expect("已验证的回环地址");
     if let Some(main) = app.get_webview_window("main") {
         if main.url()?.origin() == url.origin() {
@@ -102,6 +102,7 @@ pub fn workbench(app: &AppHandle, origin: &str) -> tauri::Result<()> {
     let home = allowed.clone();
     let handle = app.clone();
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .initialization_script(format!("window.__MOEGAL_NATIVE_FILES__ = {paired};"))
         .title("鸽酱")
         .visible(false)
         .inner_size(1440.0, 900.0)

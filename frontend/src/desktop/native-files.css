@@ -1,0 +1,27 @@
+.native-file-notice {
+  position: fixed;
+  z-index: 1200;
+  inset: auto 1.25rem 1.25rem auto;
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  max-width: calc(100vw - 2.5rem);
+  padding: .75rem .9rem;
+  background: #fffefd;
+  border: 1px solid #e5e0df;
+  border-radius: .85rem;
+  box-shadow: 0 4px 22px #30243922;
+  pointer-events: auto;
+  font-size: .86rem;
+}
+.native-file-notice > div { min-width: 0; display: grid; gap: .25rem; }
+.native-file-notice strong { font-weight: 500; overflow-wrap: anywhere; }
+.native-file-notice[role=alert] strong { color: #a6453f; }
+.native-file-notice progress { width: min(16rem, 45vw); height: .4rem; accent-color: var(--plum); }
+.native-file-notice small { color: #706775; }
+.native-file-notice button { flex: none; padding: .35rem; border-radius: .45rem; color: var(--plum); }
+.native-file-notice button:hover { background: #f1ebf3; }
+.file-drop-active { outline: 2px dashed #9076a2; outline-offset: -4px; border-radius: .6rem; background: #ede8f055; }
+.file-drop-status { margin: .35rem 1rem; display: flex; align-items: center; justify-content: center; gap: .5rem; font-size: .86rem; color: var(--plum); }
+.file-drop-status[role=alert] { color: #a6453f; }
+.file-drop-status button { display: grid; place-items: center; padding: .3rem; }

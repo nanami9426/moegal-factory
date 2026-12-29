@@ -25,7 +25,7 @@ flowchart LR
 
 ## Windows 桌面入口
 
-[Tauri 2 桌面宿主](../frontend/src-tauri/src/main.rs)用 WebView2 打开同一套 React 工作台。常规运行时页面由本机 Harness 托管，开发时由 Vite 代理接口。聊天、文件和双端身份仍走 HTTP 与 SSE。桌面控制命令只开放给随程序编译的状态窗口。
+[Tauri 2 桌面宿主](../frontend/src-tauri/src/main.rs)用 WebView2 打开同一套 React 工作台。常规运行时页面由本机 Harness 托管，开发时由 Vite 代理接口。聊天、文件和双端身份仍走 HTTP 与 SSE。起停命令只开放给内嵌状态窗口。主窗口与本机服务配对后，才可通过[原生文件接口](operations/native-files.md#实现和验证)请求打开、定位、保存和复制素材。
 
 [生命周期管理器](../frontend/src-tauri/src/lifecycle.rs)通过[父子进程管道](../moegal_factory/desktop.py)确认本机服务就绪并请求退出。关窗仅隐藏主窗口。退出时检查自有服务的任务、回复和上传。由 IDE 或终端单独启动的服务仍由原进程管理。[启动、调试与验证](operations/desktop.md)
 

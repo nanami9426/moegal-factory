@@ -24,6 +24,7 @@ from .database import open_database
 from .storage import DATABASE_ERRORS
 from .storage.tasks import historical_native_kinds
 from .gateway import router as gateway_router
+from .native_files import DesktopBridge, router as native_router
 from .harness.agent import create_agent, create_provider, create_title_agent
 from .harness.trajectory import upstream_request, upstream_response
 from .harness.web import open_web
@@ -131,6 +132,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if (runtime is None or runtime.mode == "cloud") and settings.filesystem.enabled:
             client = await stack.enter_async_context(filesystem_client(settings.filesystem))
         app.state.auth = AuthStore(pool)
+        if runtime and runtime.mode == "local" and sys.platform == "win32":
+            bridge = DesktopBridge(settings.native.workspace_root, settings.server.port, runtime.cloud_url)
+            try:
+                app.state.desktop_bridge = stack.enter_context(bridge.publish())
+            except OSError:
+                logging.getLogger(__name__).warning("桌面文件通道不可用，仍可通过工作台预览和下载。")
         enable_local = runtime is None or runtime.mode == "local"
         if runtime and runtime.cloud_url:
             app.state.cloud_transport = await stack.enter_async_context(httpx.AsyncHTTPTransport(trust_env=False))
@@ -221,6 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     instance.state.settings = settings
     install_auth(instance)
     install_http_handlers(instance)
+    instance.include_router(native_router)
     for router in (auth_router, workspace_router, file_router, model_router, chat_router, upload_router, gateway_router):
         instance.include_router(router)
     return instance

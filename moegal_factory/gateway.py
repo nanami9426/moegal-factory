@@ -24,6 +24,11 @@ _RESPONSE_HEADERS = (
 )
 
 
+def cloud_cookie_name(target: str) -> str:
+    """区分各云端入口的登录态，桌面下载与同源代理使用完全相同的名称。"""
+    return "moegal_remote_" + hashlib.sha256(target.encode()).hexdigest()[:16]
+
+
 class CloudResponse(StreamingResponse):
     """传递 SSE、预览与大文件分块，客户端断开时关闭云端连接。
 
@@ -70,7 +75,7 @@ async def proxy_cloud(request: Request, path: str) -> Response:
     if not await state.auth.resolve(current_token(request)):
         raise HTTPException(401, "本机会话已过期。", headers={"X-Moegal-Login": "local"})
     target = runtime.cloud_url
-    cookie = "moegal_remote_" + hashlib.sha256(target.encode()).hexdigest()[:16]
+    cookie = cloud_cookie_name(target)
     headers = {key: request.headers[key] for key in _REQUEST_HEADERS if key in request.headers}
     headers.update({"accept-encoding": "identity", "x-moegal-proxy": "cloud"})
     if token := request.cookies.get(cookie):

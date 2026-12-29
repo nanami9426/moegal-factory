@@ -80,6 +80,17 @@ impl Options {
         Endpoint::parse(&raw, self.dev, self.external)
     }
 
+    pub fn workspace_root(&self) -> Option<PathBuf> {
+        let raw = fs::read_to_string(&self.config).ok()?;
+        let config = toml::from_str::<toml::Table>(&raw).ok()?;
+        let root = config
+            .get("native")
+            .and_then(|n| n.get("workspace_root"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or(".local/windows");
+        Some(self.root.join(root))
+    }
+
     pub fn python(&self) -> Result<Managed, String> {
         let python = self.root.join(".venv/Scripts/python.exe");
         if !python.is_file() {
@@ -297,6 +308,19 @@ mod tests {
             stream.write_all(message.as_bytes()).unwrap();
         });
         origin
+    }
+
+    #[test]
+    fn warn_before_attaching_to_an_older_harness() {
+        let origin = response(
+            "200 OK",
+            "Content-Type: application/json",
+            r#"{"mode":"local","cloud_configured":true}"#,
+        );
+        let help = crate::files::attachment_help(&origin, &origin, Some(Path::new("workspace")));
+        for text in ["旧版本", "在资源管理器中打开", "复制项目路径", "重试"] {
+            assert!(help.contains(text));
+        }
     }
 
     #[test]

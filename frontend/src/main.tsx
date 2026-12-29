@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client"
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router"
 import { isTauri } from "@tauri-apps/api/core"
 import { DesktopMenuHost } from "@/components/ui/context-menu"
+import { NativeFileStatus } from "@/desktop/native-files"
 
 import { AuthGate } from "./auth/AuthGate"
 import { clearCopiedChatState } from "./chat/tab-state"
@@ -24,6 +25,7 @@ clearCopiedChatState()
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     {isTauri() && <DesktopMenuHost />}
+    {isTauri() && <NativeFileStatus />}
     <BrowserRouter useTransitions={false}>
       <Routes>
         <Route element={<AuthGate>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
+import { isTauri } from "@tauri-apps/api/core"
 import "./uploads.css"
 import { Copy, Download, Eye, FilePlus2, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
 import { useAccount, type ExecutionEnvironment } from "@/auth/session"
@@ -8,6 +9,7 @@ import { DesktopMenu, copyAction, downloadAction, type MenuAction } from "@/comp
 import { FilePreview } from "./file-preview"
 import { fileSize } from "./preview-formats"
 import { joinPath } from "./workspace-files"
+import { attachmentActions } from "@/desktop/native-files"
 
 export { fileSize }
 
@@ -36,6 +38,9 @@ export function useTransfers(endpoint: string, destination: Destination) {
   const { workspaceId, environment, directory } = destination
   const { api } = useAccount()
   const [transfers, setTransfers] = useState<Transfer[]>([])
+  const [dragging, setDragging] = useState(false)
+  const [dropError, setDropError] = useState("")
+  const endDrag = () => setDragging(false)
   const requests = useRef(new Map<string, XMLHttpRequest>())
   const picker = useRef<HTMLInputElement>(null)
   const order = useRef<string[]>([])
@@ -101,16 +106,41 @@ export function useTransfers(endpoint: string, destination: Destination) {
     // 直接让浏览器发送 File，避免把大型模型读入 JS 内存。沿用 XHR 默认的无限超时。
     req.send(file)
   }
-  const drop = (event: DragEvent) => {
+  const drop = (event: DragEvent): boolean => {
+    if (!event.dataTransfer.types.includes("Files")) return false
+    event.preventDefault()
+    event.stopPropagation()
+    setDragging(false)
+    // 拖入文件夹时 WebView2 也可能给出一个大小为零的 File，先检查整批，避免部分误传。
+    const files = Array.from(event.dataTransfer.files)
+    if (!files.length || Array.from(event.dataTransfer.items ?? []).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+      setDropError("暂不支持拖入文件夹，请选择其中的文件。")
+      return false
+    }
+    setDropError("")
+    for (const file of files) start(file)
+    return true
+  }
+  const drag = (event: DragEvent) => {
     if (!event.dataTransfer.types.includes("Files")) return
     event.preventDefault()
-    for (const file of Array.from(event.dataTransfer.files)) start(file)
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = "copy"
+    if (isTauri()) setDragging(true)
   }
+  const leave = (event: DragEvent) => {
+    if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) endDrag()
+  }
+  const location = environment === "sandbox" ? "云端" : environment === "windows" ? "本机" : "位置未确认"
+  const target = directory != null ? "当前目录" : endpoint === "/uploads/drafts" ? "当前对话" : "上传原件"
   const pick = () => picker.current?.click()
   return {
-    busy: transfers.length > 0, drop, pick,
+    busy: transfers.length > 0, drop, pick, drag, leave, dragging, endDrag,
     paste: (files: File[]) => { for (const file of files) start(file) },
-    drag: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() },
+    dropNotice: dragging ? <div className="file-drop-status" role="status">松开以添加到{target} · {location}</div>
+      : dropError && <div className="file-drop-status" role="alert">{dropError}
+        <button type="button" aria-label="关闭拖入提示" onClick={() => setDropError("")}><X size={15} /></button>
+      </div>,
     button: <>
       {/* 确认目标后才挂载文件选择器，位置改变时使旧的选择操作失效。 */}
       {environment && <input key={directory ?? workspaceId ?? environment} hidden ref={picker} type="file" multiple
@@ -163,8 +193,9 @@ function useImagePreview(
   return preview
 }
 
-export function ImageThumbnail({ file, endpoint, fallback, caption }: {
+export function ImageThumbnail({ file, endpoint, fallback, caption, imageMenu }: {
   file: UploadRef; endpoint: string; fallback?: string; caption?: ReactNode
+  imageMenu?: readonly MenuAction[]
 }) {
   const { request } = useAccount()
   const [open, setOpen] = useState(false)
@@ -191,16 +222,19 @@ export function ImageThumbnail({ file, endpoint, fallback, caption }: {
     {open && createPortal(<div className="image-preview-overlay" role="dialog" aria-modal="true" aria-label={label + " " + file.name}
       onClick={() => setOpen(false)}>
       <button type="button" className="image-preview-close" aria-label="关闭图片预览" onClick={() => setOpen(false)}>×</button>
-      <img src={full.url || url} alt={label + " " + file.name} onClick={e => e.stopPropagation()} />
+      <DesktopMenu label="图片操作" items={imageMenu ?? []}>
+        <img src={full.url || url} alt={label + " " + file.name} onClick={e => e.stopPropagation()} />
+      </DesktopMenu>
     </div>, document.body)}
   </>
 }
 
-export function UploadManager({ base, revision, environment, onDragOver, onDrop, onCopy, menu }: {
+export function UploadManager({ base, revision, environment, onDragOver, onDragLeave, onDrop, onCopy, menu }: {
   base: string
   revision: string
   environment: ExecutionEnvironment
   onDragOver: (event: DragEvent) => void
+  onDragLeave: (event: DragEvent) => void
   onDrop: (event: DragEvent) => void
   onCopy: (file: UploadRef) => void
   menu: readonly MenuAction[]
@@ -232,33 +266,36 @@ export function UploadManager({ base, revision, environment, onDragOver, onDrop,
     } catch { setError("删除失败，请重试。") }
   }
   return <DesktopMenu label="上传原件目录" items={menu}>
-    <section className="file-body upload-manager" onDragOver={onDragOver} onDrop={onDrop}>
+    <section className="file-body upload-manager" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
       {error && <p role="alert">{error}</p>}
       {!error && !items && <p role="status">正在读取…</p>}
       {!error && items?.length === 0 && <p>暂无上传文件</p>}
-      <ul>{items?.map(item => <OriginalRow key={item.id} item={item} endpoint={base + "/" + item.id}
+      <ul>{items?.map(item => <OriginalRow key={item.id} item={item} base={base}
         onCopy={() => onCopy(item)} deleting={deleting === item.id} confirm={() => setDeleting(item.id)}
         cancel={() => setDeleting(null)} remove={() => void remove(item)} />)}</ul>
     </section>
   </DesktopMenu>
 }
 
-function OriginalRow({ item, endpoint, onCopy, deleting, confirm, cancel, remove }: {
+function OriginalRow({ item, base, onCopy, deleting, confirm, cancel, remove }: {
   item: UploadRef
-  endpoint: string
+  base: string
   onCopy: () => void
   deleting: boolean
   confirm: () => void
   cancel: () => void
   remove: () => void
 }) {
-  const { api } = useAccount()
-  const href = api.link(endpoint)
+  const account = useAccount()
+  const endpoint = base + "/" + item.id
+  const href = account.api.link(endpoint)
   const preview = useRef<HTMLButtonElement>(null)
+  const native = attachmentActions(account, base, item)
   // 原件只能走附件 ID 接口。右键删除也只展开现有的二次确认按钮。
   const menu: MenuAction[] = [
     { label: "预览", icon: Eye, run: () => preview.current?.click() },
     downloadAction(href, item.name, "下载原件"),
+    ...native,
     copyAction("复制文件名", item.name),
   ]
   if (!deleting) {
@@ -269,7 +306,7 @@ function OriginalRow({ item, endpoint, onCopy, deleting, confirm, cancel, remove
   }
   return <DesktopMenu label="原件操作" items={menu}>
     <li>
-      <FilePreview file={item} endpoint={endpoint} triggerRef={preview}>
+      <FilePreview file={item} endpoint={endpoint} triggerRef={preview} imageMenu={native}>
         <span>{item.name}<small>{fileSize(item.size)} · 原件</small></span>
       </FilePreview>
       <a className="rail-icon" href={href} download={item.name}

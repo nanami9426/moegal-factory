@@ -133,7 +133,8 @@ export function ChatComposer({
   }
 
   return (
-    <form onDragOver={uploads.drag} onDrop={uploads.drop} className="composer-form" aria-label="发送聊天消息" onSubmit={event => {
+    <form onDragOver={uploads.drag} onDragLeave={uploads.leave} onDrop={uploads.drop}
+      className={uploads.dragging ? "composer-form file-drop-active" : "composer-form"} aria-label="发送聊天消息" onSubmit={event => {
       event.preventDefault()
       if (menu) void selectCommand()
       else if (!submitting && hasModel && hasContent && !uploads.busy && !attachmentError) onSend()
@@ -145,6 +146,7 @@ export function ChatComposer({
           <Minimize2 size={16} aria-hidden="true" /><span>压缩上下文</span><code>/compact</code>
         </button>
       </div>}
+      {uploads.dropNotice}
       {uploads.status}
       {attachments.length > 0 && <div className="upload-chips draft-attachments">{(uploads.busy
         ? attachments.map(f => ({ ...f, image_index: undefined }))

@@ -18,6 +18,8 @@
 
 桌面版第一次构建后可双击 `frontend\src-tauri\target\release\moegal-desktop.exe`，请保留源码目录和项目虚拟环境。**关窗会隐藏到托盘，彻底退出请选择托盘里的「退出鸽酱」。** 选择「连接现有服务」时，退出桌面会保留原有后端。
 
+在 Windows 桌面版里，右键项目可以打开目录，右键素材可以定位、另存为或复制图片。更新后请同时重启本机服务和桌面程序，在托盘「本机服务状态」中确认配对成功。[原生文件操作与验证](docs/operations/native-files.md)
+
 本机数据库默认为 `%LOCALAPPDATA%\MoegalFactory\database\moegal.db`。聊天、偏好、项目索引和任务保存在 SQLite 中。项目文件和[上传原件](docs/frontend/uploads.md)由 `native.workspace_root` 管理。已有本机 PostgreSQL 配置的用户请将 `[database]` 下的 `dsn`、`test_dsn` 替换为 `path = ""`。本机从新库开始，旧数据不导入。[存储位置与验证](docs/backend/storage.md)
 
 **PowerShell 使用运行 Harness 的 Windows 账号权限，没有沙箱隔离。** 本机入口只允许回环访问。模型请求仍会发送给所配置的上游，使用远程模型时需要网络连接。
