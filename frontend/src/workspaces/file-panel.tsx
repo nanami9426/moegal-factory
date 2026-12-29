@@ -1,11 +1,13 @@
-import { createContext, useEffect, useMemo, useState, type ComponentProps } from "react"
+import { createContext, useEffect, useMemo, useRef, useState, type ComponentProps } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import {
-  ArrowUp, BookMarked, ChevronRight, Download, FileText, Folder, FolderOpen, FolderPlus, FolderUp, Image, RefreshCw, X,
+  ArrowUp, BookMarked, ChevronRight, Download, Eye, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, FolderUp, Image,
+  Paperclip, RefreshCw, X,
 } from "lucide-react"
 import { executionNames, useAccount, type ExecutionEnvironment } from "../auth/session"
+import { copyAction, DesktopMenu, downloadAction, type MenuAction } from "@/components/ui/context-menu"
 
-import { FileActionDialog, FileActions, type FileOperation } from "./file-actions"
+import { FileActionDialog, FileActions, fileMutations, type FileOperation } from "./file-actions"
 import { FilePreview } from "./file-preview"
 import { fileSize, previewFormat, usesImagePreview } from "./preview-formats"
 import { UploadManager, useTransfers } from "./uploads"
@@ -16,18 +18,24 @@ import {
 type Contents = { entries: FileEntry[] } | { content: string } | { error: string }
 const uploadPath = "user_upload"
 
-function SpecialFolder({ kind, name, ...button }: {
+function SpecialFolder({ kind, name, onClick, ...button }: {
   kind: "upload" | "memory"
   name: string
-} & Pick<ComponentProps<"button">, "disabled" | "onClick" | "onDrop" | "onDragOver">) {
+  onClick: () => void
+} & Pick<ComponentProps<"button">, "disabled" | "onDrop" | "onDragOver">) {
   const memory = kind === "memory"
   const Icon = memory ? BookMarked : FolderUp
-  return <button type="button" className="special-folder"
-    aria-description={memory ? "只读，可预览和下载" : undefined} {...button}>
-    <Icon size={18} />
-    <span>{name} <small>{memory ? "项目记忆" : "上传原件"}</small></span>
-    <ChevronRight size={15} />
-  </button>
+  return <DesktopMenu label="文件夹操作" items={[
+    { label: "打开", icon: FolderOpen, run: onClick, disabled: button.disabled },
+    copyAction("复制相对路径", name),
+  ]}>
+    <button type="button" className="special-folder" onClick={onClick}
+      aria-description={memory ? "只读，可预览和下载" : undefined} {...button}>
+      <Icon size={18} />
+      <span>{name} <small>{memory ? "项目记忆" : "上传原件"}</small></span>
+      <ChevronRight size={15} />
+    </button>
+  </DesktopMenu>
 }
 
 export type FileTarget = { path: string; version: string; environment: ExecutionEnvironment }
@@ -133,6 +141,20 @@ function Browser({ base, project, environment, revision, target }: {
   const memory = !path && data && "entries" in data
     ? data.entries.find(entry => entry.role === "memory" && entry.kind === "directory") : undefined
   const enterUploads = () => navigate([uploadPath])
+  const createFolder = () => setOperation({ action: "mkdir", path })
+  const canAdd = writable && data && "entries" in data
+  const menu: MenuAction[] = []
+  if (canAdd) {
+    menu.push(
+      { label: "新建文件夹", icon: FolderPlus, run: createFolder },
+      { label: "添加文件", icon: FilePlus2, run: transfers.pick },
+    )
+  } else if (inUploads) {
+    menu.push({ label: "上传文件", icon: Paperclip, run: originals.pick })
+  }
+  if (current?.kind !== "file") {
+    menu.push({ label: "刷新文件列表", icon: RefreshCw, run: refresh, separatorBefore: menu.length > 0 })
+  }
   return <>
     <div className="file-path">
       {path && <button className="rail-icon" aria-label="上一级目录"
@@ -142,8 +164,8 @@ function Browser({ base, project, environment, revision, target }: {
       <button className="rail-icon" aria-label="刷新文件" title="刷新文件" onClick={refresh}><RefreshCw size={16} /></button>
     </div>
     {inUploads && <div className="file-toolbar">{originals.button}</div>}
-    {writable && data && "entries" in data && <div className="file-toolbar">
-      <button type="button" onClick={() => setOperation({ action: "mkdir", path })}>
+    {canAdd && <div className="file-toolbar">
+      <button type="button" onClick={createFolder}>
         <FolderPlus size={16} />新建文件夹
       </button>
       {transfers.button}
@@ -155,10 +177,10 @@ function Browser({ base, project, environment, revision, target }: {
     </p>}
     {message && <p role="status" className="file-message">{message}
       <button aria-label="关闭提示" onClick={() => setMessage("")}><X size={14} /></button></p>}
-    {inUploads ? <UploadManager base={base + "/uploads"} onDragOver={originals.drag} onDrop={originals.drop}
+    {inUploads ? <UploadManager base={base + "/uploads"} onDragOver={originals.drag} onDrop={originals.drop} menu={menu}
       onCopy={file => setOperation({ action: "copy", uploadId: file.id, path: "user_upload/" + file.name })}
       environment={environment} revision={revision + "/" + reload} />
-    : <div className="file-body">
+    : <DesktopMenu label="目录操作" items={menu}><div className="file-body">
       {!path && <>
         <SpecialFolder kind="upload" name={uploadPath} onClick={enterUploads} onDragOver={originals.drag}
           onDrop={event => {
@@ -175,7 +197,7 @@ function Browser({ base, project, environment, revision, target }: {
         : data.entries.length ? <ul>{data.entries.map(entry => entry === memory ? null :
           <FileRow key={entry.name} entry={entry} url={url} located={entry === match} open={() => navigate([...stack, entry])}
             choose={setOperation} />)}</ul> : <p>{path ? "目录为空" : "暂无其他文件"}</p>}
-    </div>}
+    </div></DesktopMenu>}
     {operation && <FileActionDialog operation={operation} url={url} onClose={result => {
       setOperation(null)
       if (result) { setMessage(result); refresh() }
@@ -183,10 +205,15 @@ function Browser({ base, project, environment, revision, target }: {
   </>
 }
 
-export function DownloadLink({ entry, url }: { entry: FileEntry; url: WorkspaceUrl }) {
+function useDownloadHref(entry: FileEntry, url: WorkspaceUrl): string {
   const { api } = useAccount()
+  return api.link(url("download", { path: entry.path }))
+}
+
+export function DownloadLink({ entry, url }: { entry: FileEntry; url: WorkspaceUrl }) {
+  const href = useDownloadHref(entry, url)
   return <a className="rail-icon" aria-label={"下载 " + entry.name} title="下载"
-    download={entry.name} href={api.link(url("download", { path: entry.path }))}><Download /></a>
+    download={entry.name} href={href}><Download /></a>
 }
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -227,12 +254,28 @@ function FileRow({ entry, url, open, choose, located }: {
     <Icon size={17} />
     <span>{entry.name}<small title={entry.media_type ?? undefined}>{meta}</small></span>
   </>
-  return <li className="file-row" data-located={located || undefined} ref={located ? scrollIntoView : undefined}>
-    {inline || !entry.permissions.read
-      ? <button className="file-name" aria-label={entry.name} aria-description={meta}
-          disabled={!entry.permissions.read} onClick={open}>{title}</button>
-      : <FilePreview file={entry} label={entry.name} endpoint={previewUrl(url, entry)} original={false}>{title}</FilePreview>}
-    {entry.permissions.download && <DownloadLink entry={entry} url={url} />}
-    <FileActions entry={entry} choose={choose} />
-  </li>
+  const preview = useRef<HTMLButtonElement>(null)
+  const href = useDownloadHref(entry, url)
+  const mutations = fileMutations(entry, choose)
+  const menu: MenuAction[] = []
+  if (entry.permissions.read) {
+    menu.push({
+      label: directory ? "打开" : "预览", icon: directory ? FolderOpen : Eye,
+      run: inline ? open : () => preview.current?.click(),
+    })
+  }
+  if (entry.permissions.download) menu.push(downloadAction(href, entry.name))
+  menu.push(copyAction("复制相对路径", entry.path), ...mutations)
+
+  return <DesktopMenu label={directory ? "文件夹操作" : "文件操作"} items={menu}>
+    <li className="file-row" data-located={located || undefined} ref={located ? scrollIntoView : undefined}>
+      {inline || !entry.permissions.read
+        ? <button className="file-name" aria-label={entry.name} aria-description={meta}
+            disabled={!entry.permissions.read} onClick={open}>{title}</button>
+        : <FilePreview file={entry} label={entry.name} endpoint={previewUrl(url, entry)} original={false}
+            triggerRef={preview}>{title}</FilePreview>}
+      {entry.permissions.download && <DownloadLink entry={entry} url={url} />}
+      <FileActions name={entry.name} items={mutations} />
+    </li>
+  </DesktopMenu>
 }

@@ -1,6 +1,8 @@
 import { lazy, StrictMode, Suspense } from "react"
 import { createRoot } from "react-dom/client"
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router"
+import { isTauri } from "@tauri-apps/api/core"
+import { DesktopMenuHost } from "@/components/ui/context-menu"
 
 import { AuthGate } from "./auth/AuthGate"
 import { clearCopiedChatState } from "./chat/tab-state"
@@ -21,6 +23,7 @@ initDesktop()
 clearCopiedChatState()
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
+    {isTauri() && <DesktopMenuHost />}
     <BrowserRouter useTransitions={false}>
       <Routes>
         <Route element={<AuthGate>

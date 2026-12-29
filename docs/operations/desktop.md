@@ -21,6 +21,23 @@ python deploy.py desktop start
 
 **如果已经有本机服务在运行**，如浏览器正在使用 5000 端口，选择「连接现有服务」。桌面端关闭后原服务仍会运行。其他程序占用了配置端口时，请更换 `server.port` 或释放端口。换端口不能解除 SQLite 的独占调度锁，同一数据库只能交给一个 Harness。
 
+## 工作台右键菜单
+
+右键点击目标即可操作，不必先切换聊天。右键另一行可直接换菜单。方向键选择，Enter 执行，Esc 关闭当前菜单。工作台空白处不弹出网页菜单，输入框和重命名框保留系统的文本编辑菜单。普通浏览器仍使用浏览器菜单。
+
+| 右键位置 | 常用操作 |
+| --- | --- |
+| 侧栏对话 | 重命名、复制对话名称、删除对话。 |
+| 项目 | 在此项目中新建对话、查看项目文件、复制项目名称、移除项目。在当前项目内查看文件会保留当前聊天。 |
+| 提问、回答 | 复制消息、将提问放入输入框。回答可复制正文或 Markdown，也可查看对话轨迹。 |
+| 聊天中选中的文字、代码块 | 复制或[引用到输入框](../frontend/chat.md#桌面端引用和复制)。选区优先于整段回答或代码。 |
+| 已发送的图片和附件 | [查看原图、预览、下载或复制文件名](../frontend/uploads.md#在聊天里预览文件)。 |
+| 文件、文件夹或目录留白 | 按权限显示[文件操作](../frontend/projects.md#在文件面板整理素材)。在可写目录留白处可以新建文件夹、添加文件或刷新。 |
+
+例如，右键另一个项目选择「查看项目文件」，再右键文件复制相对路径。核对文件面板标注的执行环境和路径，按 Esc 应只收起菜单。删除文件、删除对话和移除项目仍需确认。
+
+[菜单组件](../../frontend/src/components/ui/context-menu.tsx)使用 Base UI 定位和处理键盘操作。[菜单样式](../../frontend/src/components/ui/context-menu.css)与工作台共用主题色。项目和对话入口见[侧栏](../../frontend/src/chat/chat-shell.tsx)和[历史记录行](../../frontend/src/chat/history-row.tsx)。在已安装依赖的仓库根目录运行 `npm --prefix frontend run test:e2e -- desktop-`，可检查[侧栏](../../frontend/tests/desktop-sidebar.spec.ts)、[聊天](../../frontend/tests/desktop-chat.spec.ts)、[附件](../../frontend/tests/desktop-attachments.spec.ts)和[文件](../../frontend/tests/desktop-files.spec.ts)。
+
 ## 关窗和退出
 
 | 操作 | 结果 |

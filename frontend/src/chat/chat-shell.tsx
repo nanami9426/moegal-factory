@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import { ChevronRight, Cloud, Monitor, PanelLeft, PanelLeftClose, SquarePen, X } from "lucide-react"
+import { useLocation, useNavigate } from "react-router"
 import type { SessionSummary } from "./session"
 import type { useSessions } from "./use-sessions"
 import { AccountMenu } from "@/auth/account-menu"
@@ -14,6 +15,7 @@ import { ProjectActions } from "@/workspaces/project-actions"
 import { FilePanel, FilePanelContext, type FileTarget } from "@/workspaces/file-panel"
 import "@/workspaces/workspaces.css"
 import { HistoryRow } from "./history-row"
+import { chatPath } from "./chat-path"
 import { Monogram } from "@/components/monogram"
 
 type History = ReturnType<typeof useSessions>
@@ -58,8 +60,7 @@ interface SidebarProps extends Omit<ShellProps,
   chatFilter: ProjectFilter
   setChatFilter: (filter: ProjectFilter) => void
   onCloseDrawer?: () => void
-  expanded: Set<string>
-  onToggleProject: (id: string) => void
+  onProjectFiles: (id: string, scope: string) => void
 }
 
 interface HistoryItem {
@@ -67,8 +68,8 @@ interface HistoryItem {
   owner: Library
 }
 
-function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects, expanded,
-  onToggleProject, onCreated, composerRef, defaultEnvironment, chatFilter, setChatFilter }: SidebarProps) {
+function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, onSettings, projects,
+  onProjectFiles, onCreated, composerRef, defaultEnvironment, chatFilter, setChatFilter }: SidebarProps) {
   const navId = useId()
   const { defaultSource, cloudState, requestLogin } = useConnections()
   const { libraries, current } = useLibraries()
@@ -135,20 +136,21 @@ function Sidebar({ history, activeId, onHome, onNew, onCloseDrawer, onDelete, on
               : <>暂无{projects.filter === "windows" ? sourceNames.local : sourceNames.cloud}项目</>}</p>}
           {visible.map(({ project, owner }) => {
             const key = owner.account.scope + ":" + project.id
-            const open = expanded.has(key)
+            const open = owner.projects.expanded.has(project.id)
             const listId = navId + key
             const rows = groups.get(key)
             const location = executionNames[project.execution_environment]
             return <div key={key} className="project-branch">
-              <div className="project-row">
+              <ProjectActions name={project.name} onNew={() => onNew(project.id, owner.account.source)}
+                onFiles={() => onProjectFiles(project.id, owner.account.scope)} onRemove={() => owner.projects.remove(project.id)}>
                 <button type="button" className="project-disclosure" aria-expanded={open} aria-controls={listId}
-                  title={project.name + " · " + location} aria-description={location} onClick={() => onToggleProject(key)}>
+                  title={project.name + " · " + location} aria-description={location}
+                  onClick={() => owner.projects.setProjectOpen(project.id, !open)}>
                   <ChevronRight className="disclosure-arrow" aria-hidden="true" />
                   {project.execution_environment === "windows" ? <Monitor aria-hidden="true" /> : <Cloud aria-hidden="true" />}
                   <span>{project.name}</span>
                 </button>
-                <ProjectActions name={project.name} onNew={() => onNew(project.id, owner.account.source)} onRemove={() => owner.projects.remove(project.id)} />
-              </div>
+              </ProjectActions>
               <div id={listId} className="project-chats" hidden={!open}>
                 {open && (rows?.length ? historyRows(rows) : !owner.chat.history.error && <p className="history-status">
                   {owner.chat.history.loading ? "正在读取…" : "暂无聊天"}</p>)}
@@ -187,12 +189,13 @@ export function ChatShell({
   const toggleLabel = collapsed ? "展开历史侧栏" : "折叠历史侧栏"
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(desktopQuery).matches)
-  const [expanded, setExpanded] = useState(new Set<string>())
   const [chatFilter, setChatFilter] = useState<ProjectFilter>("all")
   const focusComposer = useRef(false)
   const [deletedId, setDeletedId] = useState<string | null>(null)
   const title = activeId ? history.sessions.find(session => session.session_id === activeId)?.title : project?.name
   const [fileHandle] = useState(() => Dialog.createHandle<FileTarget>())
+  const location = useLocation()
+  const navigate = useNavigate()
   const [fileRefresh, setFileRefresh] = useState(0)
   const files = {
     base: workspaceId ? "/workspaces/" + workspaceId : "/sessions/" + activeId,
@@ -201,20 +204,28 @@ export function ChatShell({
     handle: fileHandle,
   }
 
-  useEffect(() => {
-    if (!workspaceId) return
-    const key = current.account.scope + ":" + workspaceId
-    setExpanded(previous => previous.has(key) ? previous : new Set(previous).add(key))
-  }, [workspaceId, current.account.scope])
-
-  function toggleProject(id: string) {
-    setExpanded(previous => {
-      const next = new Set(previous)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  function openProjectFiles(id: string, scope: string): void {
+    setDrawerOpen(false)
+    if (id === workspaceId && scope === current.account.scope) {
+      fileHandle.open(null)
+      return
+    }
+    // 直接进入项目页面，不走清空输入的新建流程。两端的项目编号可能相同。
+    void navigate(chatPath(id, null), { state: { accountScope: scope, openProjectFiles: id } })
   }
+
+  useEffect(() => {
+    if (!workspaceId || location.state?.openProjectFiles !== workspaceId ||
+      location.state.accountScope !== current.account.scope) return
+    fileHandle.open(null)
+    // 面板打开后消费一次性请求，前进、后退或刷新时不再自动弹出。
+    void navigate(location.pathname, { replace: true, state: { accountScope: current.account.scope } })
+  }, [workspaceId, location, current.account.scope, fileHandle, navigate])
+
+  const { setProjectOpen } = projects
+  useEffect(() => {
+    if (workspaceId) setProjectOpen(workspaceId, true)
+  }, [workspaceId, setProjectOpen])
 
   useEffect(() => {
     if (!settings && !activeId && focusComposer.current && !drawerOpen) composerRef.current?.focus()
@@ -258,8 +269,8 @@ export function ChatShell({
   // 设置独占整个窗口，但保留聊天侧栏的折叠状态和已展开项目。
   if (onReturnToChat) return <SettingsPage onReturnToChat={onReturnToChat}>{children}</SettingsPage>
 
-  const sidebarProps = { history, activeId, expanded, projects, defaultEnvironment, chatFilter, setChatFilter,
-    composerRef, onSettings, onToggleProject: toggleProject,
+  const sidebarProps = { history, activeId, projects, defaultEnvironment, chatFilter, setChatFilter,
+    composerRef, onSettings, onProjectFiles: openProjectFiles,
     onCreated: projectCreated, onNew: startChat, onDelete: deleteSession }
   return (
     <Dialog.Root open={drawerOpen} onOpenChange={open => {

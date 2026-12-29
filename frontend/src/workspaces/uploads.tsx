@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import "./uploads.css"
-import { Copy, Download, FilePlus2, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
+import { Copy, Download, Eye, FilePlus2, Paperclip, RotateCcw, Trash2, X } from "lucide-react"
 import { useAccount, type ExecutionEnvironment } from "@/auth/session"
 import type { UploadRef } from "@/chat/session"
+import { DesktopMenu, copyAction, downloadAction, type MenuAction } from "@/components/ui/context-menu"
 import { FilePreview } from "./file-preview"
 import { fileSize } from "./preview-formats"
 import { joinPath } from "./workspace-files"
@@ -105,8 +106,9 @@ export function useTransfers(endpoint: string, destination: Destination) {
     event.preventDefault()
     for (const file of Array.from(event.dataTransfer.files)) start(file)
   }
+  const pick = () => picker.current?.click()
   return {
-    busy: transfers.length > 0, drop,
+    busy: transfers.length > 0, drop, pick,
     paste: (files: File[]) => { for (const file of files) start(file) },
     drag: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() },
     button: <>
@@ -116,12 +118,12 @@ export function useTransfers(endpoint: string, destination: Destination) {
           for (const file of Array.from(e.target.files ?? [])) start(file)
           e.target.value = ""
         }} />}
-      {directory != null ? <button type="button" onClick={() => picker.current?.click()} title="上传到当前目录">
+      {directory != null ? <button type="button" onClick={pick} title="上传到当前目录">
         <FilePlus2 size={16} />添加文件
       </button> : <button className={destination.showLabel ? undefined : "rail-icon upload-trigger"}
         type="button" disabled={!environment}
         title={environment ? "上传文件" : "尚未确认上传位置"} aria-label="上传文件"
-        onClick={() => picker.current?.click()}><Paperclip size={17} />{destination.showLabel && "上传文件"}</button>}
+        onClick={pick}><Paperclip size={17} />{destination.showLabel && "上传文件"}</button>}
     </>,
     status: transfers.length > 0 && <div className="upload-chips" aria-live="polite">{transfers.map(t =>
       <span className="upload-chip" key={t.key}><span>{joinPath(t.directory ?? "", t.file.name)} · {fileSize(t.file.size)} · {t.error ?? t.progress + "%"}</span>
@@ -194,15 +196,16 @@ export function ImageThumbnail({ file, endpoint, fallback, caption }: {
   </>
 }
 
-export function UploadManager({ base, revision, environment, onDragOver, onDrop, onCopy }: {
+export function UploadManager({ base, revision, environment, onDragOver, onDrop, onCopy, menu }: {
   base: string
   revision: string
   environment: ExecutionEnvironment
   onDragOver: (event: DragEvent) => void
   onDrop: (event: DragEvent) => void
   onCopy: (file: UploadRef) => void
+  menu: readonly MenuAction[]
 }) {
-  const { request, api } = useAccount()
+  const { request } = useAccount()
   const [items, setItems] = useState<UploadRef[] | null>(null)
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
@@ -228,21 +231,58 @@ export function UploadManager({ base, revision, environment, onDragOver, onDrop,
       window.dispatchEvent(new Event("moegal-upload-deleted"))
     } catch { setError("删除失败，请重试。") }
   }
-  return <section className="file-body upload-manager" onDragOver={onDragOver} onDrop={onDrop}>
-    {error && <p role="alert">{error}</p>}
-    {!error && !items && <p role="status">正在读取…</p>}
-    {!error && items?.length === 0 && <p>暂无上传文件</p>}
-    <ul>{items?.map(item => <li key={item.id}>
-      <FilePreview file={item} endpoint={base + "/" + item.id}>
+  return <DesktopMenu label="上传原件目录" items={menu}>
+    <section className="file-body upload-manager" onDragOver={onDragOver} onDrop={onDrop}>
+      {error && <p role="alert">{error}</p>}
+      {!error && !items && <p role="status">正在读取…</p>}
+      {!error && items?.length === 0 && <p>暂无上传文件</p>}
+      <ul>{items?.map(item => <OriginalRow key={item.id} item={item} endpoint={base + "/" + item.id}
+        onCopy={() => onCopy(item)} deleting={deleting === item.id} confirm={() => setDeleting(item.id)}
+        cancel={() => setDeleting(null)} remove={() => void remove(item)} />)}</ul>
+    </section>
+  </DesktopMenu>
+}
+
+function OriginalRow({ item, endpoint, onCopy, deleting, confirm, cancel, remove }: {
+  item: UploadRef
+  endpoint: string
+  onCopy: () => void
+  deleting: boolean
+  confirm: () => void
+  cancel: () => void
+  remove: () => void
+}) {
+  const { api } = useAccount()
+  const href = api.link(endpoint)
+  const preview = useRef<HTMLButtonElement>(null)
+  // 原件只能走附件 ID 接口。右键删除也只展开现有的二次确认按钮。
+  const menu: MenuAction[] = [
+    { label: "预览", icon: Eye, run: () => preview.current?.click() },
+    downloadAction(href, item.name, "下载原件"),
+    copyAction("复制文件名", item.name),
+  ]
+  if (!deleting) {
+    menu.push(
+      { label: "复制到工作区", icon: Copy, run: onCopy, separatorBefore: true },
+      { label: "删除原件", icon: Trash2, danger: true, run: confirm },
+    )
+  }
+  return <DesktopMenu label="原件操作" items={menu}>
+    <li>
+      <FilePreview file={item} endpoint={endpoint} triggerRef={preview}>
         <span>{item.name}<small>{fileSize(item.size)} · 原件</small></span>
       </FilePreview>
-      <a className="rail-icon" href={api.link(base + "/" + item.id)} download={item.name}
+      <a className="rail-icon" href={href} download={item.name}
         aria-label={"下载 " + item.name} title="下载原件"><Download size={16} /></a>
-      {deleting !== item.id && <button className="rail-icon" type="button" aria-label={"复制 " + item.name}
-        title="复制到工作区" onClick={() => onCopy(item)}><Copy size={16} /></button>}
-      {deleting === item.id ? <><button type="button" onClick={() => void remove(item)}>确认删除</button>
-        <button type="button" onClick={() => setDeleting(null)}>取消</button></> :
+      {deleting ? <>
+        <button type="button" onClick={remove}>确认删除</button>
+        <button type="button" onClick={cancel}>取消</button>
+      </> : <>
+        <button className="rail-icon" type="button" aria-label={"复制 " + item.name}
+          title="复制到工作区" onClick={onCopy}><Copy size={16} /></button>
         <button className="rail-icon" type="button" title="删除原件" aria-label={"删除 " + item.name}
-          onClick={() => setDeleting(item.id)}><Trash2 size={16} /></button>}</li>)}</ul>
-  </section>
+          onClick={confirm}><Trash2 size={16} /></button>
+      </>}
+    </li>
+  </DesktopMenu>
 }

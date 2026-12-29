@@ -1,5 +1,7 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type UIEvent } from "react"
+import { useContext, useLayoutEffect, useRef, useState, type ComponentProps, type UIEvent } from "react"
 import { defaultComponents, defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown"
+import { TextQuote } from "lucide-react"
+import { DesktopMenu, QuoteSelection, copyAction, type MenuAction } from "@/components/ui/context-menu"
 import { CopyButton } from "./copy-button"
 import { attachFencedCode, rememberFencedCode } from "./markdown-code"
 
@@ -9,16 +11,19 @@ const remarkPlugins = [...Object.values(defaultRemarkPlugins), rememberFencedCod
 const rehypePlugins = [...Object.values(defaultRehypePlugins), attachFencedCode]
 
 function CopyablePre(props: ComponentProps<typeof DefaultPre>) {
+  const quote = useContext(QuoteSelection)
   const original = props.node?.data?.clipboardText
   const code = props.node?.children.find(node => node.type === "element" && node.tagName === "code")
   const text = typeof original === "string" ? original
     : code?.type === "element" ? code.children.map(child => child.type === "text" ? child.value : "").join("") : ""
-  return (
+  const items: MenuAction[] = text ? [copyAction("复制代码", text)] : []
+  if (text && quote) items.push({ label: "引用到输入框", icon: TextQuote, run: () => quote(text) })
+  return <DesktopMenu label="代码操作" items={items}>
     <div className="copyable-code">
       <DefaultPre {...props} />
       <CopyButton label="复制代码" text={text} />
     </div>
-  )
+  </DesktopMenu>
 }
 
 function ScrollingPre(props: ComponentProps<typeof DefaultPre>) {

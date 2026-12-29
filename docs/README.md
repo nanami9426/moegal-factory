@@ -4,7 +4,7 @@
 
 | 功能 | [前端](frontend/README.md) | [后端](backend/README.md) |
 | --- | --- | --- |
-| Windows 桌面版 | [启动、托盘与退出](operations/desktop.md) · [前端热更新](operations/desktop.md#开发与调试) | [进程管理](operations/desktop.md#实现入口) · [桌面验证](operations/desktop.md#如何验证) |
+| Windows 桌面版 | [启动、托盘与退出](operations/desktop.md) · [右键菜单](operations/desktop.md#工作台右键菜单) · [前端热更新](operations/desktop.md#开发与调试) | [进程管理](operations/desktop.md#实现入口) · [桌面验证](operations/desktop.md#如何验证) |
 | 数据存储 | [本机独立启动](operations/deployment.md#本地启动) · [数据位置](backend/storage.md#数据放在哪里) | [SQLite 与 PostgreSQL](backend/storage.md) · [事务与验证](backend/storage.md#如何验证) |
 | 本机和云端 | [身份与统一侧栏](frontend/chat.md#登录与打开对话) · [任务总览](frontend/tasks.md) | [双端架构](architecture.md#本机与云端怎样协作) · [双库与云端启动](operations/deployment.md#双库与云端启动) |
 | 登录与聊天 | [个人资料](frontend/chat.md#个人资料) · [更换头像](frontend/chat.md#更换头像) · [发送、排队、中止与恢复](frontend/chat.md) | [认证、会话 API 与事件流](backend/sessions.md) · [账号头像](backend/sessions.md#账号头像) |

@@ -3,6 +3,7 @@ import { Dialog } from "@base-ui/react/dialog"
 import { ArrowUp, Copy, Ellipsis, Folder, FolderInput, Pencil, Trash2 } from "lucide-react"
 
 import { useAccount } from "@/auth/session"
+import type { MenuAction } from "@/components/ui/context-menu"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import {
   fileError, joinPath, listDirectory, parentPath, protectedPath,
@@ -22,20 +23,26 @@ const actions = [
   ["rename", Pencil], ["move", FolderInput], ["copy", Copy], ["delete", Trash2],
 ] as const
 
-export function FileActions({ entry, choose }: {
-  entry: FileEntry
-  choose: (operation: FileOperation) => void
-}) {
-  const allowed = actions.filter(([action]) => entry.permissions[action])
-  if (entry.role !== "regular" || !allowed.length) return null
+/** 右键和「更多操作」共用同一组权限、版本与确认入口。 */
+export function fileMutations(entry: FileEntry, choose: (operation: FileOperation) => void): MenuAction[] {
+  if (entry.role !== "regular") return []
+  return actions.filter(([action]) => entry.permissions[action]).map(([action, icon], index) => ({
+    label: labels[action], icon, danger: action === "delete", separatorBefore: index === 0 || action === "delete",
+    run: () => choose({
+      action, path: entry.path, directory: entry.kind === "directory", version: entry.version,
+    }),
+  }))
+}
+
+export function FileActions({ name, items }: { name: string; items: readonly MenuAction[] }) {
+  if (!items.length) return null
   return <DropdownMenu>
-    <DropdownMenuTrigger className="rail-icon" aria-label="更多操作" aria-description={entry.name}
-      title={"更多操作 · " + entry.name}><Ellipsis /></DropdownMenuTrigger>
+    <DropdownMenuTrigger className="rail-icon" aria-label="更多操作" aria-description={name}
+      title={"更多操作 · " + name}><Ellipsis /></DropdownMenuTrigger>
     <DropdownMenuContent className="file-menu" align="end">
-      {allowed.map(([action, Icon]) => <DropdownMenuItem key={action}
-        variant={action === "delete" ? "destructive" : "default"}
-        onClick={() => choose({ action, path: entry.path, directory: entry.kind === "directory", version: entry.version })}>
-        <Icon />{labels[action]}
+      {items.map(({ label, icon: Icon, danger, run }) => <DropdownMenuItem key={label}
+        variant={danger ? "destructive" : "default"} onClick={run}>
+        {Icon && <Icon />}{label}
       </DropdownMenuItem>)}
     </DropdownMenuContent>
   </DropdownMenu>

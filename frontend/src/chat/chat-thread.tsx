@@ -1,10 +1,11 @@
-import { Fragment, lazy, Suspense, useContext, useEffect, useId, useState } from "react"
-import { ChevronRight, Download, FileText, Wrench } from "lucide-react"
+import { Fragment, lazy, Suspense, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react"
+import { ChevronRight, ClipboardPenLine, Download, Eye, FileText, Image, ListTree, Wrench } from "lucide-react"
+import { DesktopMenu, copyAction, downloadAction, type MenuAction } from "@/components/ui/context-menu"
 
 import { useAccount } from "@/auth/session"
 import { sessionPath, type BackgroundTask, type TimelineItem, type Turn, type UploadRef } from "./session"
 import { fileSize, ImageThumbnail } from "@/workspaces/uploads"
-import { FilePreview } from "@/workspaces/file-preview"
+import { FilePreview, OriginalImage } from "@/workspaces/file-preview"
 import { ChatModelLabel, type ModelOption } from "@/models/use-model-catalog"
 import { replyModelLabel } from "@/models/effort"
 import { CommandActivity } from "./command-activity"
@@ -29,6 +30,8 @@ interface ThreadProps {
   unattachedTasks: BackgroundTask[]
   onShowTask: (id: string) => void
   onRetry: (turn: Turn) => void
+  onAppend: (text: string) => void
+  onTrace?: () => void
   canRetry: boolean
 }
 
@@ -172,8 +175,41 @@ function ModelChange({ from, to }: { from: ModelOption; to: ModelOption }) {
     : `模型已从 ${label(from)} 切换到 ${label(to)}`}</p>
 }
 
+/** 取页面可读正文。代码只读代码区，不把语言栏、行号和「已复制」提示一起复制。 */
+function plainContent(block: HTMLElement): string {
+  if (block.matches(".copyable-code")) {
+    const code = block.querySelector<HTMLElement>('[data-streamdown="code-block-body"] code, pre code')
+    return code?.innerText.replace(/\n$/, "") ?? ""
+  }
+  if (!block.querySelector(".copyable-code")) return block.innerText
+  return Array.from(block.childNodes, node => node instanceof HTMLElement ? plainContent(node) : node.textContent)
+    .filter(text => text?.trim()).join("\n\n")
+}
+
+function ReplyMessage({ turn, onTrace, children }: {
+  turn: Turn
+  onTrace?: () => void
+  children: ReactNode
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const items: MenuAction[] = []
+  if (turn.assistant) {
+    // 只取正文段落，排除思考、工具卡片、模型名称和按钮。原始 Markdown 仍直接取服务端数据。
+    items.push(copyAction("复制回答", () => {
+      const blocks = root.current?.querySelectorAll<HTMLElement>(".markdown")
+      return blocks?.length ? Array.from(blocks, plainContent).join("\n\n") : turn.assistant
+    }), { ...copyAction("复制 Markdown", turn.assistant), icon: FileText })
+  }
+  if (onTrace) items.push({ label: "查看对话轨迹", icon: ListTree, run: onTrace, separatorBefore: true })
+  return <DesktopMenu label="回答操作" items={items}>
+    <Message ref={root} className="assistant-message" aria-label="Moegal 的回复">{children}</Message>
+  </DesktopMenu>
+}
+
 function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; sessionId: string | null; provisional: boolean }) {
   const { api } = useAccount()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [original, setOriginal] = useState(false)
   const dot = file.name.lastIndexOf(".")
   const type = (dot > 0 && file.name.slice(dot + 1).toUpperCase()) || "文件"
   const details = <>
@@ -185,12 +221,20 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
   </>
   if (file.deleted || !sessionId) return <div className="message-attachment">{details}</div>
   const endpoint = sessionPath(sessionId) + "/uploads/" + encodeURIComponent(file.id)
+  const actions: MenuAction[] = []
+  if (!provisional) {
+    actions.push(file.media_type
+      ? { label: "查看原图", icon: Image, run: () => setOriginal(true) }
+      : { label: "预览", icon: Eye, run: () => trigger.current?.click() })
+    actions.push(downloadAction(api.link(endpoint), file.name))
+  }
+  actions.push(copyAction("复制文件名", file.name))
   const download = !provisional && <a className="attachment-download" href={api.link(endpoint)} download={file.name}
     title={"下载 " + file.name} aria-label={"下载 " + file.name}><Download size={16} /></a>
   if (file.media_type) {
     const draft = "/uploads/drafts/" + encodeURIComponent(file.id) + "/preview"
     const label = file.image_index ? "图" + file.image_index + "：" : ""
-    return <div className="message-attachment image-attachment">
+    return <DesktopMenu label="图片操作" items={actions}><div className="message-attachment image-attachment">
       <ImageThumbnail file={file} endpoint={provisional ? draft : endpoint + "/preview"}
         fallback={provisional ? endpoint + "/preview" : undefined}
         caption={<span className="attachment-details image-attachment-footer">
@@ -198,15 +242,18 @@ function AttachmentCard({ file, sessionId, provisional }: { file: UploadRef; ses
           <span className="attachment-meta">{file.width}×{file.height} · {fileSize(file.size)}</span>
         </span>} />
       {download}
-    </div>
+      {original && !provisional && <OriginalImage file={file} endpoint={endpoint} onClose={() => setOriginal(false)} />}
+    </div></DesktopMenu>
   }
-  return <div className="message-attachment file-attachment">
-    <FilePreview file={file} endpoint={provisional ? undefined : endpoint}>{details}</FilePreview>
+  return <DesktopMenu label="附件操作" items={actions}><div className="message-attachment file-attachment">
+    <FilePreview triggerRef={trigger} file={file} endpoint={provisional ? undefined : endpoint}>{details}</FilePreview>
     {download}
-  </div>
+  </div></DesktopMenu>
 }
 
-export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unattachedTasks, onShowTask, onRetry, canRetry }: ThreadProps) {
+export function ChatThread({
+  sessionId, turns, provisionalTurnId, preview, unattachedTasks, onShowTask, onRetry, canRetry, onAppend, onTrace,
+}: ThreadProps) {
   const label = useContext(ChatModelLabel)
   const activeTaskIds = new Set([...unattachedTasks, ...turns.flatMap(turn => turn.tasks ?? [])]
     .filter(task => ["submitting", "queued", "starting", "running"].includes(task.state)).map(task => task.id))
@@ -236,13 +283,18 @@ export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unatt
                     </li>)}
                   </ul>}
                   {turn.user && <>
-                    <Bubble variant="tinted" align="end" className="user-bubble">
-                      <BubbleContent>{turn.user}</BubbleContent>
-                    </Bubble>
+                    <DesktopMenu label="提问操作" items={[
+                      copyAction("复制消息", turn.user),
+                      { label: "放入输入框", icon: ClipboardPenLine, run: () => onAppend(turn.user) },
+                    ]}>
+                      <Bubble variant="tinted" align="end" className="user-bubble">
+                        <BubbleContent>{turn.user}</BubbleContent>
+                      </Bubble>
+                    </DesktopMenu>
                     <CopyButton label="复制提问" text={turn.user} />
                   </>}
                 </Message>}
-                <Message className="assistant-message" aria-label="Moegal 的回复">
+                <ReplyMessage turn={turn} onTrace={onTrace}>
                   <div className="assistant-byline">
                     <Monogram size="avatar" />Moegal
                     <span className="reply-model">{replyModelLabel(turn.model, label(turn.model))}{turn.task_update && " | 任务更新"}</span>
@@ -271,7 +323,7 @@ export function ChatThread({ sessionId, turns, provisionalTurnId, preview, unatt
                       </div>
                     )}
                   </MessageContent>
-                </Message>
+                </ReplyMessage>
               </MessageScrollerItem>
             </Fragment>)}
             {tasksBefore()}

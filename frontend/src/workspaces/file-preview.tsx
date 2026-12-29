@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode, type Ref } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import { FileText, X } from "lucide-react"
 
@@ -99,7 +99,7 @@ interface PreviewSource {
  *   original: 上传原件需要拼接单独的图片预览路径。
  */
 function PreviewContent({ file, endpoint, original }: PreviewSource) {
-  const { name, size } = file
+  const { name, size, media_type: mediaType } = file
   const image = usesImagePreview(file)
   const { request } = useAccount()
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -154,7 +154,8 @@ function PreviewContent({ file, endpoint, original }: PreviewSource) {
           return
         }
         if (controller.signal.aborted) return
-        const mime = image && response.headers.get("content-type") === "image/jpeg" ? "image/jpeg" : format.mime
+        const mime = image && !original && mediaType && /^image\/(jpeg|png|webp|gif)$/i.test(mediaType)
+          ? mediaType : image && response.headers.get("content-type") === "image/jpeg" ? "image/jpeg" : format.mime
         url = URL.createObjectURL(blob.slice(0, blob.size, mime))
         setPreview({ kind: format.kind, url })
       }
@@ -163,7 +164,7 @@ function PreviewContent({ file, endpoint, original }: PreviewSource) {
       if (!controller.signal.aborted) notice(error instanceof RangeError ? tooLarge : failed)
     })
     return () => { controller.abort(); worker?.terminate(); if (url) URL.revokeObjectURL(url) }
-  }, [endpoint, name, size, original, image, request])
+  }, [endpoint, name, size, mediaType, original, image, request])
 
   const mediaError = () => setPreview({ kind: "notice", message: "此文件损坏或当前浏览器不支持该格式。" })
   if (!preview || preview.kind === "notice") return <div className="file-preview-status" role="status">
@@ -183,21 +184,34 @@ function PreviewContent({ file, endpoint, original }: PreviewSource) {
   }
 }
 
-export function FilePreview({ file, endpoint, original = true, children, label }: PreviewSource & {
-  children: ReactNode; label?: string
+export function FilePreview({ file, endpoint, original = true, children, label, triggerRef }: PreviewSource & {
+  children: ReactNode; label?: string; triggerRef?: Ref<HTMLButtonElement>
 }) {
   const [open, setOpen] = useState(false)
   return <Dialog.Root open={open} onOpenChange={setOpen}>
-    <Dialog.Trigger className="file-preview-trigger" aria-label={label ?? "预览 " + file.name}>{children}</Dialog.Trigger>
-    <Dialog.Portal>
-      <Dialog.Backdrop className="modal-backdrop" />
-      <Dialog.Popup className="file-preview-dialog" aria-describedby={undefined}>
-        <header>
-          <div><Dialog.Title>{file.name}</Dialog.Title>{file.size != null && <small>{fileSize(file.size)}</small>}</div>
-          <Dialog.Close className="rail-icon" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
-        </header>
-        <div className="file-preview-body">{open && <PreviewContent file={file} endpoint={endpoint} original={original} />}</div>
-      </Dialog.Popup>
-    </Dialog.Portal>
+    <Dialog.Trigger ref={triggerRef} className="file-preview-trigger" aria-label={label ?? "预览 " + file.name}>
+      {children}
+    </Dialog.Trigger>
+    <PreviewDialog file={file} endpoint={endpoint} original={original} open={open} />
   </Dialog.Root>
+}
+
+/** 右键查看原图时按附件 ID 加载原始字节，普通左键继续使用最长边 2048 的预览。 */
+export function OriginalImage({ file, endpoint, onClose }: PreviewSource & { onClose: () => void }) {
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose() }}>
+    <PreviewDialog file={file} endpoint={endpoint} original={false} open />
+  </Dialog.Root>
+}
+
+function PreviewDialog({ file, endpoint, original, open }: PreviewSource & { open: boolean }) {
+  return <Dialog.Portal>
+    <Dialog.Backdrop className="modal-backdrop" />
+    <Dialog.Popup className="file-preview-dialog" aria-describedby={undefined}>
+      <header>
+        <div><Dialog.Title>{file.name}</Dialog.Title>{file.size != null && <small>{fileSize(file.size)}</small>}</div>
+        <Dialog.Close className="rail-icon" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
+      </header>
+      <div className="file-preview-body">{open && <PreviewContent file={file} endpoint={endpoint} original={original} />}</div>
+    </Dialog.Popup>
+  </Dialog.Portal>
 }

@@ -1,15 +1,18 @@
-import { useRef, useState } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { AlertDialog } from "@base-ui/react/alert-dialog"
-import { Ellipsis, SquarePen, Trash2 } from "lucide-react"
+import { Ellipsis, FolderOpen, SquarePen, Trash2 } from "lucide-react"
+import { copyAction, DesktopMenu, type MenuAction } from "@/components/ui/context-menu"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu"
 
 interface ProjectActionsProps {
+  children: ReactNode
   name: string
   onNew: () => void
+  onFiles: () => void
   onRemove: () => Promise<void>
 }
 
-export function ProjectActions({ name, onNew, onRemove }: ProjectActionsProps) {
+export function ProjectActions({ children, name, onNew, onFiles, onRemove }: ProjectActionsProps) {
   const [phase, setPhase] = useState<"closed" | "confirm" | "removing" | "error">("closed")
   const more = useRef<HTMLButtonElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -24,17 +27,29 @@ export function ProjectActions({ name, onNew, onRemove }: ProjectActionsProps) {
     }
   }
 
+  const requestRemoval = () => setPhase("confirm")
+  const items: MenuAction[] = [
+    { label: "在此项目中新建对话", icon: SquarePen, run: onNew },
+    { label: "查看项目文件", icon: FolderOpen, run: onFiles },
+    copyAction("复制项目名称", name),
+    { label: "移除项目", icon: Trash2, run: requestRemoval, danger: true, separatorBefore: true },
+  ]
   return <>
-    <DropdownMenu>
-      <DropdownMenuTrigger ref={more} className="rail-icon project-action" aria-label={`「${name}」的更多选项`} title="更多">
-        <Ellipsis aria-hidden="true" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem variant="destructive" onClick={() => setPhase("confirm")}><Trash2 aria-hidden="true" />移除项目</DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-    <button type="button" className="rail-icon project-action" aria-label={`在「${name}」中新建聊天`}
-      title="在此项目中新建聊天" onClick={onNew}><SquarePen aria-hidden="true" /></button>
+    <DesktopMenu label="项目操作" items={items}>
+      <div className="project-row">
+        {children}
+        <DropdownMenu>
+          <DropdownMenuTrigger ref={more} className="rail-icon project-action" aria-label={`「${name}」的更多选项`} title="更多">
+            <Ellipsis aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem variant="destructive" onClick={requestRemoval}><Trash2 aria-hidden="true" />移除项目</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <button type="button" className="rail-icon project-action" aria-label={`在「${name}」中新建聊天`}
+          title="在此项目中新建聊天" onClick={onNew}><SquarePen aria-hidden="true" /></button>
+      </div>
+    </DesktopMenu>
     {phase !== "closed" && <AlertDialog.Root open onOpenChange={open => {
       if (!open && phase !== "removing") setPhase("closed")
     }}>

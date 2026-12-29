@@ -17,6 +17,17 @@ function normalizeProject(project: Project): Project {
 export function useProjects() {
   const { request, scope } = useAccount()
   const [items, setItems] = useState<Project[]>([])
+  // 切换本机和云端聊天会重新挂载侧栏。展开状态跟随各账号的项目列表，编号相同也互不影响。
+  const [expanded, setExpanded] = useState(() => new Set<string>())
+  const setProjectOpen = useCallback((id: string, open: boolean) => {
+    setExpanded(previous => {
+      if (previous.has(id) === open) return previous
+      const next = new Set(previous)
+      if (open) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
   const [filter, setFilter] = useState<ProjectFilter>("all")
   const [loaded, setLoaded] = useState(false)
   const [removed, setRemoved] = useState(new Set<string>())
@@ -46,10 +57,11 @@ export function useProjects() {
 
   const forget = useCallback((id: string) => {
     active.current?.abort()
+    setProjectOpen(id, false)
     setRemoved(previous => new Set(previous).add(id))
     setItems(previous => previous.filter(project => project.id !== id))
     void load()
-  }, [load])
+  }, [load, setProjectOpen])
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
@@ -85,5 +97,5 @@ export function useProjects() {
     void load()
     return item.id
   }
-  return { items, filter, setFilter, create, remove, load, loaded, removed, error }
+  return { items, expanded, setProjectOpen, filter, setFilter, create, remove, load, loaded, removed, error }
 }

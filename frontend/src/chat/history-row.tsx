@@ -4,6 +4,7 @@ import { Cloud, Monitor, Ellipsis, Pencil, Trash2 } from "lucide-react"
 import { Link } from "react-router"
 
 import { sourceNames, type Source } from "@/api/client"
+import { copyAction, DesktopMenu, type MenuAction } from "@/components/ui/context-menu"
 import type { SessionSummary } from "./session"
 import { chatPath } from "./chat-path"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -32,6 +33,15 @@ export function HistoryRow({ session, scope, source, active, onSelect, onDelete,
   const cancel = useRef<HTMLButtonElement>(null)
   const date = new Date(session.updated_at)
   const formatted = (date.toDateString() === new Date().toDateString() ? shortTime : shortDate).format(date)
+
+  function beginRename(): void {
+    if (!onRename) return
+    finished.current = false
+    setFailed(false)
+    requestAnimationFrame(() => setOriginal(session.title))
+  }
+
+  const requestDelete = () => setPhase("confirm")
 
   async function confirmDelete() {
     setPhase("deleting")
@@ -80,7 +90,12 @@ export function HistoryRow({ session, scope, source, active, onSelect, onDelete,
     </div>
   }
 
-  return (
+  const items: MenuAction[] = [
+    { label: "重命名", icon: Pencil, run: beginRename, disabled: !onRename },
+    copyAction("复制对话名称", session.title),
+    { label: "删除对话", icon: Trash2, run: requestDelete, danger: true, separatorBefore: true },
+  ]
+  const row = (
     <div className="history-entry" role="group" aria-label={session.title}>
       <Link to={chatPath(session.workspace_id ?? null, session.session_id)} state={{ accountScope: scope }} replace={active}
         className="history-row"
@@ -95,9 +110,7 @@ export function HistoryRow({ session, scope, source, active, onSelect, onDelete,
         // 等菜单关闭后再替换触发按钮，避免移动端抽屉恢复焦点导致输入框立即失焦。
         if (open || !renameRequested.current) return
         renameRequested.current = false
-        finished.current = false
-        setFailed(false)
-        requestAnimationFrame(() => setOriginal(session.title))
+        beginRename()
       }}>
         <DropdownMenuTrigger ref={trigger} className="history-more" aria-label="对话选项" title="对话选项">
           <Ellipsis aria-hidden="true" />
@@ -106,11 +119,16 @@ export function HistoryRow({ session, scope, source, active, onSelect, onDelete,
           <DropdownMenuItem disabled={!onRename} onClick={() => { renameRequested.current = true }}>
             <Pencil aria-hidden="true" />重命名
           </DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onClick={() => setPhase("confirm")}>
+          <DropdownMenuItem variant="destructive" onClick={requestDelete}>
             <Trash2 aria-hidden="true" />删除对话
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+  )
+  return (
+    <>
+      <DesktopMenu label="对话操作" items={items}>{row}</DesktopMenu>
       {phase !== "closed" && (
         <AlertDialog.Root open onOpenChange={open => { if (!open && phase !== "deleting") setPhase("closed") }}>
           <AlertDialog.Portal>
@@ -133,6 +151,6 @@ export function HistoryRow({ session, scope, source, active, onSelect, onDelete,
           </AlertDialog.Portal>
         </AlertDialog.Root>
       )}
-    </div>
+    </>
   )
 }

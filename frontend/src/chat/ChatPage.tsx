@@ -23,6 +23,7 @@ import { ModelSelector } from "@/models/model-selector"
 import { ModelSettings } from "@/models/model-settings"
 import { ChatModelLabel, supportsImages } from "@/models/use-model-catalog"
 import { Monogram } from "@/components/monogram"
+import { QuoteSelection } from "@/components/ui/context-menu"
 
 type SettingsTab = "profile" | "models" | "execution"
 
@@ -115,6 +116,25 @@ function ChatView({ workspaceId, sessionId, settings }: {
     inputRef.current?.focus()
   }
 
+  /** 只追加到当前会话草稿，保留原有内容和附件，不触发发送。 */
+  function appendDraft(text: string) {
+    const input = inputRef.current
+    if (!input || !text) return
+    const draft = input.value
+    chat.setDraft(draft ? draft + "\n\n" + text : text)
+    requestAnimationFrame(() => {
+      if (!input.isConnected) return
+      input.focus()
+      input.setSelectionRange(input.value.length, input.value.length)
+      input.scrollTop = input.scrollHeight
+    })
+  }
+
+  function quote(text: string) {
+    const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n")
+    appendDraft(lines.map(line => "> " + line).join("\n") + "\n\n")
+  }
+
   function openSettings(tab: SettingsTab = "profile"): void {
     if (!settings) void navigate(`/settings/${tab}`, { state: { accountScope: scope, settingsFromAccount: scope } })
   }
@@ -186,9 +206,14 @@ function ChatView({ workspaceId, sessionId, settings }: {
       <ChatModelLabel value={chatLabel}>
       <main className={showWelcome ? "chat-main is-empty" : "chat-main"} aria-label="Moegal 对话">
         {hasMessages ? (
-          <ChatThread sessionId={chat.sessionId} turns={chat.turns} provisionalTurnId={chat.provisionalTurnId} preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}
-            onRetry={chat.retryTurn}
-            canRetry={!!chat.selectedModel && !chat.busy && !chat.savingEffort && chat.detailStatus === "ready"} />
+          <QuoteSelection value={quote}>
+            <ChatThread sessionId={chat.sessionId} turns={chat.turns} provisionalTurnId={chat.provisionalTurnId}
+              preview={chat.modelPreview} unattachedTasks={chat.unattachedTasks} onShowTask={showTask}
+              onAppend={appendDraft} onTrace={chat.sessionId && chat.verified
+                ? () => { setSelectedId(null); setTraceSession(chat.sessionId) } : undefined}
+              onRetry={chat.retryTurn}
+              canRetry={!!chat.selectedModel && !chat.busy && !chat.savingEffort && chat.detailStatus === "ready"} />
+          </QuoteSelection>
         ) : showWelcome ? (
           <section className="welcome" aria-labelledby="welcome-title">
             <div className="welcome-inner">

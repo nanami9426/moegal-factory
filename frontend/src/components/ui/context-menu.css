@@ -1,0 +1,40 @@
+.desktop-menu-positioner { z-index: 120; }
+.desktop-menu {
+  min-width: min(12.5rem, var(--available-width));
+  max-width: var(--available-width);
+  max-height: var(--available-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid #e5e0df;
+  border-radius: 12px;
+  background: var(--color-popover, #fffefd);
+  color: var(--ink);
+  box-shadow: 0 4px 12px #3024390f, 0 12px 32px #30243914;
+  outline: none;
+  user-select: none;
+  transform-origin: var(--transform-origin);
+}
+.desktop-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  font-size: .875rem;
+  line-height: 1.4;
+  cursor: default;
+  outline: none;
+}
+.desktop-menu-item svg { flex: none; color: #716879; }
+.desktop-menu-item[data-highlighted] { background: #f1ebf3; }
+.desktop-menu-item[data-danger], .desktop-menu-item[data-danger] svg { color: #a6453f; }
+.desktop-menu-item[data-danger][data-highlighted] { background: #f8eae9; }
+.desktop-menu-item[data-disabled] { opacity: .45; }
+.desktop-menu-divider { height: 1px; background: #e9e4e7; margin: 4px 6px; }
+.toast-notice.desktop-menu-feedback { z-index: 125; }
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-menu { animation: desktop-menu-in 100ms ease-out; }
+  @keyframes desktop-menu-in { from { opacity: 0; transform: scale(.975); } }
+}

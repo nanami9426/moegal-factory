@@ -13,9 +13,9 @@ const proxy = apiProxy(target)
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  // Keep the first message on the same prebundled React instance as the composer.
+  // 菜单同时出现在入口和懒加载的聊天页，首次访问时也要共用同一个 React 实例。
   optimizeDeps: {
-    include: ["@base-ui/react/tooltip", "@base-ui/react/popover"],
+    include: ["@base-ui/react/tooltip", "@base-ui/react/popover", "@base-ui/react/context-menu"],
     // 解析库已是独立浏览器包，首次打开文档时无需重新预构建并刷新聊天页面。
     exclude: ["officeparser/slim"],
   },
